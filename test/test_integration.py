@@ -64,6 +64,29 @@ class TestMinHashLSH:
     def teardown_method(self, method):
         _clear_redis_keys()
 
+    @pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+    def test_clear_redis(self):
+        import redis
+
+        db = redis.Redis(**STORAGE_CONFIG_REDIS["redis"])
+        lsh = MinHashLSH(num_perm=16, params=(4, 4), storage_config=STORAGE_CONFIG_REDIS)
+        other = MinHashLSH(
+            num_perm=16, params=(4, 4), storage_config={**STORAGE_CONFIG_REDIS, "basename": b"lsh_test_other"}
+        )
+        signature = MinHash(16)
+        other.insert("shared", signature)
+        db.set(b"lsh_test_unrelated", b"keep")
+        existing_keys = set(db.scan_iter(match=b"lsh_test*"))
+        lsh.insert("shared", signature)
+        lsh.insert("second", signature)
+
+        lsh.clear()
+        lsh.clear()
+
+        assert set(db.scan_iter(match=b"lsh_test*")) == existing_keys
+        assert other.query(signature) == ["shared"]
+        assert lsh.query(signature) == []
+
     def test_init(self, storage_config):
         lsh = MinHashLSH(threshold=0.8, storage_config=storage_config, prepickle=False)
         assert lsh.is_empty()
@@ -72,6 +95,40 @@ class TestMinHashLSH:
         b2, r2 = lsh.b, lsh.r
         assert b1 < b2
         assert r1 > r2
+
+    @pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+    @pytest.mark.parametrize(
+        ("encoding", "errors", "other_key"),
+        [("latin-1", "strict", b"item-\xc3\xbf"), ("utf-8", "ignore", b"item-")],
+    )
+    def test_clear_redis_binary_keys(self, encoding, errors, other_key):
+        import redis
+
+        db = redis.Redis(**STORAGE_CONFIG_REDIS["redis"])
+        config = {
+            **STORAGE_CONFIG_REDIS,
+            "redis": {
+                **STORAGE_CONFIG_REDIS["redis"],
+                "decode_responses": True,
+                "encoding": encoding,
+                "encoding_errors": errors,
+            },
+        }
+        lsh = MinHashLSH(
+            num_perm=16,
+            params=(4, 4),
+            storage_config=config,
+            prepickle=False,
+            hashfunc=lambda band: band.hex().encode(),
+        )
+        lsh.insert(b"item-\xff", MinHash(16))
+        namespace = STORAGE_CONFIG_REDIS["basename"] + b"_keys"
+        db.set(namespace + other_key, b"keep")
+
+        lsh.clear()
+
+        assert not db.exists(namespace + b"item-\xff")
+        assert db.get(namespace + other_key) == b"keep"
 
     def test__H(self, storage_config):
         """Check _H output consistent bytes length given
