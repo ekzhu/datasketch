@@ -148,6 +148,12 @@ class Storage(ABC):
         """Remove `keys` from storage."""
         pass
 
+    def _clear(self):
+        """Remove all keys and their values from this storage container."""
+        keys = self.keys()
+        if keys:
+            self.remove(*keys)
+
     @abstractmethod
     def remove_val(self, key, val):
         """Remove `val` from list of values under `key`."""
@@ -223,6 +229,9 @@ class DictListStorage(OrderedStorage):
     def remove(self, *keys, **kwargs):
         for key in keys:
             del self._dict[key]
+
+    def _clear(self):
+        self._dict.clear()
 
     def remove_val(self, key, val, **kwargs):
         self._dict[key].remove(val)
@@ -940,6 +949,32 @@ if redis is not None:
 
         def redis_keys(self):
             return self._redis.hvals(self._name)
+
+        def _clear(self):
+            pool = self._redis.connection_pool
+            if not getattr(pool, "connection_kwargs", {}).get("decode_responses"):
+                self._clear_keys(self._redis)
+                return
+
+            # A text decoder can lose information in binary bucket or item keys.
+            options = {**pool.connection_kwargs, "decode_responses": False}
+            binary_pool = redis.ConnectionPool(connection_class=pool.connection_class, **options)
+            try:
+                self._clear_keys(redis.Redis(connection_pool=binary_pool))
+            finally:
+                binary_pool.disconnect()
+
+        def _clear_keys(self, client):
+            # Keep the directory until all its child keys are deleted so an
+            # interrupted clear can be retried without leaving orphaned data.
+            cursor = 0
+            while True:
+                cursor, entries = client.hscan(self._name, cursor=cursor, count=self.buffer_size)
+                if entries:
+                    client.delete(*(self.redis_key(key) for key in entries))
+                if cursor == 0:
+                    break
+            client.delete(self._name)
 
         def status(self):
             status = self._parse_config(self.config["redis"])
