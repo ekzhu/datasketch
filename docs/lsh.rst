@@ -16,9 +16,11 @@ The said approach is still an O(n) algorithm, meaning the query cost
 increases linearly with respect to the number of sets. A popular
 alternative is to use Locality Sensitive Hashing (LSH) index. LSH can be
 used with MinHash to achieve sub-linear query cost - that is a huge
-improvement. The details of the algorithm can be found in `Chapter 3,
-Mining of Massive
-Datasets <http://infolab.stanford.edu/~ullman/mmds/ch3.pdf>`__.
+improvement. The details of the algorithm can be found in
+`Chapter 3, Mining of Massive Datasets`_.
+
+.. _Chapter 3, Mining of Massive Datasets:
+   https://www.cambridge.org/core/books/abs/mining-of-massive-datasets/finding-similar-items/E95DF3F67E190463300FEF1EC0AFF9E4
 
 This package includes the classic version of MinHash LSH. It is
 important to note that the query does not give you the exact result, due
