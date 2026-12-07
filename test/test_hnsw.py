@@ -55,6 +55,21 @@ def test_merge_preserves_reversed_edges(reversed_edges):
     assert merged == original
 
 
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_query_across_deleted_neighbor_before_and_after_clean(reversed_edges):
+    index = HNSW(l2_distance, m=2, m0=2, reversed_edges=reversed_edges)
+    # At level zero these collinear points form the chain 0 -- 1 -- 2.
+    for key in range(3):
+        index.insert(key, np.array([float(key)]), level=0)
+
+    index.remove(1)
+    expected = [(0, 0.0), (2, 2.0)]
+    assert index.query(index[0], k=2, ef=2) == expected
+
+    index.clean()
+    assert index.query(index[0], k=2, ef=2) == expected
+
+
 @pytest.fixture(params=["mixed", "opaque", "integer"])
 def hashable_keys(request):
     if request.param == "mixed":
