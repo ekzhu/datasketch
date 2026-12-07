@@ -728,8 +728,9 @@ class HNSW(MutableMapping):
                 hard-deleted, if any. This point should never be returned.
 
         Returns:
-            list[Tuple[float, Hashable]]: A heap of (-distance, key) pairs representing
-                the neighbors found.
+            list[Tuple[float, Hashable]]: A list of (-distance, key) pairs representing
+                the neighbors found. The list is not guaranteed to be a valid heap
+                over these pairs, so callers must not use it with heapq operations.
 
         Note:
             When used together with :meth:`_search_ef1`, the input entry_points
