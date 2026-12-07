@@ -80,15 +80,35 @@ class bBitMinHash:
     def jaccard(self, other):
         """Estimate the Jaccard similarity (resemblance) between this b-bit
         MinHash and the other.
+
+        Args:
+            other (bBitMinHash): The other b-bit MinHash.
+
+        Returns:
+            float: The estimated Jaccard similarity.
+
+        Raises:
+            ValueError: If the two b-bit MinHashes have different b values,
+                different permutation schemes, different seeds, or
+                different numbers of permutation functions.
+
         """
         if self.b != other.b:
-            raise ValueError("Cannot compare two b-bit MinHashes with different b values")
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different b values"
+            )
         if self.scheme != other.scheme:
-            raise ValueError("Cannot compare two b-bit MinHashes with different permutation schemes")
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different permutation schemes"
+            )
         if self.seed != other.seed:
-            raise ValueError("Cannot compare two b-bit MinHashes with different set of permutations")
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different set of permutations"
+            )
         if self.hashvalues.size != other.hashvalues.size:
-            raise ValueError("Cannot compare two b-bit MinHashes with different numbers of permutations")
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different numbers of permutations"
+            )
         intersection = np.count_nonzero(self.hashvalues == other.hashvalues)
         raw_est = float(intersection) / float(self.hashvalues.size)
         a1 = self._calc_a(self.r, self.b)

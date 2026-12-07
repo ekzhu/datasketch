@@ -142,7 +142,7 @@ class TestMinHash(unittest.TestCase):
 def test_bbit_jaccard_requires_equal_lengths(scheme, lengths):
     first, second = [bBitMinHash(minhash.MinHash(num_perm=n, scheme=scheme)) for n in lengths]
     for left, right in [(first, second), (second, first)]:
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match="different numbers of permutations"):
             left.jaccard(right)
 
 
