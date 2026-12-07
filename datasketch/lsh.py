@@ -558,6 +558,18 @@ class MinHashLSH:
                 hashtable.remove(H, buffer=buffer)
         self.keys.remove(key, buffer=buffer)
 
+    def clear(self) -> None:
+        """Remove every indexed key and bucket, leaving the index ready for reuse.
+
+        External storage is shared by indexes with the same basename. Finish
+        buffered queries and write sessions, and ensure other clients are not
+        using the index while it is being cleared.
+        """
+        for hashtable in self.hashtables:
+            hashtable._clear()
+        self.keys._clear()
+        self._minhash_scheme = None
+
     def is_empty(self) -> bool:
         """Returns:
         bool: `True` only if the index is empty.

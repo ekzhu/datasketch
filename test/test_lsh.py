@@ -366,6 +366,23 @@ class TestMinHashLSH(unittest.TestCase):
         for i, H in enumerate(lsh.keys["a"]):
             self.assertTrue("a" in lsh.hashtables[i][H])
 
+    def test_clear(self):
+        lsh = MinHashLSH(num_perm=16, params=(4, 4))
+        signature = MinHash(16, scheme="legacy")
+        lsh.insert("a", signature)
+        lsh.insert("b", signature)
+
+        lsh.clear()
+        lsh.clear()
+        self.assertEqual(lsh.query(signature), [])
+        self.assertNotIn("a", lsh)
+        self.assertNotIn("b", lsh)
+        self.assertEqual(lsh.get_counts(), [{} for _ in range(lsh.b)])
+
+        new_signature = MinHash(16, scheme="affine32")
+        lsh.insert("a", new_signature)
+        self.assertEqual(lsh.query(new_signature), ["a"])
+
     def test_deletion_session(self):
         lsh = MinHashLSH(threshold=0.5, num_perm=16)
         m1 = MinHash(16)

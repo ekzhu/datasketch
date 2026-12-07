@@ -399,6 +399,14 @@ data in the storage layer associated with the old LSH.
 If you don't specify `basename`, MinHash LSH will generate a random string
 as the base name, and collision is extremely unlikely.
 
+Call :meth:`datasketch.MinHashLSH.clear` to remove all keys and buckets
+from an index. Stop other clients using the index and finish buffered
+queries and write sessions first. Clients sharing the basename see the
+same cleared storage. If you switch MinHash permutation schemes after
+clearing, recreate any other handles that used the previous scheme.
+When choosing basenames for independent Redis indexes, ensure that their
+physical key prefixes do not overlap.
+
 .. _minhash_lsh_async:
 
 Asynchronous MinHash LSH at scale
