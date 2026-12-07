@@ -249,7 +249,10 @@
             <span class="p">)</span>
         <span class="k">if</span> <span class="n">e</span> <span class="o">&lt;=</span> <span class="n">small_range_threshold</span><span class="p">:</span>
             <span class="n">num_zero</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">m</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">count_nonzero</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">reg</span><span class="p">)</span>
-            <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_linearcounting</span><span class="p">(</span><span class="n">num_zero</span><span class="p">)</span>
+            <span class="c1"># Linear counting is only defined when at least one register is zero;</span>
+            <span class="c1"># otherwise the raw estimate is used (Flajolet et al., 2007, Figure 3).</span>
+            <span class="k">if</span> <span class="n">num_zero</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+                <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_linearcounting</span><span class="p">(</span><span class="n">num_zero</span><span class="p">)</span>
         <span class="c1"># Normal range, no correction</span>
         <span class="k">if</span> <span class="n">e</span> <span class="o">&lt;=</span> <span class="p">(</span><span class="mf">1.0</span> <span class="o">/</span> <span class="mf">30.0</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">32</span><span class="p">):</span>
             <span class="k">return</span> <span class="n">e</span>
