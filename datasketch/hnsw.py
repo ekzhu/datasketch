@@ -230,7 +230,14 @@ class HNSW(MutableMapping):
         self._graphs: list[_Layer] = []
         self._entry_point = None
         self._random = np.random.RandomState(seed)
+        self._reversed_edges = reversed_edges
         self._layer_class = _LayerWithReversedEdges if reversed_edges else _Layer
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        if "_reversed_edges" not in state:
+            # Older pickles stored the mode only in the layer class.
+            self._reversed_edges = issubclass(self._layer_class, _LayerWithReversedEdges)
 
     def __len__(self) -> int:
         """Return the number of points in the index excluding those
@@ -286,6 +293,7 @@ class HNSW(MutableMapping):
         # Check if the index parameters are equal.
         if (
             self._distance_func != __value._distance_func
+            or self._layer_class is not __value._layer_class
             or self._m != __value._m
             or self._ef_construction != __value._ef_construction
             or self._m0 != __value._m0
@@ -402,6 +410,7 @@ class HNSW(MutableMapping):
             m=self._m,
             ef_construction=self._ef_construction,
             m0=self._m0,
+            reversed_edges=self._reversed_edges,
         )
         new_index._nodes = OrderedDict((key, node.copy()) for key, node in self._nodes.items())
         new_index._graphs = [layer.copy() for layer in self._graphs]

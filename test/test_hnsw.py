@@ -16,6 +16,45 @@ def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
 
 
+@pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("initial_state", ["empty", "populated", "cleared"])
+def test_copy_preserves_reversed_edges_when_inserting(reversed_edges, initial_state):
+    original = HNSW(l2_distance, reversed_edges=reversed_edges, seed=42)
+    if initial_state != "empty":
+        original.insert(0, np.array([0.0, 0.0]), level=0)
+    if initial_state == "cleared":
+        original.clear()
+    copied = original.copy()
+    assert original == copied
+
+    for index in (original, copied):
+        index.insert(1, np.array([1.0, 0.0]), level=1)
+        index.insert(2, np.array([2.0, 0.0]), level=2)
+    assert original == copied
+    assert original.query(np.array([1.0, 0.0]), k=2) == copied.query(np.array([1.0, 0.0]), k=2)
+
+    for index in (original, copied):
+        index.remove(1, hard=True)
+    assert original == copied
+    assert 1 not in copied
+
+    for index in (original, copied):
+        index.clear()
+        index.insert(3, np.array([3.0, 0.0]), level=0)
+    assert original == copied
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_merge_preserves_reversed_edges(reversed_edges):
+    original = HNSW(l2_distance, seed=42, reversed_edges=reversed_edges)
+    other = HNSW(l2_distance, seed=42, reversed_edges=not reversed_edges)
+    assert original != other
+    other.insert(1, np.array([1.0]))
+    merged = original.merge(other)
+    original.insert(1, np.array([1.0]))
+    assert merged == original
+
+
 @pytest.fixture(params=["mixed", "opaque", "integer"])
 def hashable_keys(request):
     if request.param == "mixed":
