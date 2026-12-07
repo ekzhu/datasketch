@@ -148,8 +148,8 @@ class HyperLogLog:
             float: The estimated cardinality.
 
         """
-        # Use HyperLogLog estimation function
-        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg))
+        # Cast before negation so unsigned imported registers do not wrap.
+        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg.astype(np.float64)))
         # Small range correction
         small_range_threshold = (5.0 / 2.0) * self.m
         if abs(e - small_range_threshold) / small_range_threshold < 0.15:
@@ -160,7 +160,10 @@ class HyperLogLog:
             )
         if e <= small_range_threshold:
             num_zero = self.m - np.count_nonzero(self.reg)
-            return self._linearcounting(num_zero)
+            # Linear counting is only defined when at least one register is zero;
+            # otherwise the raw estimate is used (Flajolet et al., 2007, Figure 3).
+            if num_zero > 0:
+                return self._linearcounting(num_zero)
         # Normal range, no correction
         if e <= (1.0 / 30.0) * (1 << 32):
             return e
@@ -374,8 +377,8 @@ class HyperLogLogPlusPlus(HyperLogLog):
             lc = self._linearcounting(num_zero)
             if lc <= self._get_threshold(self.p):
                 return lc
-        # Use HyperLogLog estimation function
-        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg))
+        # Cast before negation so unsigned imported registers do not wrap.
+        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg.astype(np.float64)))
         if e <= 5 * self.m:
             return e - self._estimate_bias(e, self.p)
         return e
