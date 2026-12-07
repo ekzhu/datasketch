@@ -2026,9 +2026,14 @@ can make references to them.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="datasketch.MinHashLSHForest.get_minhash_hashvalues">
 <span class="sig-name descname"><span class="pre">get_minhash_hashvalues</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">key</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Hashable</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">ndarray</span></span></span><a class="reference internal" href="_modules/datasketch/lshforest.html#MinHashLSHForest.get_minhash_hashvalues"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.MinHashLSHForest.get_minhash_hashvalues" title="Link to this definition"></a></dt>
-<dd><p>Returns the hashvalues from the MinHash object that corresponds to the given key in the LSHForest,
-if it exists. This is useful for when we want to reconstruct the original MinHash
-object to manually check the Jaccard Similarity for the top-k results from a query.</p>
+<dd><p>Return the hash values for a key in the LSHForest.</p>
+<p>The returned array can reconstruct a MinHash or WeightedMinHash
+for Jaccard similarity checks on query results. WeightedMinHash values
+stored as signed 32- or 64-bit pairs have shape <code class="docutils literal notranslate"><span class="pre">(self.k</span> <span class="pre">*</span> <span class="pre">self.l,</span> <span class="pre">2)</span></code>.
+Newly indexed pairs retain their dtype and byte order. Without recorded layout
+information, eight-byte rows are read as uint64 scalars and sixteen-byte rows as
+native int64 pairs. Rebuild the forest from the original sketches if these defaults
+do not match the stored data.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>key</strong> (<em>Hashable</em>) – The key whose MinHash hashvalues we want to retrieve.</p>
