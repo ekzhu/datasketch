@@ -82,6 +82,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">heapq</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">OrderedDict</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hashable</span><span class="p">,</span> <span class="n">Iterable</span><span class="p">,</span> <span class="n">Iterator</span><span class="p">,</span> <span class="n">Mapping</span><span class="p">,</span> <span class="n">MutableMapping</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">itertools</span><span class="w"> </span><span class="kn">import</span> <span class="n">count</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">Any</span><span class="p">,</span>
     <span class="n">Callable</span><span class="p">,</span>
@@ -703,16 +704,17 @@
                 <span class="c1"># For each neighbor of the key, we connects it with the top ef</span>
                 <span class="c1"># neighbors in the 2nd-degree neighborhood of the key.</span>
                 <span class="n">cands</span> <span class="o">=</span> <span class="p">[]</span>
+                <span class="n">tie_breaker</span> <span class="o">=</span> <span class="n">count</span><span class="p">()</span>
                 <span class="n">elem_to_keep</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">ef</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">neighborhood_keys</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
                 <span class="k">for</span> <span class="n">candidate_key</span> <span class="ow">in</span> <span class="n">neighborhood_keys</span><span class="p">:</span>
                     <span class="k">if</span> <span class="n">candidate_key</span> <span class="o">==</span> <span class="n">p</span><span class="p">:</span>
                         <span class="k">continue</span>
                     <span class="n">dist</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_distance_func</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">candidate_key</span><span class="p">]</span><span class="o">.</span><span class="n">point</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">p</span><span class="p">]</span><span class="o">.</span><span class="n">point</span><span class="p">)</span>
                     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">cands</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">elem_to_keep</span><span class="p">:</span>
-                        <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">cands</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="n">candidate_key</span><span class="p">))</span>
+                        <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">cands</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">candidate_key</span><span class="p">))</span>
                     <span class="k">elif</span> <span class="n">dist</span> <span class="o">&lt;</span> <span class="o">-</span><span class="n">cands</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]:</span>
-                        <span class="n">heapq</span><span class="o">.</span><span class="n">heappushpop</span><span class="p">(</span><span class="n">cands</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="n">candidate_key</span><span class="p">))</span>
-                <span class="n">layer</span><span class="p">[</span><span class="n">p</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span><span class="n">p2</span><span class="p">:</span> <span class="n">d2</span> <span class="k">for</span> <span class="n">d2</span><span class="p">,</span> <span class="n">p2</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_heuristic_prune</span><span class="p">([(</span><span class="o">-</span><span class="n">md</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">md</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">cands</span><span class="p">],</span> <span class="n">layer_m</span><span class="p">)}</span>
+                        <span class="n">heapq</span><span class="o">.</span><span class="n">heappushpop</span><span class="p">(</span><span class="n">cands</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">candidate_key</span><span class="p">))</span>
+                <span class="n">layer</span><span class="p">[</span><span class="n">p</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span><span class="n">p2</span><span class="p">:</span> <span class="n">d2</span> <span class="k">for</span> <span class="n">d2</span><span class="p">,</span> <span class="n">p2</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_heuristic_prune</span><span class="p">([(</span><span class="o">-</span><span class="n">md</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">md</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">cands</span><span class="p">],</span> <span class="n">layer_m</span><span class="p">)}</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_repair_connections</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">new_point</span><span class="p">,</span> <span class="n">ef</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_repair_connections</span><span class="p">(</span>
@@ -795,10 +797,10 @@
         <span class="n">candidates</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_search_base_layer</span><span class="p">(</span><span class="n">query_point</span><span class="p">,</span> <span class="p">[(</span><span class="o">-</span><span class="n">entry_point_dist</span><span class="p">,</span> <span class="n">entry_point</span><span class="p">)],</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">ef</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">k</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="c1"># If k is specified, we return the k nearest neighbors.</span>
-            <span class="n">candidates</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">nlargest</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">candidates</span><span class="p">)</span>
+            <span class="n">candidates</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">nlargest</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">candidates</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">candidate</span><span class="p">:</span> <span class="n">candidate</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="c1"># Otherwise, we return all neighbors found.</span>
-            <span class="n">candidates</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">reverse</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="n">candidates</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">candidate</span><span class="p">:</span> <span class="n">candidate</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">reverse</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
         <span class="c1"># Return the neighbors as a list of (id, distance) pairs.</span>
         <span class="k">return</span> <span class="p">[(</span><span class="n">key</span><span class="p">,</span> <span class="o">-</span><span class="n">mdist</span><span class="p">)</span> <span class="k">for</span> <span class="n">mdist</span><span class="p">,</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">candidates</span><span class="p">]</span></div>
 
@@ -830,13 +832,14 @@
 <span class="sd">                neighbor found.</span>
 
 <span class="sd">        """</span>
-        <span class="n">candidates</span> <span class="o">=</span> <span class="p">[(</span><span class="n">entry_point_dist</span><span class="p">,</span> <span class="n">entry_point</span><span class="p">)]</span>
+        <span class="n">tie_breaker</span> <span class="o">=</span> <span class="n">count</span><span class="p">()</span>
+        <span class="n">candidates</span> <span class="o">=</span> <span class="p">[(</span><span class="n">entry_point_dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">entry_point</span><span class="p">)]</span>
         <span class="n">visited</span> <span class="o">=</span> <span class="nb">set</span><span class="p">([</span><span class="n">entry_point</span><span class="p">])</span>
         <span class="n">best</span> <span class="o">=</span> <span class="n">entry_point</span>
         <span class="n">best_dist</span> <span class="o">=</span> <span class="n">entry_point_dist</span>
         <span class="k">while</span> <span class="n">candidates</span><span class="p">:</span>
             <span class="c1"># Pop the closest node from the heap.</span>
-            <span class="n">dist</span><span class="p">,</span> <span class="n">curr</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">heappop</span><span class="p">(</span><span class="n">candidates</span><span class="p">)</span>
+            <span class="n">dist</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">curr</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">heappop</span><span class="p">(</span><span class="n">candidates</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">dist</span> <span class="o">&gt;</span> <span class="n">best_dist</span><span class="p">:</span>
                 <span class="c1"># Terminate the search if the distance to the current closest node</span>
                 <span class="c1"># is larger than the distance to the best node.</span>
@@ -856,7 +859,7 @@
                     <span class="k">else</span><span class="p">:</span>
                         <span class="n">best</span><span class="p">,</span> <span class="n">best_dist</span> <span class="o">=</span> <span class="n">p</span><span class="p">,</span> <span class="n">d</span>
                     <span class="c1"># Add the neighbor to the heap.</span>
-                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="n">p</span><span class="p">))</span>
+                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">d</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">p</span><span class="p">))</span>
         <span class="k">return</span> <span class="n">best</span><span class="p">,</span> <span class="n">best_dist</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_search_base_layer</span><span class="p">(</span>
@@ -882,8 +885,9 @@
 <span class="sd">                hard-deleted, if any. This point should never be returned.</span>
 
 <span class="sd">        Returns:</span>
-<span class="sd">            list[Tuple[float, Hashable]]: A heap of (-distance, key) pairs representing</span>
-<span class="sd">                the neighbors found.</span>
+<span class="sd">            list[Tuple[float, Hashable]]: A list of (-distance, key) pairs representing</span>
+<span class="sd">                the neighbors found. The list is not guaranteed to be a valid heap</span>
+<span class="sd">                over these pairs, so callers must not use it with heapq operations.</span>
 
 <span class="sd">        Note:</span>
 <span class="sd">            When used together with :meth:`_search_ef1`, the input entry_points</span>
@@ -894,20 +898,22 @@
 <span class="sd">            points if necessary.</span>
 
 <span class="sd">        """</span>
-        <span class="c1"># candidates is a heap of (distance, key) pairs.</span>
-        <span class="n">candidates</span> <span class="o">=</span> <span class="p">[(</span><span class="o">-</span><span class="n">mdist</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">mdist</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">entry_points</span><span class="p">]</span>
+        <span class="c1"># Unique counters break distance ties without comparing hashable keys.</span>
+        <span class="n">tie_breaker</span> <span class="o">=</span> <span class="n">count</span><span class="p">()</span>
+        <span class="n">entry_heap</span> <span class="o">=</span> <span class="p">[(</span><span class="n">mdist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">mdist</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">entry_points</span><span class="p">]</span>
+        <span class="n">candidates</span> <span class="o">=</span> <span class="p">[(</span><span class="o">-</span><span class="n">mdist</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">mdist</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">entry_heap</span><span class="p">]</span>
         <span class="n">heapq</span><span class="o">.</span><span class="n">heapify</span><span class="p">(</span><span class="n">candidates</span><span class="p">)</span>
 
-        <span class="n">visited</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">p</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">entry_points</span><span class="p">)</span>
+        <span class="n">visited</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">p</span> <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">entry_heap</span><span class="p">)</span>
         <span class="k">while</span> <span class="n">candidates</span><span class="p">:</span>
             <span class="c1"># Pop the closest node from the heap.</span>
-            <span class="n">dist</span><span class="p">,</span> <span class="n">curr_key</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">heappop</span><span class="p">(</span><span class="n">candidates</span><span class="p">)</span>
+            <span class="n">dist</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">curr_key</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">heappop</span><span class="p">(</span><span class="n">candidates</span><span class="p">)</span>
 
             <span class="c1"># If the neighbor has been marked as deleted, we ,</span>
 
             <span class="c1"># Terminate the search if the distance to the current closest node</span>
             <span class="c1"># is larger than the distance to the best node.</span>
-            <span class="n">closet_dist</span> <span class="o">=</span> <span class="o">-</span><span class="n">entry_points</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span>
+            <span class="n">closet_dist</span> <span class="o">=</span> <span class="o">-</span><span class="n">entry_heap</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span>
             <span class="k">if</span> <span class="n">dist</span> <span class="o">&gt;</span> <span class="n">closet_dist</span><span class="p">:</span>
                 <span class="k">break</span>
             <span class="c1"># Find the neighbors of the current node</span>
@@ -920,21 +926,21 @@
                         <span class="c1"># If the neighbor has been deleted or to be deleted,</span>
                         <span class="c1"># we add it to the heap to explore its neighbors but</span>
                         <span class="c1"># do not add it to the entry points.</span>
-                        <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">dist</span><span class="p">,</span> <span class="n">p</span><span class="p">))</span>
-                <span class="k">elif</span> <span class="nb">len</span><span class="p">(</span><span class="n">entry_points</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">ef</span><span class="p">:</span>
-                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">dist</span><span class="p">,</span> <span class="n">p</span><span class="p">))</span>
+                        <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">p</span><span class="p">))</span>
+                <span class="k">elif</span> <span class="nb">len</span><span class="p">(</span><span class="n">entry_heap</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">ef</span><span class="p">:</span>
+                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">p</span><span class="p">))</span>
                     <span class="c1"># If we have not found enough neighbors, we add the neighbor</span>
                     <span class="c1"># to the heap.</span>
-                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">entry_points</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="n">p</span><span class="p">))</span>
-                    <span class="n">closet_dist</span> <span class="o">=</span> <span class="o">-</span><span class="n">entry_points</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span>
+                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">entry_heap</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">p</span><span class="p">))</span>
+                    <span class="n">closet_dist</span> <span class="o">=</span> <span class="o">-</span><span class="n">entry_heap</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span>
                 <span class="k">elif</span> <span class="n">dist</span> <span class="o">&lt;=</span> <span class="n">closet_dist</span><span class="p">:</span>
-                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">dist</span><span class="p">,</span> <span class="n">p</span><span class="p">))</span>
+                    <span class="n">heapq</span><span class="o">.</span><span class="n">heappush</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="p">(</span><span class="n">dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">p</span><span class="p">))</span>
                     <span class="c1"># If we have found enough neighbors, we replace the worst</span>
                     <span class="c1"># neighbor with the neighbor if the neighbor is closer.</span>
-                    <span class="n">heapq</span><span class="o">.</span><span class="n">heapreplace</span><span class="p">(</span><span class="n">entry_points</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="n">p</span><span class="p">))</span>
-                    <span class="n">closet_dist</span> <span class="o">=</span> <span class="o">-</span><span class="n">entry_points</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span>
+                    <span class="n">heapq</span><span class="o">.</span><span class="n">heapreplace</span><span class="p">(</span><span class="n">entry_heap</span><span class="p">,</span> <span class="p">(</span><span class="o">-</span><span class="n">dist</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">tie_breaker</span><span class="p">),</span> <span class="n">p</span><span class="p">))</span>
+                    <span class="n">closet_dist</span> <span class="o">=</span> <span class="o">-</span><span class="n">entry_heap</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="mi">0</span><span class="p">]</span>
 
-        <span class="k">return</span> <span class="n">entry_points</span>
+        <span class="k">return</span> <span class="p">[(</span><span class="n">mdist</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">mdist</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">entry_heap</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_heuristic_prune</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">candidates</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="n">Hashable</span><span class="p">]],</span> <span class="n">max_size</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="n">Hashable</span><span class="p">]]:</span>
 <span class="w">        </span><span class="sd">"""Prune the potential neigbors to keep only the top max_size neighbors.</span>
@@ -955,14 +961,14 @@
             <span class="c1"># If the number of entry points is smaller than max_size, we return</span>
             <span class="c1"># all entry points.</span>
             <span class="k">return</span> <span class="n">candidates</span>
-        <span class="c1"># candidates is a heap of (distance, key) pairs.</span>
-        <span class="n">heapq</span><span class="o">.</span><span class="n">heapify</span><span class="p">(</span><span class="n">candidates</span><span class="p">)</span>
+        <span class="n">candidate_heap</span> <span class="o">=</span> <span class="p">[(</span><span class="n">dist</span><span class="p">,</span> <span class="n">order</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">order</span><span class="p">,</span> <span class="p">(</span><span class="n">dist</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">candidates</span><span class="p">)]</span>
+        <span class="n">heapq</span><span class="o">.</span><span class="n">heapify</span><span class="p">(</span><span class="n">candidate_heap</span><span class="p">)</span>
         <span class="n">pruned</span> <span class="o">=</span> <span class="p">[]</span>
-        <span class="k">while</span> <span class="n">candidates</span><span class="p">:</span>
+        <span class="k">while</span> <span class="n">candidate_heap</span><span class="p">:</span>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">pruned</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">max_size</span><span class="p">:</span>
                 <span class="k">break</span>
             <span class="c1"># Pop the closest node from the heap.</span>
-            <span class="n">candidate_dist</span><span class="p">,</span> <span class="n">candidate_key</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">heappop</span><span class="p">(</span><span class="n">candidates</span><span class="p">)</span>
+            <span class="n">candidate_dist</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">candidate_key</span> <span class="o">=</span> <span class="n">heapq</span><span class="o">.</span><span class="n">heappop</span><span class="p">(</span><span class="n">candidate_heap</span><span class="p">)</span>
             <span class="n">good</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="k">for</span> <span class="n">_</span><span class="p">,</span> <span class="n">selected_key</span> <span class="ow">in</span> <span class="n">pruned</span><span class="p">:</span>
                 <span class="n">dist_to_selected_neighbor</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_distance_func</span><span class="p">(</span>
