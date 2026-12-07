@@ -64,11 +64,10 @@ class MinHashLSHForest:
             raise ValueError("The given key has already been added")
         hashvalues = minhash.hashvalues
         self.keys[key] = [self._H(hashvalues[start:end]) for start, end in self.hashranges]
-        if hashvalues.dtype.type is np.int32 and hashvalues.shape[1:] == (2,):
-            # An int32 pair occupies the same eight bytes as a uint64 scalar.
-            if not hasattr(self, "_int32_pair_dtypes"):
-                self._int32_pair_dtypes = {}
-            self._int32_pair_dtypes[key] = hashvalues.dtype
+        if hashvalues.shape[1:] == (2,) and hashvalues.dtype.kind == "i" and hashvalues.dtype.itemsize in (4, 8):
+            # Keep int32 metadata in its original pickle field for older readers.
+            field = "_int32_pair_dtypes" if hashvalues.dtype.itemsize == 4 else "_int64_pair_dtypes"
+            self.__dict__.setdefault(field, {})[key] = hashvalues.dtype
         for H, hashtable in zip(self.keys[key], self.hashtables):
             hashtable[H].append(key)
 
@@ -139,8 +138,10 @@ class MinHashLSHForest:
         The returned array can reconstruct a MinHash or WeightedMinHash
         for Jaccard similarity checks on query results. WeightedMinHash values
         stored as signed 32- or 64-bit pairs have shape ``(self.k * self.l, 2)``.
-        Forests saved before the layout was recorded return eight-byte rows
-        as uint64 scalars. Rebuild those forests from the original sketches to recover int32 pairs.
+        Newly indexed pairs retain their dtype and byte order. Without recorded layout
+        information, eight-byte rows are read as uint64 scalars and sixteen-byte rows as
+        native int64 pairs. Rebuild the forest from the original sketches if these defaults
+        do not match the stored data.
 
         Args:
             key (Hashable): The key whose MinHash hashvalues we want to retrieve.
@@ -153,7 +154,13 @@ class MinHashLSHForest:
         if byteslist is None:
             raise KeyError(f"The provided key does not exist in the LSHForest: {key}")
         pair_dtype = getattr(self, "_int32_pair_dtypes", {}).get(key)
-        dtypes = {8: pair_dtype} if pair_dtype is not None else {4: np.uint32, 8: np.uint64, 16: np.int64}
+        if pair_dtype is None:
+            pair_dtype = getattr(self, "_int64_pair_dtypes", {}).get(key)
+        dtypes = (
+            {2 * pair_dtype.itemsize: pair_dtype}
+            if pair_dtype is not None
+            else {4: np.uint32, 8: np.uint64, 16: np.int64}
+        )
         segment_size = len(byteslist[0])
         bytes_per_value, remainder = divmod(segment_size, self.k)
         if remainder != 0 or bytes_per_value not in dtypes:

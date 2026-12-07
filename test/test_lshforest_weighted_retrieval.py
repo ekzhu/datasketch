@@ -43,8 +43,9 @@ def test_retrieve_weighted_hashvalues(l, roundtrip, method):
         np.testing.assert_array_equal(forest.get_minhash_hashvalues(key), sketch.hashvalues)
 
 
-def test_retrieve_int32_pairs_and_uint64_scalars():
-    pairs = np.array([[1, -3], [0, 7]], dtype=np.int32)
+@pytest.mark.parametrize("dtype", [np.int32, ">i8"])
+def test_retrieve_weighted_pairs_and_uint64_scalars(dtype):
+    pairs = np.array([[1, -3], [0, 7]], dtype=dtype)
     weighted = WeightedMinHash(seed=1, hashvalues=pairs)
     ordinary = MinHash(hashvalues=[4, 9], scheme="legacy")
     forest = MinHashLSHForest(num_perm=2, l=1)
