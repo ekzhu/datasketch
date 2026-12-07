@@ -746,12 +746,11 @@ class HNSW(MutableMapping):
             # Pop the closest node from the heap.
             dist, curr_key = heapq.heappop(candidates)
 
-            # If the neighbor has been marked as deleted, we ,
-
-            # Terminate the search if the distance to the current closest node
-            # is larger than the distance to the best node.
+            # Terminate the search if we have enough neighbors and the distance
+            # to the current closest node is larger than the distance to the
+            # worst neighbor found so far.
             closet_dist = -entry_points[0][0]
-            if dist > closet_dist:
+            if dist > closet_dist and len(entry_points) >= ef:
                 break
             # Find the neighbors of the current node
             neighbors = [p for p in layer[curr_key] if p not in visited]
@@ -759,7 +758,7 @@ class HNSW(MutableMapping):
             dists = [self._distance_func(query_point, self._nodes[p].point) for p in neighbors]
             for p, dist in zip(neighbors, dists):
                 if (not allow_soft_deleted and self._nodes[p].is_deleted) or (p == key_to_hard_delete):
-                    if dist <= closet_dist:
+                    if len(entry_points) < ef or dist <= closet_dist:
                         # If the neighbor has been deleted or to be deleted,
                         # we add it to the heap to explore its neighbors but
                         # do not add it to the entry points.
