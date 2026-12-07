@@ -313,8 +313,15 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">_Layer</span><span class="p">]</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_entry_point</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_random</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">RandomState</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_reversed_edges</span> <span class="o">=</span> <span class="n">reversed_edges</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_layer_class</span> <span class="o">=</span> <span class="n">_LayerWithReversedEdges</span> <span class="k">if</span> <span class="n">reversed_edges</span> <span class="k">else</span> <span class="n">_Layer</span></div>
 
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+        <span class="k">if</span> <span class="s2">"_reversed_edges"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">state</span><span class="p">:</span>
+            <span class="c1"># Older pickles stored the mode only in the layer class.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_reversed_edges</span> <span class="o">=</span> <span class="nb">issubclass</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_layer_class</span><span class="p">,</span> <span class="n">_LayerWithReversedEdges</span><span class="p">)</span>
 
 <div class="viewcode-block" id="HNSW.__len__">
 <a class="viewcode-back" href="../../documentation.html#datasketch.HNSW.__len__">[docs]</a>
@@ -393,6 +400,7 @@
         <span class="c1"># Check if the index parameters are equal.</span>
         <span class="k">if</span> <span class="p">(</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_distance_func</span> <span class="o">!=</span> <span class="n">__value</span><span class="o">.</span><span class="n">_distance_func</span>
+            <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_layer_class</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">__value</span><span class="o">.</span><span class="n">_layer_class</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_m</span> <span class="o">!=</span> <span class="n">__value</span><span class="o">.</span><span class="n">_m</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span> <span class="o">!=</span> <span class="n">__value</span><span class="o">.</span><span class="n">_ef_construction</span>
             <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_m0</span> <span class="o">!=</span> <span class="n">__value</span><span class="o">.</span><span class="n">_m0</span>
@@ -533,6 +541,7 @@
             <span class="n">m</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_m</span><span class="p">,</span>
             <span class="n">ef_construction</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span><span class="p">,</span>
             <span class="n">m0</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_m0</span><span class="p">,</span>
+            <span class="n">reversed_edges</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_reversed_edges</span><span class="p">,</span>
         <span class="p">)</span>
         <span class="n">new_index</span><span class="o">.</span><span class="n">_nodes</span> <span class="o">=</span> <span class="n">OrderedDict</span><span class="p">((</span><span class="n">key</span><span class="p">,</span> <span class="n">node</span><span class="o">.</span><span class="n">copy</span><span class="p">())</span> <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">node</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="o">.</span><span class="n">items</span><span class="p">())</span>
         <span class="n">new_index</span><span class="o">.</span><span class="n">_graphs</span> <span class="o">=</span> <span class="p">[</span><span class="n">layer</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span> <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="p">]</span>
