@@ -9,7 +9,7 @@ import numpy as np
 from datasketch.lsh import MinHashLSH, integrate
 from datasketch.lshensemble_partition import optimal_partitions
 from datasketch.minhash import MinHash
-from datasketch.storage import _random_name
+from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ class MinHashLSHEnsemble:
         rs = self._init_optimal_params(weights)
         # Initialize multiple LSH indexes for each partition
         storage_config = storage_config if storage_config else {"type": "dict"}
-        basename = storage_config.get("basename", _random_name(11))
+        basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self.indexes = [
             dict(
                 (
@@ -199,7 +199,8 @@ class MinHashLSHEnsemble:
                 and ``size`` is the size or number of unique items in the set.
 
         Raises:
-            ValueError: If the index is not empty or ``entries`` is empty.
+            ValueError: If the index is not empty, ``entries`` is empty,
+                or a set size is not positive.
 
         """
         if not self.is_empty():
@@ -211,6 +212,8 @@ class MinHashLSHEnsemble:
                     raise ValueError("Set size must be positive")
                 queue.append((key, minhash, size))
             entries = list(queue)
+        elif any(size <= 0 for _, _, size in entries):
+            raise ValueError("Set size must be positive")
         if len(entries) == 0:
             raise ValueError("entries is empty")
         # Create optimal partitions.

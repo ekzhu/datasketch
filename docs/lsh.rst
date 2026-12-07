@@ -18,7 +18,7 @@ alternative is to use Locality Sensitive Hashing (LSH) index. LSH can be
 used with MinHash to achieve sub-linear query cost - that is a huge
 improvement. The details of the algorithm can be found in `Chapter 3,
 Mining of Massive
-Datasets <http://infolab.stanford.edu/~ullman/mmds/ch3.pdf>`__.
+Datasets <https://doi.org/10.1017/9781108684163.004>`__.
 
 This package includes the classic version of MinHash LSH. It is
 important to note that the query does not give you the exact result, due
