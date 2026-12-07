@@ -62,7 +62,13 @@ class MinHashLSHForest:
         self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if key in self.keys:
             raise ValueError("The given key has already been added")
-        self.keys[key] = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
+        hashvalues = minhash.hashvalues
+        self.keys[key] = [self._H(hashvalues[start:end]) for start, end in self.hashranges]
+        if hashvalues.dtype.type is np.int32 and hashvalues.shape[1:] == (2,):
+            # An int32 pair occupies the same eight bytes as a uint64 scalar.
+            if not hasattr(self, "_int32_pair_dtypes"):
+                self._int32_pair_dtypes = {}
+            self._int32_pair_dtypes[key] = hashvalues.dtype
         for H, hashtable in zip(self.keys[key], self.hashtables):
             hashtable[H].append(key)
 
@@ -132,7 +138,9 @@ class MinHashLSHForest:
 
         The returned array can reconstruct a MinHash or WeightedMinHash
         for Jaccard similarity checks on query results. WeightedMinHash values
-        stored as 64-bit integer pairs are returned with shape ``(self.k * self.l, 2)``.
+        stored as signed 32- or 64-bit pairs have shape ``(self.k * self.l, 2)``.
+        Forests saved before the layout was recorded return eight-byte rows
+        as uint64 scalars. Rebuild those forests from the original sketches to recover int32 pairs.
 
         Args:
             key (Hashable): The key whose MinHash hashvalues we want to retrieve.
@@ -144,22 +152,15 @@ class MinHashLSHForest:
         byteslist = self.keys.get(key, None)
         if byteslist is None:
             raise KeyError(f"The provided key does not exist in the LSHForest: {key}")
-        # Each stored segment packs self.k hash values; derive the value byte
-        # width from the segment size (4 for the "affine32" MinHash scheme,
-        # 8 for "affine64" and "legacy", 16 for WeightedMinHash integer pairs).
-        # Validate before trusting it, so
-        # corrupted or truncated storage raises instead of being silently
-        # reinterpreted with the wrong width.
+        pair_dtype = getattr(self, "_int32_pair_dtypes", {}).get(key)
+        dtypes = {8: pair_dtype} if pair_dtype is not None else {4: np.uint32, 8: np.uint64, 16: np.int64}
         segment_size = len(byteslist[0])
         bytes_per_value, remainder = divmod(segment_size, self.k)
-        if remainder != 0 or bytes_per_value not in (4, 8, 16):
-            raise ValueError(
-                "Stored hash segment of %d bytes is not %d values of a "
-                "supported width (4, 8 or 16 bytes)" % (segment_size, self.k)
-            )
+        if remainder != 0 or bytes_per_value not in dtypes:
+            raise ValueError(f"Stored hash segment of {segment_size} bytes is not {self.k} values of a supported width")
         if any(len(item) != segment_size for item in byteslist):
             raise ValueError("Stored hash segments have inconsistent sizes")
-        dtype = {4: np.uint32, 8: np.uint64, 16: np.int64}[bytes_per_value]
+        dtype = dtypes[bytes_per_value]
         values_per_segment = segment_size // np.dtype(dtype).itemsize
         hashvalues = np.empty(len(byteslist) * values_per_segment, dtype=dtype)
         for index, item in enumerate(byteslist):
@@ -167,7 +168,7 @@ class MinHashLSHForest:
             hv_segment = np.frombuffer(item, dtype=dtype).byteswap()
             curr_index = index * values_per_segment
             hashvalues[curr_index : curr_index + values_per_segment] = hv_segment
-        if bytes_per_value == 16:
+        if pair_dtype is not None or bytes_per_value == 16:
             return hashvalues.reshape(-1, 2)
         return hashvalues
 

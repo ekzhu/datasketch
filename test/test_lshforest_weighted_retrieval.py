@@ -43,6 +43,21 @@ def test_retrieve_weighted_hashvalues(l, roundtrip, method):
         np.testing.assert_array_equal(forest.get_minhash_hashvalues(key), sketch.hashvalues)
 
 
+def test_retrieve_int32_pairs_and_uint64_scalars():
+    pairs = np.array([[1, -3], [0, 7]], dtype=np.int32)
+    weighted = WeightedMinHash(seed=1, hashvalues=pairs)
+    ordinary = MinHash(hashvalues=[4, 9], scheme="legacy")
+    forest = MinHashLSHForest(num_perm=2, l=1)
+    forest.add("ordinary", ordinary)
+    forest.add("weighted", weighted)
+
+    restored = pickle.loads(pickle.dumps(forest))
+    for key, sketch in [("ordinary", ordinary), ("weighted", weighted)]:
+        values = restored.get_minhash_hashvalues(key)
+        assert values.dtype == sketch.hashvalues.dtype
+        np.testing.assert_array_equal(values, sketch.hashvalues)
+
+
 @pytest.mark.parametrize("scheme", ["legacy", "affine32", "affine64"])
 @pytest.mark.parametrize("lean", [False, True])
 def test_retrieve_unweighted_hashvalues(scheme, lean):
