@@ -169,6 +169,18 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">jaccard</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">other</span><span class="p">):</span>
 <span class="w">        </span><span class="sd">"""Estimate the Jaccard similarity (resemblance) between this b-bit</span>
 <span class="sd">        MinHash and the other.</span>
+
+<span class="sd">        Args:</span>
+<span class="sd">            other (bBitMinHash): The other b-bit MinHash.</span>
+
+<span class="sd">        Returns:</span>
+<span class="sd">            float: The estimated Jaccard similarity.</span>
+
+<span class="sd">        Raises:</span>
+<span class="sd">            ValueError: If the two b-bit MinHashes have different b values,</span>
+<span class="sd">                different permutation schemes, different seeds, or</span>
+<span class="sd">                different numbers of permutation functions.</span>
+
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">b</span> <span class="o">!=</span> <span class="n">other</span><span class="o">.</span><span class="n">b</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
@@ -181,6 +193,10 @@
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">seed</span> <span class="o">!=</span> <span class="n">other</span><span class="o">.</span><span class="n">seed</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"Cannot compare two b-bit MinHashes with different set of permutations"</span>
+            <span class="p">)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span><span class="o">.</span><span class="n">size</span> <span class="o">!=</span> <span class="n">other</span><span class="o">.</span><span class="n">hashvalues</span><span class="o">.</span><span class="n">size</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+                <span class="s2">"Cannot compare two b-bit MinHashes with different numbers of permutations"</span>
             <span class="p">)</span>
         <span class="n">intersection</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">count_nonzero</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span> <span class="o">==</span> <span class="n">other</span><span class="o">.</span><span class="n">hashvalues</span><span class="p">)</span>
         <span class="n">raw_est</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">intersection</span><span class="p">)</span> <span class="o">/</span> <span class="nb">float</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>

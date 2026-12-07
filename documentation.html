@@ -954,6 +954,22 @@ each minimum hashed values in the MinHash object.</p>
 <span class="sig-name descname"><span class="pre">jaccard</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">other</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/b_bit_minhash.html#bBitMinHash.jaccard"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.bBitMinHash.jaccard" title="Link to this definition"></a></dt>
 <dd><p>Estimate the Jaccard similarity (resemblance) between this b-bit
 MinHash and the other.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>other</strong> (<a class="reference internal" href="#datasketch.bBitMinHash" title="datasketch.bBitMinHash"><em>bBitMinHash</em></a>) – The other b-bit MinHash.</p>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>The estimated Jaccard similarity.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>float</p>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><strong>ValueError</strong> – If the two b-bit MinHashes have different b values,
+    different permutation schemes, different seeds, or
+    different numbers of permutation functions.</p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py method">
