@@ -87,6 +87,19 @@ class TestMinHashLSH:
         assert other.query(signature) == ["shared"]
         assert lsh.query(signature) == []
 
+    @pytest.mark.skipif(not DO_TEST_CASSANDRA, reason="DO_TEST_CASSANDRA not set")
+    def test_cassandra_basename_containing_bucket(self):
+        config = {**STORAGE_CONFIG_CASSANDRA, "basename": b"mybucket"}
+        signature = MinHash(num_perm=16)
+        signature.update(b"value")
+        lsh = MinHashLSH(num_perm=16, params=(4, 4), storage_config=config)
+        lsh.insert(b"key", signature)
+
+        config["cassandra"] = {**config["cassandra"], "drop_keyspace": False, "drop_tables": False}
+        reopened = MinHashLSH(num_perm=16, params=(4, 4), storage_config=config)
+        assert b"key" in reopened
+        assert reopened.query(signature) == [b"key"]
+
     def test_init(self, storage_config):
         lsh = MinHashLSH(threshold=0.8, storage_config=storage_config, prepickle=False)
         assert lsh.is_empty()

@@ -412,8 +412,11 @@ if cassandra is not None:
 
             # Both bucket tables and keys tables use byte strings as keys and values.
             # Since prepickle=False requires bytes, we use one Cassandra table for both types.
-            if _BUCKET_NAME_MARKER in name:
-                basename, _, ret = name.split(b"_", 2)
+            # Keep the historical split for persisted tables. A key table name
+            # such as mybucket_keys contains the marker but has no third part.
+            parts = name.split(b"_", 2)
+            if len(parts) == 3 and _BUCKET_NAME_MARKER in name:
+                basename, _, ret = parts
                 name = basename + _BUCKET_NAME_SUFFIX + binascii.hexlify(ret)
             table_name = "lsh_" + name.decode("ascii")
 
