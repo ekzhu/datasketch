@@ -285,7 +285,8 @@
 <span class="sd">        Returns:</span>
 <span class="sd">            list[Union[WeightedMinHash, None]] - A list of length X.shape[0].</span>
 <span class="sd">            Each element is either a :class:`WeightedMinHash` instance or None</span>
-<span class="sd">            (if the original row in X is empty).</span>
+<span class="sd">            (if the original row in X is empty). Zero weights are ignored,</span>
+<span class="sd">            including explicitly stored zeros in sparse matrices.</span>
 
 <span class="sd">        """</span>
         <span class="c1"># Input validation</span>
@@ -300,11 +301,14 @@
 
         <span class="c1"># Clean up X</span>
         <span class="n">X</span> <span class="o">=</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">csr_matrix</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">X</span><span class="o">.</span><span class="n">eliminate_zeros</span><span class="p">()</span>
         <span class="n">X</span><span class="o">.</span><span class="n">sort_indices</span><span class="p">()</span>
 
         <span class="n">num_docs</span> <span class="o">=</span> <span class="n">X</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
 
         <span class="n">all_hashvalues</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_docs</span><span class="p">)]</span>
+        <span class="k">if</span> <span class="n">X</span><span class="o">.</span><span class="n">nnz</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">all_hashvalues</span>
 
         <span class="c1"># Grab nonzero index information</span>
         <span class="n">ridx</span><span class="p">,</span> <span class="n">cidx</span> <span class="o">=</span> <span class="n">X</span><span class="o">.</span><span class="n">nonzero</span><span class="p">()</span>

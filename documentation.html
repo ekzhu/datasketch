@@ -1064,7 +1064,8 @@ vectors (rows).</p>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>list[Union[WeightedMinHash, None]] - A list of length X.shape[0].
 Each element is either a <a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.WeightedMinHash"><code class="xref py py-class docutils literal notranslate"><span class="pre">WeightedMinHash</span></code></a> instance or None
-(if the original row in X is empty).</p>
+(if the original row in X is empty). Zero weights are ignored,
+including explicitly stored zeros in sparse matrices.</p>
 </dd>
 </dl>
 </dd></dl>
