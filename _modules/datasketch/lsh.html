@@ -88,6 +88,10 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHash</span><span class="p">,</span> <span class="n">_check_scheme_consistency</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.storage</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">_BUCKET_NAME_SUFFIX</span><span class="p">,</span>
+    <span class="n">_DEFAULT_BUFFER_SIZE</span><span class="p">,</span>
+    <span class="n">_KEYS_NAME_SUFFIX</span><span class="p">,</span>
+    <span class="n">_RANDOM_NAME_LENGTH</span><span class="p">,</span>
     <span class="n">OrderedStorage</span><span class="p">,</span>
     <span class="n">UnorderedStorage</span><span class="p">,</span>
     <span class="n">_random_name</span><span class="p">,</span>
@@ -238,7 +242,7 @@
         <span class="n">hashfunc</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="nb">bytes</span><span class="p">],</span> <span class="nb">bytes</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">storage_config</span> <span class="o">=</span> <span class="n">storage_config</span> <span class="k">if</span> <span class="n">storage_config</span> <span class="k">else</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"dict"</span><span class="p">}</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_buffer_size</span> <span class="o">=</span> <span class="mi">50000</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_buffer_size</span> <span class="o">=</span> <span class="n">_DEFAULT_BUFFER_SIZE</span>
         <span class="k">if</span> <span class="n">threshold</span> <span class="o">&gt;</span> <span class="mf">1.0</span> <span class="ow">or</span> <span class="n">threshold</span> <span class="o">&lt;</span> <span class="mf">0.0</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"threshold must be in [0.0, 1.0]"</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">num_perm</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
@@ -271,16 +275,16 @@
         <span class="k">else</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_H</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_byteswap</span>
 
-        <span class="n">basename</span> <span class="o">=</span> <span class="n">storage_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"basename"</span><span class="p">,</span> <span class="n">_random_name</span><span class="p">(</span><span class="mi">11</span><span class="p">))</span>
+        <span class="n">basename</span> <span class="o">=</span> <span class="n">storage_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"basename"</span><span class="p">,</span> <span class="n">_random_name</span><span class="p">(</span><span class="n">_RANDOM_NAME_LENGTH</span><span class="p">))</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">hashtables</span><span class="p">:</span> <span class="n">List</span><span class="p">[</span><span class="n">UnorderedStorage</span><span class="p">]</span> <span class="o">=</span> <span class="p">[</span>
             <span class="n">unordered_storage</span><span class="p">(</span>
                 <span class="n">storage_config</span><span class="p">,</span>
-                <span class="n">name</span><span class="o">=</span><span class="sa">b</span><span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">([</span><span class="n">basename</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"_bucket_"</span><span class="p">,</span> <span class="n">struct</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="s2">"&gt;H"</span><span class="p">,</span> <span class="n">i</span><span class="p">)]),</span>
+                <span class="n">name</span><span class="o">=</span><span class="sa">b</span><span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">([</span><span class="n">basename</span><span class="p">,</span> <span class="n">_BUCKET_NAME_SUFFIX</span><span class="p">,</span> <span class="n">struct</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="s2">"&gt;H"</span><span class="p">,</span> <span class="n">i</span><span class="p">)]),</span>
             <span class="p">)</span>
             <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="p">)</span>
         <span class="p">]</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">hashranges</span> <span class="o">=</span> <span class="p">[(</span><span class="n">i</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">r</span><span class="p">,</span> <span class="p">(</span><span class="n">i</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">r</span><span class="p">)</span> <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="p">)]</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="p">:</span> <span class="n">OrderedStorage</span> <span class="o">=</span> <span class="n">ordered_storage</span><span class="p">(</span><span class="n">storage_config</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="sa">b</span><span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">([</span><span class="n">basename</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"_keys"</span><span class="p">]))</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="p">:</span> <span class="n">OrderedStorage</span> <span class="o">=</span> <span class="n">ordered_storage</span><span class="p">(</span><span class="n">storage_config</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="sa">b</span><span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">([</span><span class="n">basename</span><span class="p">,</span> <span class="n">_KEYS_NAME_SUFFIX</span><span class="p">]))</span>
         <span class="c1"># The permutation scheme of the indexed MinHash, learned from the</span>
         <span class="c1"># first insert. Note that an index attached to pre-existing external</span>
         <span class="c1"># storage (e.g. Redis) re-learns the scheme on its first insert.</span>
@@ -348,7 +352,7 @@
 
 <div class="viewcode-block" id="MinHashLSH.insertion_session">
 <a class="viewcode-back" href="../../documentation.html#datasketch.MinHashLSH.insertion_session">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">insertion_session</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">buffer_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">50000</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MinHashLSHInsertionSession</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">insertion_session</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">buffer_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">_DEFAULT_BUFFER_SIZE</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MinHashLSHInsertionSession</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Create a context manager for fast insertion into this index.</span>
 
 <span class="sd">        Args:</span>
@@ -389,7 +393,7 @@
 
 <div class="viewcode-block" id="MinHashLSH.deletion_session">
 <a class="viewcode-back" href="../../documentation.html#datasketch.MinHashLSH.deletion_session">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">deletion_session</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">buffer_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">50000</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MinHashLSHDeletionSession</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">deletion_session</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">buffer_size</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">_DEFAULT_BUFFER_SIZE</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">MinHashLSHDeletionSession</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Create a context manager for fast deletion from this index.</span>
 
 <span class="sd">        Args:</span>
