@@ -391,6 +391,13 @@ LSH object with the same <cite>basename</cite>, you will be using the same under
 data in the storage layer associated with the old LSH.</p>
 <p>If you don’t specify <cite>basename</cite>, MinHash LSH will generate a random string
 as the base name, and collision is extremely unlikely.</p>
+<p>Call <a class="reference internal" href="documentation.html#datasketch.MinHashLSH.clear" title="datasketch.MinHashLSH.clear"><code class="xref py py-meth docutils literal notranslate"><span class="pre">datasketch.MinHashLSH.clear()</span></code></a> to remove all keys and buckets
+from an index. Stop other clients using the index and finish buffered
+queries and write sessions first. Clients sharing the basename see the
+same cleared storage. If you switch MinHash permutation schemes after
+clearing, recreate any other handles that used the previous scheme.
+When choosing basenames for independent Redis indexes, ensure that their
+physical key prefixes do not overlap.</p>
 </section>
 </section>
 <section id="asynchronous-minhash-lsh-at-scale">
