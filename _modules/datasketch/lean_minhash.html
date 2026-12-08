@@ -341,7 +341,7 @@
 <span class="sd">        .. _`byteorder`: https://docs.python.org/3/library/struct.html</span>
 
 <span class="sd">        """</span>
-        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">buf</span><span class="p">)</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">bytesize</span><span class="p">(</span><span class="n">byteorder</span><span class="p">):</span>
+        <span class="k">if</span> <span class="nb">memoryview</span><span class="p">(</span><span class="n">buf</span><span class="p">)</span><span class="o">.</span><span class="n">nbytes</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">bytesize</span><span class="p">(</span><span class="n">byteorder</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
                 <span class="s2">"The buffer does not have enough space for holding this MinHash."</span>
             <span class="p">)</span>
