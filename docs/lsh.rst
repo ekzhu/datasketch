@@ -18,7 +18,7 @@ alternative is to use Locality Sensitive Hashing (LSH) index. LSH can be
 used with MinHash to achieve sub-linear query cost - that is a huge
 improvement. The details of the algorithm can be found in `Chapter 3,
 Mining of Massive
-Datasets <http://infolab.stanford.edu/~ullman/mmds/ch3.pdf>`__.
+Datasets <https://doi.org/10.1017/9781108684163.004>`__.
 
 This package includes the classic version of MinHash LSH. It is
 important to note that the query does not give you the exact result, due
@@ -344,6 +344,14 @@ data in the storage layer associated with the old LSH.
 
 If you don't specify `basename`, MinHash LSH will generate a random string
 as the base name, and collision is extremely unlikely.
+
+Call :meth:`datasketch.MinHashLSH.clear` to remove all keys and buckets
+from an index. Stop other clients using the index and finish buffered
+queries and write sessions first. Clients sharing the basename see the
+same cleared storage. If you switch MinHash permutation schemes after
+clearing, recreate any other handles that used the previous scheme.
+When choosing basenames for independent Redis indexes, ensure that their
+physical key prefixes do not overlap.
 
 .. _minhash_lsh_async:
 

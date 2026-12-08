@@ -8,6 +8,12 @@ import string
 from abc import ABC, abstractmethod
 from collections import defaultdict
 
+_DEFAULT_BUFFER_SIZE = 50000
+_RANDOM_NAME_LENGTH = 11
+_BUCKET_NAME_MARKER = b"bucket"
+_BUCKET_NAME_SUFFIX = b"_" + _BUCKET_NAME_MARKER + b"_"
+_KEYS_NAME_SUFFIX = b"_keys"
+
 try:
     import redis
 except ImportError:
@@ -148,6 +154,12 @@ class Storage(ABC):
         """Remove `keys` from storage."""
         pass
 
+    def _clear(self):
+        """Remove all keys and their values from this storage container."""
+        keys = self.keys()
+        if keys:
+            self.remove(*keys)
+
     @abstractmethod
     def remove_val(self, key, val):
         """Remove `val` from list of values under `key`."""
@@ -170,7 +182,7 @@ class Storage(ABC):
 
     @property
     def buffer_size(self) -> int:
-        return getattr(self, "_buffer_size", 50000)
+        return getattr(self, "_buffer_size", _DEFAULT_BUFFER_SIZE)
 
     @buffer_size.setter
     def buffer_size(self, value: int):
@@ -223,6 +235,9 @@ class DictListStorage(OrderedStorage):
     def remove(self, *keys, **kwargs):
         for key in keys:
             del self._dict[key]
+
+    def _clear(self):
+        self._dict.clear()
 
     def remove_val(self, key, val, **kwargs):
         self._dict[key].remove(val)
@@ -397,9 +412,12 @@ if cassandra is not None:
 
             # Both bucket tables and keys tables use byte strings as keys and values.
             # Since prepickle=False requires bytes, we use one Cassandra table for both types.
-            if b"bucket" in name:
-                basename, _, ret = name.split(b"_", 2)
-                name = basename + b"_bucket_" + binascii.hexlify(ret)
+            # Keep the historical split for persisted tables. A key table name
+            # such as mybucket_keys contains the marker but has no third part.
+            parts = name.split(b"_", 2)
+            if len(parts) == 3 and _BUCKET_NAME_MARKER in name:
+                basename, _, ret = parts
+                name = basename + _BUCKET_NAME_SUFFIX + binascii.hexlify(ret)
             table_name = "lsh_" + name.decode("ascii")
 
             # Drop the table if are instructed to do so
@@ -685,7 +703,7 @@ if cassandra is not None:
             if buffer_size is None:
                 buffer_size = CassandraStorage.DEFAULT_BUFFER_SIZE
             cassandra_param = self._parse_config(self._config["cassandra"])
-            self._name = name if name else _random_name(11).decode("utf-8")
+            self._name = name if name else _random_name(_RANDOM_NAME_LENGTH).decode("utf-8")
             self._buffer_size = buffer_size
             self._client = CassandraClient(cassandra_param, name, self._buffer_size)
 
@@ -876,7 +894,7 @@ if redis is not None:
 
         def __init__(self, config, name=None):
             self.config = config
-            self._buffer_size = 50000
+            self._buffer_size = _DEFAULT_BUFFER_SIZE
             redis_param = self._parse_config(self.config["redis"])
             self._redis = redis.Redis(**redis_param)
             redis_buffer_param = self._parse_config(self.config.get("redis_buffer", {}))
@@ -887,7 +905,7 @@ if redis is not None:
                 buffer_size=self._buffer_size,
             )
             if name is None:
-                name = _random_name(11)
+                name = _random_name(_RANDOM_NAME_LENGTH)
             self._name = name
 
         @property
@@ -940,6 +958,32 @@ if redis is not None:
 
         def redis_keys(self):
             return self._redis.hvals(self._name)
+
+        def _clear(self):
+            pool = self._redis.connection_pool
+            if not getattr(pool, "connection_kwargs", {}).get("decode_responses"):
+                self._clear_keys(self._redis)
+                return
+
+            # A text decoder can lose information in binary bucket or item keys.
+            options = {**pool.connection_kwargs, "decode_responses": False}
+            binary_pool = redis.ConnectionPool(connection_class=pool.connection_class, **options)
+            try:
+                self._clear_keys(redis.Redis(connection_pool=binary_pool))
+            finally:
+                binary_pool.disconnect()
+
+        def _clear_keys(self, client):
+            # Keep the directory until all its child keys are deleted so an
+            # interrupted clear can be retried without leaving orphaned data.
+            cursor = 0
+            while True:
+                cursor, entries = client.hscan(self._name, cursor=cursor, count=self.buffer_size)
+                if entries:
+                    client.delete(*(self.redis_key(key) for key in entries))
+                if cursor == 0:
+                    break
+            client.delete(self._name)
 
         def status(self):
             status = self._parse_config(self.config["redis"])

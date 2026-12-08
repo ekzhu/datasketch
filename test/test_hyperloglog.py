@@ -1,6 +1,7 @@
 import pickle
 import struct
 import unittest
+import warnings
 from unittest.mock import patch
 
 import numpy as np
@@ -24,6 +25,18 @@ class TestHyperLogLog(unittest.TestCase):
         self.assertEqual(h.p, 4)
         h2 = self._class(p=4, hashfunc=fake_hash_func)
         self.assertEqual(h.p, h2.p)
+
+    def test_count_from_unsigned_reg(self):
+        original = self._class(p=10)
+        for value in range(10000):
+            original.update(str(value).encode())
+
+        reg = np.frombuffer(original.digest().tobytes(), dtype=np.uint8)
+        restored = self._class(reg=reg)
+
+        self.assertEqual(restored.count(), original.count())
+        self.assertEqual(reg.dtype, np.uint8)
+        np.testing.assert_array_equal(reg, original.reg)
 
     def test_is_empty(self):
         h = self._class()
@@ -132,12 +145,39 @@ class TestHyperLogLogSpecific(unittest.TestCase):
         self.assertTrue(mock_method.called)
 
     def test_hyperloglog_small_card_est(self):
+        # Linear counting is only used when at least one register is zero.
         reg = np.array([1 for i in range(1 << 4)], dtype=np.int8)
+        reg[0] = 0
         with patch.object(HyperLogLog, "_linearcounting") as mock_method:
             mock_method.return_value = 0
             h = HyperLogLog(reg=reg)
             h.count()
         self.assertTrue(mock_method.called)
+
+    def test_hyperloglog_small_range_no_zero_register(self):
+        # The raw estimate is at or below 2.5 * m but no register is zero, so
+        # linear counting must be skipped and the raw estimate returned.
+        reg = np.ones(1 << 4, dtype=np.int8)
+        h = HyperLogLog(reg=reg)
+        raw = h.alpha * float(h.m**2) / np.sum(2.0 ** (-h.reg))
+        self.assertLessEqual(raw, 2.5 * h.m)
+        with patch.object(HyperLogLog, "_linearcounting") as mock_method:
+            result = h.count()
+        self.assertFalse(mock_method.called)
+        self.assertAlmostEqual(result, raw)
+
+    def test_hyperloglog_small_range_no_zero_register_natural_data(self):
+        # With p=4 and 34 distinct items (default hash function) every register
+        # is non-zero while the raw estimate is below 2.5 * m.
+        h = HyperLogLog(p=4)
+        for i in range(34):
+            h.update(("4-59-%d" % i).encode())
+        self.assertEqual(np.count_nonzero(h.reg), h.m)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = h.count()
+        self.assertGreater(result, 0)
+        self.assertLessEqual(result, 2.5 * h.m)
 
 
 class TestHyperLogLogPlusPlus(TestHyperLogLog):
