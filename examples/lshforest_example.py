@@ -31,6 +31,6 @@ forest.index()
 print("m2" in forest)
 print("m3" in forest)
 
-# Using m1 as the query, retrieve top 2 keys that have the higest Jaccard
+# Using m1 as the query, retrieve top 2 keys that have the highest Jaccard
 result = forest.query(m1, 2)
 print("Top 2 candidates", result)
