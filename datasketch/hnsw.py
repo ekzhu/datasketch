@@ -807,7 +807,7 @@ class HNSW(MutableMapping):
         return [(mdist, p) for mdist, _, p in entry_heap]
 
     def _heuristic_prune(self, candidates: list[tuple[float, Hashable]], max_size: int) -> list[tuple[float, Hashable]]:
-        """Prune the potential neigbors to keep only the top max_size neighbors.
+        """Prune the potential neighbors to keep only the top max_size neighbors.
         This algorithm is based on hnswlib's heuristic pruning algorithm:
         <https://github.com/nmslib/hnswlib/blob/978f7137bc9555a1b61920f05d9d0d8252ca9169/hnswlib/hnswalg.h#L382>`_.
 
@@ -977,7 +977,7 @@ class HNSW(MutableMapping):
                 ef,
                 key_to_delete=key,
             )
-        # Remove the point to be deleted from the grpah.
+        # Remove the point to be deleted from the graph.
         for layer in self._graphs:
             if key not in layer:
                 break
