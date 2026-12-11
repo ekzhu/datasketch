@@ -62,7 +62,7 @@ Further details can be found in the `LSHBloom paper <https://arxiv.org/abs/2411.
 Error Overhead
 -----------
 
-Because LSHBloom uses Bloom filters to save space, it also introduces some additonal 
+Because LSHBloom uses Bloom filters to save space, it also introduces some additional 
 false positives. In particular, LSHBloom introduces a new parameter, *fp*, which is the
 allowable false positive rate for each Bloom filter in the index. Decreasing the false positive rate
 will increase the size of the index and vice versa. Given a MinHash signature matrix with *b* bands,

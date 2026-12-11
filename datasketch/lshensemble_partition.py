@@ -16,7 +16,7 @@ def _compute_nfp_uniform(l, u, cum_counts, sizes):
     Args:
         l: the lower bound on set sizes.
         u: the upper bound on set sizes.
-        cum_counts: the complete cummulative distribution of set sizes.
+        cum_counts: the complete cumulative distribution of set sizes.
         sizes: the complete domain of set sizes.
 
     Return (float): the expected number of false positives.
@@ -34,7 +34,7 @@ def _compute_nfps_uniform(cum_counts, sizes):
     distribution of set_sizes within each sub-intervals.
 
     Args:
-        cum_counts: the complete cummulative distribution of set sizes.
+        cum_counts: the complete cumulative distribution of set sizes.
         sizes: the complete domain of set sizes.
 
     Return (np.array): the 2-D array of expected number of false positives
@@ -161,7 +161,7 @@ def _compute_best_partitions(num_part, sizes, nfps):
     # Back track to find the best partitions.
     while p > 1:
         # Find the optimal upper bound index of the 2nd right-most partition
-        # givne the number of partitions (p) and upper bound index (u) in this
+        # given the number of partitions (p) and upper bound index (u) in this
         # sub-problem.
         _, u1_best = min((cost[u1, p2i(p)] + nfps[u1 + 1, u], u1) for u1 in range((p - 1) - 1, u))
         partitions.insert(0, (sizes[u1_best + 1], sizes[u]))
