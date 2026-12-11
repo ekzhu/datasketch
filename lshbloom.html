@@ -134,7 +134,7 @@ below.</p>
 </div>
 <section id="error-overhead">
 <span id="bloom-error"></span><h2>Error Overhead<a class="headerlink" href="#error-overhead" title="Link to this heading"></a></h2>
-<p>Because LSHBloom uses Bloom filters to save space, it also introduces some additonal
+<p>Because LSHBloom uses Bloom filters to save space, it also introduces some additional
 false positives. In particular, LSHBloom introduces a new parameter, <em>fp</em>, which is the
 allowable false positive rate for each Bloom filter in the index. Decreasing the false positive rate
 will increase the size of the index and vice versa. Given a MinHash signature matrix with <em>b</em> bands,

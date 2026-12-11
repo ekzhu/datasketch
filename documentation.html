@@ -757,7 +757,7 @@ and <cite>hashvalues</cite> must be set.</p></li>
 <li><p><strong>seed</strong> (<em>optional</em>) – The random seed that controls the set of random
 permutation functions generated for this LeanMinHash. This parameter
 must be used together with <cite>hashvalues</cite>.</p></li>
-<li><p><strong>hashvalues</strong> (<em>optional</em>) – The hash values used to inititialize the state
+<li><p><strong>hashvalues</strong> (<em>optional</em>) – The hash values used to initialize the state
 of the LeanMinHash. This parameter must be used together with
 <cite>seed</cite>.</p></li>
 <li><p><strong>scheme</strong> (<em>optional</em>) – The permutation scheme of the MinHash the
@@ -1187,7 +1187,7 @@ Reference: <a class="reference external" href="http://www.mmds.org/">Chapter 3, 
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>threshold</strong> (<em>float</em>) – The Jaccard similarity threshold between 0.0 and
 1.0. The initialized MinHash LSH will be optimized for the threshold by
-minizing the false positive and false negative.</p></li>
+minimizing the false positive and false negative.</p></li>
 <li><p><strong>num_perm</strong> (<em>int</em>) – The number of permutation functions used
 by the MinHash to be indexed. For weighted MinHash, this
 is the sample size (<cite>sample_size</cite>).</p></li>
@@ -1196,7 +1196,7 @@ minimizing false positive and false negative when optimizing
 for the Jaccard similarity threshold.
 <cite>weights</cite> is a tuple in the format of
 <code class="code docutils literal notranslate"><span class="pre">(false_positive_weight,</span> <span class="pre">false_negative_weight)</span></code>.</p></li>
-<li><p><strong>params</strong> (<em>Optiona</em><em>[</em><em>Tuple</em><em>[</em><em>int</em><em>, </em><em>int</em><em>]</em><em>]</em>) – The LSH parameters (i.e., number of bands and size
+<li><p><strong>params</strong> (<em>Optional</em><em>[</em><em>Tuple</em><em>[</em><em>int</em><em>, </em><em>int</em><em>]</em><em>]</em>) – The LSH parameters (i.e., number of bands and size
 of each bands). This is used to bypass the parameter optimization
 step in the constructor. <cite>threshold</cite> and <cite>weights</cite> will be ignored
 if this is given.</p></li>
@@ -1754,7 +1754,7 @@ Reference: <a class="reference external" href="https://arxiv.org/abs/2411.04257"
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>threshold</strong> (<em>float</em>) – The Jaccard similarity threshold between 0.0 and
 1.0. The initialized LSH index will be optimized for the threshold by
-minizing the false positive and false negative.</p></li>
+minimizing the false positive and false negative.</p></li>
 <li><p><strong>num_perm</strong> (<em>int</em>) – The number of permutation functions used
 by the MinHash to be indexed. For weighted MinHash, this
 is the sample size (<cite>sample_size</cite>).</p></li>
@@ -1768,7 +1768,7 @@ minimizing false positive and false negative when optimizing
 for the Jaccard similarity threshold.
 <cite>weights</cite> is a tuple in the format of
 <code class="code docutils literal notranslate"><span class="pre">(false_positive_weight,</span> <span class="pre">false_negative_weight)</span></code>.</p></li>
-<li><p><strong>params</strong> (<em>Optiona</em><em>[</em><em>Tuple</em><em>[</em><em>int</em><em>, </em><em>int</em><em>]</em><em>]</em>) – The LSH parameters (i.e., number of bands and size
+<li><p><strong>params</strong> (<em>Optional</em><em>[</em><em>Tuple</em><em>[</em><em>int</em><em>, </em><em>int</em><em>]</em><em>]</em>) – The LSH parameters (i.e., number of bands and size
 of each bands). This is used to bypass the parameter optimization
 step in the constructor. <cite>threshold</cite> and <cite>weights</cite> will be ignored
 if this is given.</p></li>
@@ -2092,7 +2092,7 @@ The implementation is based on
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>threshold</strong> (<em>float</em>) – The Containment threshold between 0.0 and
 1.0. The initialized LSH Ensemble will be optimized for the threshold by
-minizing the false positive and false negative.</p></li>
+minimizing the false positive and false negative.</p></li>
 <li><p><strong>num_perm</strong> (<em>int</em>) – The number of permutation functions used
 by the MinHash to be indexed. For weighted MinHash, this
 is the sample size (<cite>sample_size</cite>).</p></li>
@@ -2101,7 +2101,7 @@ is the sample size (<cite>sample_size</cite>).</p></li>
 <cite>m</cite> times more memory space than a MinHash LSH with the same number of
 sets indexed. The higher the <cite>m</cite> the better the accuracy.</p></li>
 <li><p><strong>weights</strong> (<em>Tuple</em><em>[</em><em>float</em><em>, </em><em>float</em><em>]</em>) – Used to adjust the relative importance of
-minizing false positive and false negative when optimizing
+minimizing false positive and false negative when optimizing
 for the Containment threshold. Similar to the <cite>weights</cite> parameter
 in <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch.MinHashLSH"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHashLSH</span></code></a>.</p></li>
 <li><p><strong>storage_config</strong> (<em>Optional</em><em>[</em><em>Dict</em><em>]</em>) – Type of storage service to use for storing

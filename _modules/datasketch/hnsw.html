@@ -951,7 +951,7 @@
         <span class="k">return</span> <span class="p">[(</span><span class="n">mdist</span><span class="p">,</span> <span class="n">p</span><span class="p">)</span> <span class="k">for</span> <span class="n">mdist</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">p</span> <span class="ow">in</span> <span class="n">entry_heap</span><span class="p">]</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_heuristic_prune</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">candidates</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="n">Hashable</span><span class="p">]],</span> <span class="n">max_size</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">float</span><span class="p">,</span> <span class="n">Hashable</span><span class="p">]]:</span>
-<span class="w">        </span><span class="sd">"""Prune the potential neigbors to keep only the top max_size neighbors.</span>
+<span class="w">        </span><span class="sd">"""Prune the potential neighbors to keep only the top max_size neighbors.</span>
 <span class="sd">        This algorithm is based on hnswlib's heuristic pruning algorithm:</span>
 <span class="sd">        &lt;https://github.com/nmslib/hnswlib/blob/978f7137bc9555a1b61920f05d9d0d8252ca9169/hnswlib/hnswalg.h#L382&gt;`_.</span>
 
@@ -1123,7 +1123,7 @@
                 <span class="n">ef</span><span class="p">,</span>
                 <span class="n">key_to_delete</span><span class="o">=</span><span class="n">key</span><span class="p">,</span>
             <span class="p">)</span>
-        <span class="c1"># Remove the point to be deleted from the grpah.</span>
+        <span class="c1"># Remove the point to be deleted from the graph.</span>
         <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">layer</span><span class="p">:</span>
                 <span class="k">break</span>

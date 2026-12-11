@@ -142,7 +142,7 @@
 <span class="sd">    Args:</span>
 <span class="sd">        threshold (float): The Jaccard similarity threshold between 0.0 and</span>
 <span class="sd">            1.0. The initialized MinHash LSH will be optimized for the threshold by</span>
-<span class="sd">            minizing the false positive and false negative.</span>
+<span class="sd">            minimizing the false positive and false negative.</span>
 <span class="sd">        num_perm (int): The number of permutation functions used</span>
 <span class="sd">            by the MinHash to be indexed. For weighted MinHash, this</span>
 <span class="sd">            is the sample size (`sample_size`).</span>
@@ -151,7 +151,7 @@
 <span class="sd">            for the Jaccard similarity threshold.</span>
 <span class="sd">            `weights` is a tuple in the format of</span>
 <span class="sd">            :code:`(false_positive_weight, false_negative_weight)`.</span>
-<span class="sd">        params (Optiona[Tuple[int, int]]): The LSH parameters (i.e., number of bands and size</span>
+<span class="sd">        params (Optional[Tuple[int, int]]): The LSH parameters (i.e., number of bands and size</span>
 <span class="sd">            of each bands). This is used to bypass the parameter optimization</span>
 <span class="sd">            step in the constructor. `threshold` and `weights` will be ignored</span>
 <span class="sd">            if this is given.</span>
