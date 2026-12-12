@@ -37,7 +37,7 @@ def test_optimal_partitions_minimize_expected_false_positives(num_part):
     assert len(partitions) == num_part
     assert partitions[0][0] == sizes[0]
     assert partitions[-1][1] == sizes[-1]
-    for (_, upper), (lower, _) in zip(partitions, partitions[1:]):
+    for (_, upper), (lower, _) in itertools.pairwise(partitions):
         assert np.searchsorted(sizes, lower) == np.searchsorted(sizes, upper) + 1
     expected = _brute_force_nfps(num_part, sizes, nfps)
     assert _partition_nfps(partitions, sizes, nfps) == pytest.approx(expected)
