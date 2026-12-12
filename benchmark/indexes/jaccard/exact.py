@@ -11,7 +11,7 @@ def _query_jaccard_topk(index, query, k):
     """Query the search index for the best k candidates."""
     assert index.similarity_threshold == 0.0
     s1 = [index.order[token] for token in query if token in index.order]
-    # Get the number of occurrances of candidates in the posting lists.
+    # Get the number of occurrences of candidates in the posting lists.
     counter = collections.Counter(i for token in s1 for i, _ in index.index[token])
     # Compute the Jaccard similarities based on the counts.
     candidates = [
