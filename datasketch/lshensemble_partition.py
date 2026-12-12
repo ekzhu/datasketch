@@ -163,7 +163,12 @@ def _compute_best_partitions(num_part, sizes, nfps):
         # Find the optimal upper bound index of the 2nd right-most partition
         # given the number of partitions (p) and upper bound index (u) in this
         # sub-problem.
-        _, u1_best = min((cost[u1, p2i(p)] + nfps[u1 + 1, u], u1) for u1 in range((p - 1) - 1, u))
+        # The p - 1 partitions to the left of [u1 + 1, u] are the optimal
+        # (p - 1)-partitioning of [0, u1].
+        if p == 2:
+            _, u1_best = min((nfps[0, u1] + nfps[u1 + 1, u], u1) for u1 in range(u))
+        else:
+            _, u1_best = min((cost[u1, p2i(p - 1)] + nfps[u1 + 1, u], u1) for u1 in range((p - 1) - 1, u))
         partitions.insert(0, (sizes[u1_best + 1], sizes[u]))
         u = u1_best
         p -= 1
