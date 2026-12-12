@@ -136,7 +136,7 @@ class MinHashLSHBloom:
     Args:
             threshold (float): The Jaccard similarity threshold between 0.0 and
                     1.0. The initialized LSH index will be optimized for the threshold by
-                    minizing the false positive and false negative.
+                    minimizing the false positive and false negative.
             num_perm (int): The number of permutation functions used
                     by the MinHash to be indexed. For weighted MinHash, this
                     is the sample size (`sample_size`).
@@ -150,7 +150,7 @@ class MinHashLSHBloom:
                     for the Jaccard similarity threshold.
                     `weights` is a tuple in the format of
                     :code:`(false_positive_weight, false_negative_weight)`.
-            params (Optiona[Tuple[int, int]]): The LSH parameters (i.e., number of bands and size
+            params (Optional[Tuple[int, int]]): The LSH parameters (i.e., number of bands and size
                     of each bands). This is used to bypass the parameter optimization
                     step in the constructor. `threshold` and `weights` will be ignored
                     if this is given.
