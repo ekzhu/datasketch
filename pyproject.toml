@@ -130,7 +130,7 @@ select = [
   "ISC",   # implicit string concat
   "Q",     # flake8-quotes checks
   "RET",   # flake8-return check
-  "RSE",   # raise exception parantheses check
+  "RSE",   # raise exception parentheses check
   "RUF",   # RUF specific rules
   "SIM",   # flake8-simplify check
   "T20",   # typing checks
