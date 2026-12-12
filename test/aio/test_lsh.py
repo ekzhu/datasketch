@@ -4,6 +4,7 @@ import pickle
 import random
 import string
 from itertools import chain, islice
+from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
 import pytest
@@ -66,6 +67,21 @@ async def _clear_redis():
 )
 def storage_config(request):
     return request.param
+
+
+@pytest.mark.asyncio
+async def test_async_redis_default_returns_raw_keys():
+    lsh = AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, num_perm=16, params=(4, 4))
+    key = pickle.dumps("ordinary legacy key")
+    signature = MinHash(16)
+    lsh.hashtables = [
+        Mock(get=AsyncMock(return_value=[key]), has_key=AsyncMock(return_value=True)) for _ in range(lsh.b)
+    ]
+
+    with patch("datasketch.aio.lsh.pickle.loads") as loads:
+        assert await lsh.query(signature) == [key]
+        assert await lsh._query_b(signature, lsh.b) == {key}
+        loads.assert_not_called()
 
 
 class TestAsyncMinHashLSH:

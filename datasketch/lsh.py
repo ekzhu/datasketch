@@ -79,9 +79,9 @@ class MinHashLSH:
             `basename` is an optional property whose value will be used as the prefix to
             stored keys. If this is not set, a random string will be generated instead. If you
             set this, you will be responsible for ensuring there are no key collisions.
-        prepickle (Optional[bool]): If True, all keys are pickled to bytes before
-            insertion. If not specified, a default value is chosen based on the
-            `storage_config`.
+        prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle
+            them on query. Use only with trusted storage. Defaults to False, which
+            requires bytes keys for external storage.
         hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to
             compress the index keys to reduce the memory footprint. This could cause a higher
             false positive rate.
@@ -183,7 +183,7 @@ class MinHashLSH:
         if self.b < 2:
             raise ValueError("The number of bands are too small (b < 2)")
 
-        self.prepickle = storage_config["type"] == "redis" if prepickle is None else prepickle
+        self.prepickle = False if prepickle is None else prepickle
         self._require_bytes_keys = not (storage_config["type"] == "dict" or self.prepickle)
 
         self.hashfunc = hashfunc
