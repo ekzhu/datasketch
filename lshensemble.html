@@ -175,6 +175,12 @@ The full implementation is in <a class="reference external" href="https://golang
 </section>
 <section id="benchmarks">
 <h2>Benchmarks<a class="headerlink" href="#benchmarks" title="Link to this heading"></a></h2>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>The figures and measurements below predate the fix to partition
+backtracking. With the corrected partition boundaries, precision,
+recall, and query time can differ from the values shown here.</p>
+</div>
 <p>LSH Ensemble partitions the indexed sets by size and tunes the LSH
 parameters separately for each partition, so more partitions
 (<code class="docutils literal notranslate"><span class="pre">num_part</span></code>) help in proportion to how <em>skewed</em> the set sizes are. The
@@ -205,8 +211,8 @@ the whole range; partitioning recovers some precision (about 0.12 to
 have power-law cardinalities – most sets small, a heavy tail of very
 large ones (the shape the <a class="reference external" href="http://www.vldb.org/pvldb/vol9/p1185-zhu.pdf">LSH Ensemble paper</a> models; here the median
 set is ~170 tokens with a tail to 10,000). Precision climbs from 0.15
-with one partition to 0.69 with 32 (a 4–5x gain), because optimal
-partitioning confines the heavy tail of large sets – whose equivalent
+with one partition to 0.69 with 32 (a 4–5x gain). Partitioning can
+confine the heavy tail of large sets – whose equivalent
 Jaccard thresholds are near zero and would otherwise flood every query
 with candidates – to a few partitions of their own, letting the many
 small-set partitions run with tight parameters.</p>
