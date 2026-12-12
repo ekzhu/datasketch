@@ -209,13 +209,20 @@ environment. The Redis storage option can be configured using:
         }
     )
 
+Redis keys are bytes by default. The synchronous and asynchronous LSH indexes
+and Redis-backed LSH Ensemble use this default. To migrate a persisted index
+that used pickled keys, rebuild it from the original data with byte keys under
+a new ``basename``, then switch readers and writers to the rebuilt index.
+``prepickle=True`` preserves legacy serialization for trusted indexes only.
+Anyone who can modify the stored index must be trusted when it is enabled.
+
 To insert a large number of MinHashes in sequence, it is advisable to use
 an insertion session. This reduces the number of network calls during
 bulk insertion.
 
 .. code:: python
 
-      data_list = [("m1", m1), ("m2", m2), ("m3", m3)]
+      data_list = [(b"m1", m1), (b"m2", m2), (b"m3", m3)]
 
       with lsh.insertion_session() as session:
          for key, minhash in data_list:
@@ -385,8 +392,8 @@ The Asynchronous MongoDB storage option can be configured using:
             m1.update('a'.encode('utf8'))
             m2 = MinHash(16)
             m2.update('b'.encode('utf8'))
-            await lsh.insert('a', m1)
-            await lsh.insert('b', m2)
+            await lsh.insert(b'a', m1)
+            await lsh.insert(b'b', m2)
             print(await lsh.query(m1))
             print(await lsh.query(m2))
             lsh.close()
@@ -406,8 +413,8 @@ The Asynchronous MongoDB storage option can be configured using:
                 m1.update('a'.encode('utf8'))
                 m2 = MinHash(16)
                 m2.update('b'.encode('utf8'))
-                await lsh.insert('a', m1)
-                await lsh.insert('b', m2)
+                await lsh.insert(b'a', m1)
+                await lsh.insert(b'b', m2)
                 print(await lsh.query(m1))
                 print(await lsh.query(m2))
 
@@ -461,7 +468,7 @@ insertion session:
     for e, obj in zip(seq, objs):
         for i in e:
             obj.update(i.encode('utf-8'))
-    data = [(e, m) for e, m in zip(seq, objs)]
+    data = [(e.encode('utf-8'), m) for e, m in zip(seq, objs)]
 
     _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
     async def func():
@@ -487,7 +494,7 @@ To bulk-remove keys with an asynchronous delete session:
     for e, obj in zip(seq, objs):
         for i in e:
             obj.update(i.encode('utf-8'))
-    data = [(e, m) for e, m in zip(seq, objs)]
+    data = [(e.encode('utf-8'), m) for e, m in zip(seq, objs)]
 
     _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
     async def func():

@@ -64,7 +64,7 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             },
         }
         with patch("redis.Redis", fake_redis):
-            lsh = MinHashLSHEnsemble(threshold=0.8, storage_config=storage_config)
+            lsh = MinHashLSHEnsemble(threshold=0.8, storage_config=storage_config, prepickle=True)
             lsh.index(self._data(64))
             self.assertFalse(lsh.is_empty())
             self.assertTrue(41 in lsh)
@@ -78,7 +78,7 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             },
         }
         with patch("redis.Redis", fake_redis):
-            lsh = MinHashLSHEnsemble(threshold=0.9, storage_config=storage_config)
+            lsh = MinHashLSHEnsemble(threshold=0.9, storage_config=storage_config, prepickle=True)
             data = list(self._data(64))
             lsh.index(data)
             for key, minhash, size in data:
