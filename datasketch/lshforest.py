@@ -155,13 +155,17 @@ class MinHashLSHForest:
             raise ValueError("num_candidates must be at least k")
 
         candidates = self.query(minhash, num_candidates)
-        rows = minhash.hashvalues[:self.k * self.l]
+        rows = minhash.hashvalues[: self.k * self.l]
         # One sample of a weighted MinHash is a pair; compare the whole row.
         row_dtype = np.dtype("V%d" % (rows.nbytes // len(rows)))
         query_rows = np.frombuffer(self._H(rows), dtype=row_dtype)
         scores = []
         for key in candidates:
-            stored_rows = np.frombuffer(b"".join(self.keys[key]), dtype=row_dtype)
+            segments = self.keys[key]
+            segment_width = self.k * row_dtype.itemsize
+            if any(len(segment) != segment_width for segment in segments):
+                raise ValueError("Query and indexed sketches must use the same hash row format")
+            stored_rows = np.frombuffer(b"".join(segments), dtype=row_dtype)
             scores.append((key, float(np.mean(stored_rows == query_rows))))
         return sorted(scores, key=lambda item: item[1], reverse=True)[:k]
 
@@ -203,10 +207,10 @@ class MinHashLSHForest:
         dtype = dtypes[bytes_per_value]
         values_per_segment = segment_size // np.dtype(dtype).itemsize
         hashvalues = np.empty(len(byteslist) * values_per_segment, dtype=dtype)
-        for index, item in enumerate(byteslist):
+        for segment_index, item in enumerate(byteslist):
             # unswap the bytes, as their representation is flipped during storage
             hv_segment = np.frombuffer(item, dtype=dtype).byteswap()
-            curr_index = index * values_per_segment
+            curr_index = segment_index * values_per_segment
             hashvalues[curr_index : curr_index + values_per_segment] = hv_segment
         if pair_dtype is not None or bytes_per_value == 16:
             return hashvalues.reshape(-1, 2)

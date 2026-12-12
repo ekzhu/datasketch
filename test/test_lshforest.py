@@ -67,8 +67,8 @@ class TestMinHashLSHForest(unittest.TestCase):
         for scheme in ("affine32", "affine64", "legacy"):
             forest = MinHashLSHForest(num_perm=7, l=2)
 
-            def sketch(rows):
-                return MinHash(hashvalues=np.array(rows), scheme=scheme)
+            def sketch(rows, sketch_scheme=scheme):
+                return MinHash(hashvalues=np.array(rows), scheme=sketch_scheme)
 
             query = sketch([1, 2, 3, 4, 5, 6, 7])
             forest.add("first", sketch([1, 2, 3, 8, 8, 8, 7]))
@@ -77,8 +77,7 @@ class TestMinHashLSHForest(unittest.TestCase):
             forest.index()
             self.assertEqual(forest.query_ranked(query, 1, num_candidates=1), [("first", 0.5)])
             self.assertEqual(forest.query_ranked(query, 1), [(2, 5 / 6)])
-            self.assertEqual(forest.query_ranked(query, 4, num_candidates=4),
-                             [(2, 5 / 6), ("first", 0.5)])
+            self.assertEqual(forest.query_ranked(query, 4, num_candidates=4), [(2, 5 / 6), ("first", 0.5)])
             with self.assertRaises(ValueError):
                 forest.query_ranked(query, 0)
             with self.assertRaises(ValueError):
@@ -122,6 +121,16 @@ class TestMinHashLSHForest(unittest.TestCase):
 
 
 class TestWeightedMinHashLSHForest(unittest.TestCase):
+    def test_query_ranked_rejects_mismatched_row_width(self):
+        # These zero-valued rows share a byte prefix despite different widths.
+        forest = MinHashLSHForest(num_perm=4, l=2)
+        forest.add("stored", WeightedMinHash(1, np.zeros((4, 2), dtype=np.int64)))
+        forest.index()
+        query = WeightedMinHash(1, np.zeros((4, 2), dtype=np.int32))
+        self.assertEqual(forest.query(query, 1), ["stored"])
+        with self.assertRaisesRegex(ValueError, "same hash row format"):
+            forest.query_ranked(query, 1)
+
     def test_ranked_scores_compare_both_components(self):
         query = WeightedMinHash(1, np.array([[2, 1], [3, -1], [1, 0], [4, 0]]))
         other = WeightedMinHash(1, np.array([[2, 1], [3, 0], [2, 0], [4, 0]]))
@@ -129,8 +138,7 @@ class TestWeightedMinHashLSHForest(unittest.TestCase):
         forest.add("other", other)
         forest.add(1, query)
         forest.index()
-        self.assertEqual(forest.query_ranked(query, 2),
-                         [(1, 1.0), ("other", query.jaccard(other))])
+        self.assertEqual(forest.query_ranked(query, 2), [(1, 1.0), ("other", query.jaccard(other))])
 
     def _setup(self):
         freqs = np.random.randint(1, 100, (100, 100))
