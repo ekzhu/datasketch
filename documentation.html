@@ -171,6 +171,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSHForest.add"><code class="docutils literal notranslate"><span class="pre">MinHashLSHForest.add()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSHForest.index"><code class="docutils literal notranslate"><span class="pre">MinHashLSHForest.index()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSHForest.query"><code class="docutils literal notranslate"><span class="pre">MinHashLSHForest.query()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSHForest.query_ranked"><code class="docutils literal notranslate"><span class="pre">MinHashLSHForest.query_ranked()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSHForest.get_minhash_hashvalues"><code class="docutils literal notranslate"><span class="pre">MinHashLSHForest.get_minhash_hashvalues()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSHForest.is_empty"><code class="docutils literal notranslate"><span class="pre">MinHashLSHForest.is_empty()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSHForest.__contains__"><code class="docutils literal notranslate"><span class="pre">MinHashLSHForest.__contains__()</span></code></a></li>
@@ -2021,6 +2022,18 @@ performance won’t degrade too much – however you do have to keep
 the original sets (or MinHashes) around some where so that you
 can make references to them.</p>
 </div>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="datasketch.MinHashLSHForest.query_ranked">
+<span class="sig-name descname"><span class="pre">query_ranked</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">minhash</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="#datasketch.MinHash" title="datasketch.minhash.MinHash"><span class="pre">MinHash</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">k</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">*</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">num_candidates</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">list</span><span class="p"><span class="pre">[</span></span><span class="pre">tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">Hashable</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">float</span><span class="p"><span class="pre">]</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="_modules/datasketch/lshforest.html#MinHashLSHForest.query_ranked"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.MinHashLSHForest.query_ranked" title="Link to this definition"></a></dt>
+<dd><p>Return up to k (key, estimated Jaccard similarity) pairs, highest first.</p>
+<p>Rerank the keys returned by <a class="reference internal" href="#datasketch.MinHashLSHForest.query" title="datasketch.MinHashLSHForest.query"><code class="xref py py-meth docutils literal notranslate"><span class="pre">query()</span></code></a> using the sketch rows stored
+in the forest. Set <code class="docutils literal notranslate"><span class="pre">num_candidates</span></code> to control the search budget
+(default: twice k). Ties may be returned in any order.</p>
+<p>Only indexed rows contribute to the estimate: if the sketch length
+is not divisible by the number of trees, trailing rows are ignored.
+As with <a class="reference internal" href="#datasketch.MinHashLSHForest.query" title="datasketch.MinHashLSHForest.query"><code class="xref py py-meth docutils literal notranslate"><span class="pre">query()</span></code></a>, sketches must use the same seed and format.</p>
 </dd></dl>
 
 <dl class="py method">

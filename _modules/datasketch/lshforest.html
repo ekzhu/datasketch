@@ -79,6 +79,8 @@
   <h1>Source code for datasketch.lshforest</h1><div class="highlight"><pre>
 <span></span><span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">defaultdict</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hashable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">operator</span><span class="w"> </span><span class="kn">import</span> <span class="n">index</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
@@ -225,6 +227,44 @@
         <span class="k">return</span> <span class="nb">list</span><span class="p">(</span><span class="n">results</span><span class="p">)</span></div>
 
 
+<div class="viewcode-block" id="MinHashLSHForest.query_ranked">
+<a class="viewcode-back" href="../../documentation.html#datasketch.MinHashLSHForest.query_ranked">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">query_ranked</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">minhash</span><span class="p">:</span> <span class="n">MinHash</span><span class="p">,</span> <span class="n">k</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">num_candidates</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="n">Hashable</span><span class="p">,</span> <span class="nb">float</span><span class="p">]]:</span>
+<span class="w">        </span><span class="sd">"""Return up to k (key, estimated Jaccard similarity) pairs, highest first.</span>
+
+<span class="sd">        Rerank the keys returned by :meth:`query` using the sketch rows stored</span>
+<span class="sd">        in the forest. Set ``num_candidates`` to control the search budget</span>
+<span class="sd">        (default: twice k). Ties may be returned in any order.</span>
+
+<span class="sd">        Only indexed rows contribute to the estimate: if the sketch length</span>
+<span class="sd">        is not divisible by the number of trees, trailing rows are ignored.</span>
+<span class="sd">        As with :meth:`query`, sketches must use the same seed and format.</span>
+<span class="sd">        """</span>
+        <span class="n">k</span> <span class="o">=</span> <span class="n">index</span><span class="p">(</span><span class="n">k</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">k</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"k must be positive"</span><span class="p">)</span>
+        <span class="n">num_candidates</span> <span class="o">=</span> <span class="mi">2</span> <span class="o">*</span> <span class="n">k</span> <span class="k">if</span> <span class="n">num_candidates</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">index</span><span class="p">(</span><span class="n">num_candidates</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">num_candidates</span> <span class="o">&lt;</span> <span class="n">k</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"num_candidates must be at least k"</span><span class="p">)</span>
+
+        <span class="n">candidates</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">query</span><span class="p">(</span><span class="n">minhash</span><span class="p">,</span> <span class="n">num_candidates</span><span class="p">)</span>
+        <span class="n">rows</span> <span class="o">=</span> <span class="n">minhash</span><span class="o">.</span><span class="n">hashvalues</span><span class="p">[:</span> <span class="bp">self</span><span class="o">.</span><span class="n">k</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">l</span><span class="p">]</span>
+        <span class="c1"># One sample of a weighted MinHash is a pair; compare the whole row.</span>
+        <span class="n">row_dtype</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="s2">"V</span><span class="si">%d</span><span class="s2">"</span> <span class="o">%</span> <span class="p">(</span><span class="n">rows</span><span class="o">.</span><span class="n">nbytes</span> <span class="o">//</span> <span class="nb">len</span><span class="p">(</span><span class="n">rows</span><span class="p">)))</span>
+        <span class="n">query_rows</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">frombuffer</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_H</span><span class="p">(</span><span class="n">rows</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">row_dtype</span><span class="p">)</span>
+        <span class="n">scores</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">candidates</span><span class="p">:</span>
+            <span class="n">segments</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="p">[</span><span class="n">key</span><span class="p">]</span>
+            <span class="n">segment_width</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">k</span> <span class="o">*</span> <span class="n">row_dtype</span><span class="o">.</span><span class="n">itemsize</span>
+            <span class="k">if</span> <span class="nb">any</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">segment</span><span class="p">)</span> <span class="o">!=</span> <span class="n">segment_width</span> <span class="k">for</span> <span class="n">segment</span> <span class="ow">in</span> <span class="n">segments</span><span class="p">):</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Query and indexed sketches must use the same hash row format"</span><span class="p">)</span>
+            <span class="n">stored_rows</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">frombuffer</span><span class="p">(</span><span class="sa">b</span><span class="s2">""</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">segments</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">row_dtype</span><span class="p">)</span>
+            <span class="n">scores</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">key</span><span class="p">,</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">stored_rows</span> <span class="o">==</span> <span class="n">query_rows</span><span class="p">))))</span>
+        <span class="k">return</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">scores</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">item</span><span class="p">:</span> <span class="n">item</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">reverse</span><span class="o">=</span><span class="kc">True</span><span class="p">)[:</span><span class="n">k</span><span class="p">]</span></div>
+
+
 <div class="viewcode-block" id="MinHashLSHForest.get_minhash_hashvalues">
 <a class="viewcode-back" href="../../documentation.html#datasketch.MinHashLSHForest.get_minhash_hashvalues">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">get_minhash_hashvalues</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">:</span> <span class="n">Hashable</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
@@ -265,10 +305,10 @@
         <span class="n">dtype</span> <span class="o">=</span> <span class="n">dtypes</span><span class="p">[</span><span class="n">bytes_per_value</span><span class="p">]</span>
         <span class="n">values_per_segment</span> <span class="o">=</span> <span class="n">segment_size</span> <span class="o">//</span> <span class="n">np</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">itemsize</span>
         <span class="n">hashvalues</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">empty</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">byteslist</span><span class="p">)</span> <span class="o">*</span> <span class="n">values_per_segment</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
-        <span class="k">for</span> <span class="n">index</span><span class="p">,</span> <span class="n">item</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">byteslist</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">segment_index</span><span class="p">,</span> <span class="n">item</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">byteslist</span><span class="p">):</span>
             <span class="c1"># unswap the bytes, as their representation is flipped during storage</span>
             <span class="n">hv_segment</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">frombuffer</span><span class="p">(</span><span class="n">item</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span><span class="o">.</span><span class="n">byteswap</span><span class="p">()</span>
-            <span class="n">curr_index</span> <span class="o">=</span> <span class="n">index</span> <span class="o">*</span> <span class="n">values_per_segment</span>
+            <span class="n">curr_index</span> <span class="o">=</span> <span class="n">segment_index</span> <span class="o">*</span> <span class="n">values_per_segment</span>
             <span class="n">hashvalues</span><span class="p">[</span><span class="n">curr_index</span> <span class="p">:</span> <span class="n">curr_index</span> <span class="o">+</span> <span class="n">values_per_segment</span><span class="p">]</span> <span class="o">=</span> <span class="n">hv_segment</span>
         <span class="k">if</span> <span class="n">pair_dtype</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">or</span> <span class="n">bytes_per_value</span> <span class="o">==</span> <span class="mi">16</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">hashvalues</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>

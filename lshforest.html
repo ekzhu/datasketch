@@ -136,6 +136,18 @@ method – keys are not searchable until then.</p>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Top 2 candidates"</span><span class="p">,</span> <span class="n">result</span><span class="p">)</span>
 </pre></div>
 </div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">query_ranked</span></code> to rank the candidates returned by the forest. The
+score estimates Jaccard similarity from the fraction of matching indexed
+rows. Trailing rows that the forest did not index are ignored. A larger
+candidate budget lets more keys compete for the final places.</p>
+<p>Use the same seed and sketch format for the query and indexed sketches.
+For weighted sketches, this includes the integer width and byte order.
+Keep weighted and unweighted sketches in separate forests, even when
+their rows occupy the same number of bytes.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">similarity</span> <span class="ow">in</span> <span class="n">forest</span><span class="o">.</span><span class="n">query_ranked</span><span class="p">(</span><span class="n">m1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">num_candidates</span><span class="o">=</span><span class="mi">8</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">similarity</span><span class="p">)</span>
+</pre></div>
+</div>
 <section id="benchmarks">
 <h2>Benchmarks<a class="headerlink" href="#benchmarks" title="Link to this heading"></a></h2>
 <p>Internally, the forest splits the <code class="docutils literal notranslate"><span class="pre">num_perm</span></code> hash values of each
@@ -258,13 +270,11 @@ from which you then take the top-k. For example:</p>
 <span class="n">result</span> <span class="o">=</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">result</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">x</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">reverse</span><span class="o">=</span><span class="kc">True</span><span class="p">)[:</span><span class="n">k</span><span class="p">]</span>
 </pre></div>
 </div>
-<p>This is often called
-“post-processing”. Because the total number of similarity
-computations is still bounded by a constant multiple of <cite>k</cite>, the
-performance won’t degrade too much – however you do have to keep
-the original sets (or MinHashes) around somewhere
-(in-memory, databases, etc.) so that you
-can make references to them. The right panel of the retrieval-characteristics
+<p>This is often called “post-processing”. The example uses the original
+sets for exact Jaccard similarity. If an estimate from the indexed rows
+is sufficient, use <code class="docutils literal notranslate"><span class="pre">forest.query_ranked(minhash,</span> <span class="pre">k,</span> <span class="pre">num_candidates=2*k)</span></code>
+without retaining the original sets or sketches.
+The right panel of the retrieval-characteristics
 figure above shows why this works: raising the query <code class="docutils literal notranslate"><span class="pre">k</span></code> shifts the
 retrieval curve toward lower similarity, so a larger <code class="docutils literal notranslate"><span class="pre">k</span></code> recovers true
 neighbours that the tighter query would drop, and the exact re-ranking then
