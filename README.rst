@@ -56,7 +56,7 @@ sub-linear query time:
 | `HNSW`_                   | Any                         | Custom Metric Top-K    |
 +---------------------------+-----------------------------+------------------------+
 
-datasketch must be used with Python 3.9 or above, NumPy 1.11 or above, and Scipy.
+datasketch requires Python 3.11 or later, NumPy 1.11 or later, and SciPy.
 
 Note that `MinHash LSH`_ and `MinHash LSH Ensemble`_ also support Redis and Cassandra 
 storage layer (see `MinHash LSH at Scale`_).
