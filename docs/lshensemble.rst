@@ -102,6 +102,12 @@ Just like MinHash LSH, LSH Ensemble also works directly with :ref:`minhash` data
 Benchmarks
 ----------
 
+.. note::
+
+   The figures and measurements below predate the fix to partition
+   backtracking. With the corrected partition boundaries, precision,
+   recall, and query time can differ from the values shown here.
+
 LSH Ensemble partitions the indexed sets by size and tunes the LSH
 parameters separately for each partition, so more partitions
 (``num_part``) help in proportion to how *skewed* the set sizes are. The
@@ -138,8 +144,8 @@ have power-law cardinalities -- most sets small, a heavy tail of very
 large ones (the shape the `LSH Ensemble paper
 <http://www.vldb.org/pvldb/vol9/p1185-zhu.pdf>`_ models; here the median
 set is ~170 tokens with a tail to 10,000). Precision climbs from 0.15
-with one partition to 0.69 with 32 (a 4--5x gain), because optimal
-partitioning confines the heavy tail of large sets -- whose equivalent
+with one partition to 0.69 with 32 (a 4--5x gain). Partitioning can
+confine the heavy tail of large sets -- whose equivalent
 Jaccard thresholds are near zero and would otherwise flood every query
 with candidates -- to a few partitions of their own, letting the many
 small-set partitions run with tight parameters.
