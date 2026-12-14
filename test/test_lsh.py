@@ -174,8 +174,10 @@ class TestMinHashLSH(unittest.TestCase):
             (3.5, 0),
             ("résumé", 0),
             (("tuple", 3), 0),
+            (b"", 3),
             (b"bytes", 3),
             (("tuple", b"bytes"), 3),
+            (frozenset(), 4),
             (frozenset({"set", 4}), 4),
             (("tuple", frozenset({b"bytes"})), 4),
         ]

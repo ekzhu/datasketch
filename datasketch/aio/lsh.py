@@ -37,9 +37,12 @@ class AsyncMinHashLSH:
                                 If storage_config is None aiomongo storage will be used.
     :param prepickle (bool, optional): If True, all keys are pickled to bytes before
             insertion. If None, a default value is chosen based on the
-            `storage_config`. For safe deserialization, keys must contain only
-            primitive built-in types; custom classes are rejected.
+            `storage_config`.
     For example usage see :ref:`minhash_lsh_async`.
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Example of supported storage configuration:
 

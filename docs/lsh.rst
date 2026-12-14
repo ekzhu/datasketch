@@ -278,54 +278,6 @@ or keyspace (and thus DROP existing ones), set `drop_tables` and `drop_keyspace`
 Like the Redis counterpart, you can use insert sessions
 to reduce the number of network calls during bulk insertion.
 
-When ``prepickle=True``, backend keys are decoded with a restricted unpickler
-that cannot import global functions or classes. Keys made from primitive
-built-in types (for example strings, integers, floats, bytes, tuples, and frozensets)
-are supported; custom class instances are rejected. Existing indexes that
-used custom object keys must migrate those keys to supported built-in values.
-
-Compatibility also depends on the pickle protocol used by an existing index:
-
-.. list-table:: Backend key compatibility
-    :header-rows: 1
-
-    * - Key type
-      - Protocols 0–2
-      - Protocol 3
-      - Protocols 4–5
-    * - ``None``, ``bool``, ``int``, ``float``, ``str``
-      - Supported
-      - Supported
-      - Supported
-    * - ``bytes``
-      - Requires migration
-      - Supported
-      - Supported
-    * - ``frozenset``
-      - Requires migration
-      - Requires migration
-      - Supported
-    * - Custom class instances
-      - Rejected
-      - Rejected
-      - Rejected
-
-Tuples are supported when every member is supported by the stored protocol;
-the same member restriction applies to frozensets. Older representations of
-bytes and frozensets use global construction opcodes, which remain forbidden
-even though the resulting types are built-in. New inserts use Python's default
-pickle protocol.
-
-To migrate, create an index with a fresh backend ``basename`` and
-``prepickle=True``, then insert supported keys and their MinHashes again from
-trusted source data. Recompute sketches from the original records when they
-are not retained separately. Convert custom object keys to stable built-in
-identifiers before insertion. Verify queries against the rebuilt index before
-switching applications to its namespace; retain the old index until that
-verification is complete. Merely opening the old index does not rewrite its
-stored keys. Do not use unrestricted ``pickle.loads`` on backend payloads to
-bypass a decoding failure.
-
 
 Connecting to Existing MinHash LSH
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -406,6 +358,60 @@ same cleared storage. If you switch MinHash permutation schemes after
 clearing, recreate any other handles that used the previous scheme.
 When choosing basenames for independent Redis indexes, ensure that their
 physical key prefixes do not overlap.
+
+.. _lsh_key_compatibility:
+
+Compatibility of pickled keys
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``prepickle=True``, MinHashLSH, AsyncMinHashLSH and MinHashLSHEnsemble
+decode stored keys with a restricted unpickler. The table shows which
+keys it can read from an existing index. The same rules apply to all
+storage backends.
+
+.. list-table:: Backend key compatibility
+    :header-rows: 1
+
+    * - Key type
+      - Protocols 0–2
+      - Protocol 3
+      - Protocols 4–5
+    * - ``None``, ``bool``, ``int``, ``float``, ``str``
+      - Supported
+      - Supported
+      - Supported
+    * - ``bytes``
+      - Requires migration
+      - Supported
+      - Supported
+    * - ``frozenset``
+      - Requires migration
+      - Requires migration
+      - Supported
+    * - Custom class instances
+      - Rejected
+      - Rejected
+      - Rejected
+
+Every member of a tuple or frozenset must also be supported by the
+stored protocol. Older encodings of bytes and frozensets require global
+construction opcodes that the loader rejects.
+
+New inserts use Python's default pickle protocol. Lookups and deletions
+use the serialized bytes, so a readable key written with a different
+protocol can still fail a lookup. Check membership and removal as well
+as queries when upgrading.
+
+To migrate, create an index with a fresh backend ``basename`` and
+``prepickle=True``, then insert supported keys and their MinHashes again from
+trusted source data. Recompute sketches from the original records when they
+are not retained separately. Convert custom object keys to stable built-in
+identifiers before insertion. Verify the rebuilt index before switching
+applications to its namespace. Retain the old index until verification
+is complete. Opening the old index leaves its stored keys unchanged.
+Never use unrestricted ``pickle.loads`` on backend payloads to bypass a
+decoding failure.
+
 
 .. _minhash_lsh_async:
 

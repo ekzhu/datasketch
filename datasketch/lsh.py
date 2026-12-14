@@ -6,7 +6,6 @@ from typing import Callable, List, Optional, Union
 
 from scipy.integrate import quad as integrate
 
-from datasketch.key_serialization import dumps_key, loads_key
 from datasketch.minhash import MinHash, _check_scheme_consistency
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
@@ -20,6 +19,8 @@ from datasketch.storage import (
     unordered_storage,
 )
 from datasketch.weighted_minhash import WeightedMinHash
+
+from .key_serialization import dumps_key, loads_key
 
 
 def _false_positive_probability(threshold, b, r):
@@ -81,9 +82,7 @@ class MinHashLSH:
             set this, you will be responsible for ensuring there are no key collisions.
         prepickle (Optional[bool]): If True, all keys are pickled to bytes before
             insertion. If not specified, a default value is chosen based on the
-            `storage_config`. For safe deserialization, keys must contain only
-            primitive built-in types such as strings, integers, floats, bytes,
-            tuples, and frozensets; custom classes are rejected.
+            `storage_config`.
         hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to
             compress the index keys to reduce the memory footprint. This could cause a higher
             false positive rate.
@@ -94,6 +93,10 @@ class MinHashLSH:
         For example, if minimizing false negative (or maintaining high recall) is more
         important, assign more weight toward false negative: weights=(0.4, 0.6).
         Try to live with a small difference between weights (i.e. < 0.5).
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Examples:
         Create an index with 128 permutation functions optimized for Jaccard

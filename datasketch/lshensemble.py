@@ -86,8 +86,7 @@ class MinHashLSHEnsemble:
             set this, you will be responsible for ensuring there are no key collisions.
         prepickle (Optional[bool]): If True, all keys are pickled to bytes before
             insertion. If None, a default value is chosen based on the
-            `storage_config`. For safe deserialization, keys must contain only
-            primitive built-in types; custom classes are rejected.
+            `storage_config`.
 
     Note:
         Using more partitions (`num_part`) leads to better accuracy, at the
@@ -95,6 +94,10 @@ class MinHashLSHEnsemble:
         This is different from `the paper`_ and the `Go implementation`_, in which
         more partitions leads to better accuracy AND faster query performance,
         due to parallelism.
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Note:
         More information about the parameter `m` can be found in the
