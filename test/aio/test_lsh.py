@@ -78,7 +78,9 @@ async def test_async_redis_default_returns_raw_keys():
         Mock(get=AsyncMock(return_value=[key]), has_key=AsyncMock(return_value=True)) for _ in range(lsh.b)
     ]
 
-    with patch("datasketch.aio.lsh.pickle.loads") as loads:
+    with pytest.raises(TypeError, match="bytes keys"):
+        await lsh.insert("string key", signature)
+    with patch("pickle.loads") as loads:
         assert await lsh.query(signature) == [key]
         assert await lsh._query_b(signature, lsh.b) == {key}
         loads.assert_not_called()

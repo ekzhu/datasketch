@@ -173,9 +173,11 @@ class TestMinHashLSH(unittest.TestCase):
             )
             signature = MinHash(16)
             key = pickle.dumps("ordinary legacy key")
+            with self.assertRaisesRegex(TypeError, "bytes keys"):
+                lsh.insert("string key", signature)
             lsh.insert(key, signature)
 
-            with patch("datasketch.lsh.pickle.loads") as loads:
+            with patch("pickle.loads") as loads:
                 self.assertEqual(lsh.query(signature), [key])
                 lsh.add_to_query_buffer(signature)
                 self.assertEqual(lsh.collect_query_buffer(), [key])

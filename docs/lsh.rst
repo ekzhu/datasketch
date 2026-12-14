@@ -209,12 +209,17 @@ environment. The Redis storage option can be configured using:
         }
     )
 
-Redis keys are bytes by default. The synchronous and asynchronous LSH indexes
-and Redis-backed LSH Ensemble use this default. To migrate a persisted index
-that used pickled keys, rebuild it from the original data with byte keys under
-a new ``basename``, then switch readers and writers to the rebuilt index.
-``prepickle=True`` preserves legacy serialization for trusted indexes only.
-Anyone who can modify the stored index must be trusted when it is enabled.
+New Redis clients use byte keys by default, including AsyncMinHashLSH and
+MinHashLSHEnsemble. Opening an index that used pickled keys with this default
+returns the serialized bytes. Passing the original key to a lookup or
+deletion can then miss its entry. Existing pickled index objects retain
+their original ``prepickle`` setting.
+
+To migrate, rebuild from the original records with byte keys under a new
+``basename``. Verify queries, membership and deletion before switching all
+readers and writers together. Use ``prepickle=True`` only with trusted storage
+and supported key types. Keep the same setting across clients sharing an
+index.
 
 To insert a large number of MinHashes in sequence, it is advisable to use
 an insertion session. This reduces the number of network calls during
@@ -396,7 +401,7 @@ The Asynchronous MongoDB storage option can be configured using:
             await lsh.insert(b'b', m2)
             print(await lsh.query(m1))
             print(await lsh.query(m2))
-            lsh.close()
+            await lsh.close()
 
 * Context Manager style:
 
