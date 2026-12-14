@@ -264,36 +264,25 @@ class MinHashLSH:
         """Create a context manager for fast insertion into this index.
 
         Args:
-        e         buffer_size (int): The buffer size for insert_session mode (default=50000).
+            buffer_size (int): The buffer size for inserts (default 50000).
 
         Returns:
-                 MinHashLSHInsertionSession: The context manager.
+            MinHashLSHInsertionSession: The context manager.
 
         Example:
-                 Insert 100 MinHashes into an Redis-backed index using a session:
+            Insert two sketches with byte keys into a Redis-backed index.
 
-                 .. code-block:: python
+            .. code-block:: python
 
-                     from datasketch import MinHash, MinHashLSH
-                     import numpy as np
+                from datasketch import MinHash, MinHashLSH
 
-                     minhashes = []
-                     for i in range(100):
-                         m = MinHash(num_perm=128)
-                         m.update_batch(np.random.randint(low=0, high=30, size=10))
-                         minhashes.append(m)
-
-                     lsh = MinHashLSH(
-                         threshold=0.5,
-                         num_perm=128,
-                         storage_config={
-                             "type": "redis",
-                             "redis": {"host": "localhost", "port": 6379},
-                         },
-                     )
-                     with lsh.insertion_session() as session:
-                         for i, m in enumerate(minhashes):
-                             session.insert(i, m)
+                config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
+                lsh = MinHashLSH(num_perm=128, storage_config=config)
+                with lsh.insertion_session() as session:
+                    for key, text in [(b"doc-1", b"red apple"), (b"doc-2", b"green apple")]:
+                        sketch = MinHash(num_perm=128)
+                        sketch.update_batch(text.split())
+                        session.insert(key, sketch)
 
         """
         return MinHashLSHInsertionSession(self, buffer_size=buffer_size)
@@ -302,33 +291,19 @@ class MinHashLSH:
         """Create a context manager for fast deletion from this index.
 
         Args:
-                buffer_size (int): The buffer size for deletion operations (default=50000).
+            buffer_size (int): The buffer size for deletions (default 50000).
 
         Returns:
-                MinHashLSHDeletionSession: The context manager.
+            MinHashLSHDeletionSession: The context manager.
 
-        r    Example:
-                Delete keys from a Redis-backed index using a session:
+        Example:
+            Remove the byte keys inserted in the :meth:`insertion_session` example.
 
-                .. code-block:: python
+            .. code-block:: python
 
-                    from datasketch import MinHashLSH
-
-                    lsh = MinHashLSH(
-                        threshold=0.5,
-                        num_perm=128,
-                        storage_config={
-                            "type": "redis",
-                            "redis": {"host": "localhost", "port": 6379},
-                        },
-                    )
-
-                    # ... insert some data ...
-
-                    keys_to_delete = ["key1", "key2", "key3"]
-                    with lsh.deletion_session() as session:
-                        for key in keys_to_delete:
-                            session.remove(key)
+                with lsh.deletion_session() as session:
+                    for key in [b"doc-1", b"doc-2"]:
+                        session.remove(key)
 
         """
         return MinHashLSHDeletionSession(self, buffer_size=buffer_size)
