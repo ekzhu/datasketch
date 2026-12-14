@@ -95,7 +95,7 @@ def test_cassandra_schema_validation_and_set_upsert():
 @pytest.mark.parametrize("storage_kind", ["ordered", "unordered"])
 @pytest.mark.parametrize("schema_version", [1, 2])
 def test_cassandra_opens_legacy_and_current_tables(storage_kind, schema_version):
-    session = Mock(keyspace="example")
+    session = Mock(keyspace="MixedCaseKeyspace")
     rows = [
         SimpleNamespace(kind="partition_key", position=0, column_name="key"),
         SimpleNamespace(kind="clustering", position=0, column_name="value"),
@@ -106,9 +106,10 @@ def test_cassandra_opens_legacy_and_current_tables(storage_kind, schema_version)
     with patch.object(storage_module.CassandraSharedSession, "get_session", return_value=session):
         if storage_kind == "ordered" and schema_version == 1:
             with pytest.warns(RuntimeWarning, match="fresh basename"):
-                client = storage_module.CassandraClient({}, b"example", 100, storage_kind)
+                client = storage_module.CassandraClient({}, b"ExAmPle", 100, storage_kind)
         else:
-            client = storage_module.CassandraClient({}, b"example", 100, storage_kind)
+            client = storage_module.CassandraClient({}, b"ExAmPle", 100, storage_kind)
+    assert session.execute.call_args.args[1] == ("MixedCaseKeyspace", "lsh_example")
     assert client.schema_version == schema_version
     assert client.storage_kind == storage_kind
     create = session.execute.call_args_list[0].args[0]
@@ -220,8 +221,9 @@ class TestMinHashLSH:
         assert lsh.query(signature) == []
 
     @pytest.mark.skipif(not DO_TEST_CASSANDRA, reason="DO_TEST_CASSANDRA not set")
-    def test_cassandra_basename_containing_bucket(self):
-        config = {**STORAGE_CONFIG_CASSANDRA, "basename": b"mybucket"}
+    @pytest.mark.parametrize("basename", [b"mybucket", b"MixedCase"])
+    def test_cassandra_reopens_existing_basename(self, basename):
+        config = {**STORAGE_CONFIG_CASSANDRA, "basename": basename}
         signature = MinHash(num_perm=16)
         signature.update(b"value")
         lsh = MinHashLSH(num_perm=16, params=(4, 4), storage_config=config)

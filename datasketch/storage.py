@@ -453,9 +453,11 @@ if cassandra is not None:
         def _validate_table_schema(self, table_name):
             """Detect legacy and duplicate-preserving tables without rebuilding them."""
             statement = self._session.prepare(self.QUERY_GET_TABLE_SCHEMA)
+            # CREATE TABLE uses an unquoted identifier. The driver already
+            # reports the actual keyspace name, including any quoted case.
             rows = self._session.execute(
                 statement,
-                (self._session.keyspace, table_name),
+                (self._session.keyspace, table_name.lower()),
             )
             primary_key = {
                 (row.kind, row.position): row.column_name

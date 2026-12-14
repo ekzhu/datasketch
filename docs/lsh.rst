@@ -282,7 +282,10 @@ New Cassandra ordered/key tables use schema version 2, with primary key
 ``(key, value, ts)``, so repeated band values keep their positions. Unordered
 bucket tables retain schema version 1, with primary key ``(key, value)``, and
 repeated inserts retain set semantics. The client detects the schema when
-opening a table; upgrading does not drop or rewrite existing tables.
+opening a table. Existing tables keep their data and schema on upgrade.
+Cassandra folds unquoted table names to lowercase, so basenames that
+differ only in case refer to the same tables. Choose a distinct name
+when rebuilding an index.
 
 Existing ordered tables with schema version 1 remain readable and writable,
 and emit a warning because duplicate values still collapse. This can leave
