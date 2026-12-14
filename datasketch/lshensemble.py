@@ -67,7 +67,7 @@ class MinHashLSHEnsemble:
     Args:
         threshold (float): The Containment threshold between 0.0 and
             1.0. The initialized LSH Ensemble will be optimized for the threshold by
-            minizing the false positive and false negative.
+            minimizing the false positive and false negative.
         num_perm (int): The number of permutation functions used
             by the MinHash to be indexed. For weighted MinHash, this
             is the sample size (`sample_size`).
@@ -76,7 +76,7 @@ class MinHashLSHEnsemble:
             `m` times more memory space than a MinHash LSH with the same number of
             sets indexed. The higher the `m` the better the accuracy.
         weights (Tuple[float, float]): Used to adjust the relative importance of
-            minizing false positive and false negative when optimizing
+            minimizing false positive and false negative when optimizing
             for the Containment threshold. Similar to the `weights` parameter
             in :class:`datasketch.MinHashLSH`.
         storage_config (Optional[Dict]): Type of storage service to use for storing

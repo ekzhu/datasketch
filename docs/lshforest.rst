@@ -55,6 +55,21 @@ method -- keys are not searchable until then.
     result = forest.query(m1, 2)
     print("Top 2 candidates", result)
 
+Use ``query_ranked`` to rank the candidates returned by the forest. The
+score estimates Jaccard similarity from the fraction of matching indexed
+rows. Trailing rows that the forest did not index are ignored. A larger
+candidate budget lets more keys compete for the final places.
+
+Use the same seed and sketch format for the query and indexed sketches.
+For weighted sketches, this includes the integer width and byte order.
+Keep weighted and unweighted sketches in separate forests, even when
+their rows occupy the same number of bytes.
+
+.. code:: python
+
+    for key, similarity in forest.query_ranked(m1, 2, num_candidates=8):
+        print(key, similarity)
+
 Benchmarks
 ----------
 
@@ -191,13 +206,11 @@ from which you then take the top-k. For example:
     # Then you can take the final top-k.
     result = sorted(result, key=lambda x: x[1], reverse=True)[:k]
 
-This is often called
-"post-processing". Because the total number of similarity
-computations is still bounded by a constant multiple of `k`, the
-performance won't degrade too much -- however you do have to keep
-the original sets (or MinHashes) around somewhere
-(in-memory, databases, etc.) so that you
-can make references to them. The right panel of the retrieval-characteristics
+This is often called "post-processing". The example uses the original
+sets for exact Jaccard similarity. If an estimate from the indexed rows
+is sufficient, use ``forest.query_ranked(minhash, k, num_candidates=2*k)``
+without retaining the original sets or sketches.
+The right panel of the retrieval-characteristics
 figure above shows why this works: raising the query ``k`` shifts the
 retrieval curve toward lower similarity, so a larger ``k`` recovers true
 neighbours that the tighter query would drop, and the exact re-ranking then

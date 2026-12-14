@@ -10,7 +10,7 @@ similarity <https://en.wikipedia.org/wiki/Jaccard_index>`__
 arbitrary sizes in linear time using a small and fixed memory space. It
 can also be used to compute Jaccard similarity between data streams.
 MinHash is introduced by Andrei Z. Broder in this
-`paper <http://cs.brown.edu/courses/cs253/papers/nearduplicate.pdf>`__.
+`paper <https://www.cs.princeton.edu/courses/archive/spring05/cos598E/bib/CPM%202000.pdf>`__.
 
 .. code:: python
 

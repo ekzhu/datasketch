@@ -91,7 +91,7 @@ class LeanMinHash(MinHash):
         seed (optional): The random seed that controls the set of random
             permutation functions generated for this LeanMinHash. This parameter
             must be used together with `hashvalues`.
-        hashvalues (optional): The hash values used to inititialize the state
+        hashvalues (optional): The hash values used to initialize the state
             of the LeanMinHash. This parameter must be used together with
             `seed`.
         scheme (optional): The permutation scheme of the MinHash the
@@ -246,7 +246,7 @@ class LeanMinHash(MinHash):
         .. _`byteorder`: https://docs.python.org/3/library/struct.html
 
         """
-        if len(buf) < self.bytesize(byteorder):
+        if memoryview(buf).nbytes < self.bytesize(byteorder):
             raise ValueError(
                 "The buffer does not have enough space for holding this MinHash."
             )
