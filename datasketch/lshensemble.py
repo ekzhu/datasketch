@@ -248,9 +248,8 @@ class MinHashLSHEnsemble:
             if u is None:
                 continue
             b, r = self._get_optimal_param(u, size)
-            # The MinHash compatibility guard lives in the inner MinHashLSH,
-            # so it is checked
-            # lazily as this generator is iterated and only for partitions
+            # The inner MinHashLSH checks compatibility as this generator
+            # is iterated. The check applies only to partitions
             # that have had an insert. A query reaching only empty partitions
             # returns nothing regardless, so it cannot yield wrong results.
             for key in index[r]._query_b(minhash, b):

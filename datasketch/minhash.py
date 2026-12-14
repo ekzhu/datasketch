@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import warnings
 from collections.abc import Generator, Iterable
 from typing import TYPE_CHECKING, Callable, Optional, Union
@@ -109,101 +108,45 @@ def _fmix(hv, width: int):
     return hv ^ (hv >> s3)
 
 
-def _permutations_fingerprint(permutations) -> str:
-    """Return a compact fingerprint of a MinHash permutation matrix."""
-    values = np.ascontiguousarray(permutations)
-    digest = hashlib.sha256()
-    digest.update(values.dtype.str.encode("ascii"))
-    digest.update(repr(values.shape).encode("ascii"))
-    digest.update(values.tobytes())
-    return digest.hexdigest()
-
-
-class _HashfuncIdentity:
-    """Compare an unidentified custom callable by object identity only."""
-
-    def __init__(self, hashfunc: Callable):
-        self.hashfunc = hashfunc
-
-    def __eq__(self, other):
-        return isinstance(other, _HashfuncIdentity) and self.hashfunc is other.hashfunc
-
-
-def _hashfunc_fingerprint(hashfunc: Callable, hashfunc_id: Optional[str] = None):
-    """Return an explicit compatibility identifier or the callable identity.
-
-    Custom identifiers assert equivalent hashing behavior; arbitrary Python
-    callable semantics cannot be inferred from bytecode or instance state.
-    """
-    if hashfunc_id is not None:
-        return ("custom", hashfunc_id)
-    if hashfunc is sha1_hash32:
-        return ("builtin", "sha1_hash32")
-    if hashfunc is sha1_hash64:
-        return ("builtin", "sha1_hash64")
-    return _HashfuncIdentity(hashfunc)
-
-
-def _minhash_compatibility(minhash):
-    """Return the comparable MinHash construction metadata, when available."""
-    scheme = getattr(minhash, "scheme", None)
-    if scheme is None:
-        # WeightedMinHash has no permutation scheme and remains exempt.
-        return None
-    cached = getattr(minhash, "_compatibility", None)
-    if cached is not None:
-        return cached
-    permutations = getattr(minhash, "permutations", None)
+def _hashfunc_key(minhash):
+    """Return only comparable facts about the input hash, never the callable."""
     hashfunc = getattr(minhash, "hashfunc", None)
-    compatibility = (
-        scheme,
-        _permutations_fingerprint(permutations) if permutations is not None else None,
-        _hashfunc_fingerprint(hashfunc, getattr(minhash, "hashfunc_id", None)) if hashfunc is not None else None,
-    )
-    if permutations is not None or hashfunc is not None:
-        minhash._compatibility = compatibility
-    return compatibility
+    if hashfunc is None:  # LeanMinHash has no input hash metadata.
+        return None
+    if hashfunc is sha1_hash32:
+        return ("sha1_hash32", None)
+    if hashfunc is sha1_hash64:
+        return ("sha1_hash64", None)
+    return ("custom", getattr(minhash, "hashfunc_id", None))
 
 
-def _check_minhash_compatibility(known, minhash):
-    """Check MinHash construction metadata against metadata already known.
-
-    LSH indexes use this to prevent mixing sketches made with different
-    permutation matrices or hash functions. A legacy string value is accepted
-    for indexes pickled before the richer compatibility metadata was added.
-
-    Hash values carry no trace of the scheme that produced them, so mixing
-    incompatible sketches silently returns wrong results instead of failing.
-    Sketch types without a scheme attribute (WeightedMinHash) are exempt.
-    """
-    if isinstance(known, str):
-        known = (known, None, None)
-    if isinstance(minhash, str):
-        candidate = (minhash, None, None)
-    elif isinstance(minhash, tuple) and len(minhash) == 3:
-        candidate = minhash
-    else:
-        candidate = _minhash_compatibility(minhash)
-    if candidate is None:
-        return known
+def _check_hashfunc(known, candidate):
+    """Reject a known mismatch and retain the most specific identifier."""
     if known is None:
         return candidate
-    known_scheme, known_permutations, known_hashfunc = known
-    scheme, permutations, hashfunc = candidate
-    if scheme != known_scheme:
+    if candidate is None or known == candidate:
+        return known
+    if known == ("custom", None) and candidate[0] == "custom":
+        return candidate
+    if candidate == ("custom", None) and known[0] == "custom":
+        return known
+    raise ValueError("MinHash hash functions do not match")
+
+
+def _check_index_compatibility(index, minhash, *, learn=False):
+    """Only inserts learn metadata. Older indexes may know just the scheme."""
+    scheme = getattr(minhash, "scheme", None)
+    if scheme is None:  # WeightedMinHash
+        return
+    known = getattr(index, "_minhash_scheme", None)
+    if known is not None and known != scheme:
         raise ValueError(
-            "MinHash scheme %r does not match scheme %r of the MinHash previously given to this index"
-            % (scheme, known_scheme)
+            "MinHash scheme %r does not match scheme %r of the MinHash previously given to this index" % (scheme, known)
         )
-    if known_permutations is not None and permutations is not None and permutations != known_permutations:
-        raise ValueError("MinHash permutations do not match those of the MinHash previously given to this index")
-    if known_hashfunc is not None and hashfunc is not None and hashfunc != known_hashfunc:
-        raise ValueError("MinHash hash function does not match that of the MinHash previously given to this index")
-    return (
-        known_scheme,
-        known_permutations if known_permutations is not None else permutations,
-        known_hashfunc if known_hashfunc is not None else hashfunc,
-    )
+    key = _check_hashfunc(getattr(index, "_minhash_hashfunc", None), _hashfunc_key(minhash))
+    if learn:
+        index._minhash_scheme = scheme
+        index._minhash_hashfunc = key
 
 
 _GPU_OK_CACHE: Optional[bool] = None
@@ -249,13 +192,11 @@ class MinHash:
             or :func:`datasketch.hashfunc.sha1_hash64`).
             Users can use `farmhash` for better performance.
             See the example in :meth:`update`.
-        hashfunc_id (Optional[str]): A stable identifier asserting that custom
-            hash functions produce the same outputs for the same inputs.
-            Without an identifier, custom functions must be the same callable
-            object. Use an identifier for equivalent callables constructed
-            separately or used with persisted indexes. The caller is
-            responsible for changing the identifier when hashing behavior
-            changes. Built-in SHA1 hash functions have automatic identifiers.
+        hashfunc_id (Optional[str]): Stable identifier for a custom input
+            hash function. Two custom functions are checked only when both
+            have identifiers. Use the same identifier only when they produce
+            the same outputs. Built-in SHA1 functions are identified by width
+            and ignore this argument.
         hashobj (**deprecated**): This argument is deprecated since version
             1.4.0. It is a no-op and has been replaced by `hashfunc`.
         hashvalues (Optional[Iterable]): The hash values is
@@ -392,7 +333,6 @@ class MinHash:
             self.permutations = self._init_permutations(num_perm)
         if len(self) != len(self.permutations[0]):
             raise ValueError("Numbers of hash values and permutations mismatch")
-        _minhash_compatibility(self)
 
         # GPU state
         self._gpu_mode: Literal["disable", "detect", "always"] = gpu_mode
@@ -638,8 +578,7 @@ class MinHash:
         Raises:
             ValueError: If the two MinHashes have different numbers of
                 permutation functions, different seeds, or different
-                permutation schemes, permutation parameters, or hash
-                functions.
+                permutation schemes, or incompatible input hash functions.
 
         """
         if getattr(other, "scheme", None) != self.scheme:
@@ -654,7 +593,7 @@ class MinHash:
             raise ValueError(
                 "Cannot compute Jaccard given MinHash with different numbers of permutation functions"
             )
-        _check_minhash_compatibility(_minhash_compatibility(self), other)
+        _check_hashfunc(_hashfunc_key(self), _hashfunc_key(other))
         return float(np.count_nonzero(self.hashvalues == other.hashvalues)) / float(len(self))
 
     def count(self) -> float:
@@ -678,8 +617,7 @@ class MinHash:
         Raises:
             ValueError: If the two MinHashes have different numbers of
                 permutation functions, different seeds, or different
-                permutation schemes, permutation parameters, or hash
-                functions.
+                permutation schemes, or incompatible input hash functions.
 
         """
         if getattr(other, "scheme", None) != self.scheme:
@@ -694,7 +632,7 @@ class MinHash:
             raise ValueError(
                 "Cannot merge MinHash with different numbers of permutation functions"
             )
-        _check_minhash_compatibility(_minhash_compatibility(self), other)
+        _check_hashfunc(_hashfunc_key(self), _hashfunc_key(other))
         self.hashvalues = np.minimum(other.hashvalues, self.hashvalues)
 
     def digest(self) -> np.ndarray:
@@ -742,14 +680,13 @@ class MinHash:
 
     def __eq__(self, other: MinHash) -> bool:
         """Returns:
-        bool: If their construction metadata and hash values are all equal then two are equivalent.
+        bool: If their schemes, seeds and hash values are all equal then two are equivalent.
 
         """
         return (
             type(self) is type(other)
             and self.scheme == other.scheme
             and self.seed == other.seed
-            and _minhash_compatibility(self) == _minhash_compatibility(other)
             and np.array_equal(self.hashvalues, other.hashvalues)
         )
 
@@ -768,8 +705,7 @@ class MinHash:
             ValueError: If the number of MinHash objects passed as arguments is less than 2,
                 or if the MinHash objects passed as arguments have different seeds,
                 different numbers of permutation functions, or different
-                permutation schemes, permutation parameters, or hash
-                functions.
+                permutation schemes, or incompatible input hash functions.
 
         Example:
 
@@ -797,9 +733,9 @@ class MinHash:
             raise ValueError(
                 "The unioning MinHash must have the same seed, number of permutation functions and scheme"
             )
-        compatibility = _minhash_compatibility(mhs[0])
+        key = _hashfunc_key(mhs[0])
         for minhash in mhs[1:]:
-            _check_minhash_compatibility(compatibility, minhash)
+            key = _check_hashfunc(key, _hashfunc_key(minhash))
         hashvalues = np.minimum.reduce([m.hashvalues for m in mhs])
         permutations = mhs[0].permutations
         return cls(
@@ -889,6 +825,7 @@ class MinHash:
         # MinHash pickled before version 2.0.0 predates permutation schemes
         # and always used the legacy scheme.
         state.setdefault("scheme", _SCHEME_LEGACY)
+        state.setdefault("hashfunc_id", None)
         self.__dict__.update(state)
         # After unpickling we remain on CPU until update_batch decides backend.
 

@@ -5,7 +5,7 @@ from typing import Optional
 
 import numpy as np
 
-from datasketch.minhash import MinHash, _check_minhash_compatibility
+from datasketch.minhash import MinHash, _check_index_compatibility
 
 
 class MinHashLSHForest:
@@ -45,7 +45,7 @@ class MinHashLSHForest:
         self.sorted_hashtables = [[] for _ in range(self.l)]
         # MinHash construction metadata learned on first add.
         self._minhash_scheme = None
-        self._minhash_config = None
+        self._minhash_hashfunc = None
 
     def add(self, key: Hashable, minhash: MinHash) -> None:
         """Add a unique key, together
@@ -62,12 +62,9 @@ class MinHashLSHForest:
         """
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        self._minhash_config = _check_minhash_compatibility(known, minhash)
-        if self._minhash_config is not None:
-            self._minhash_scheme = self._minhash_config[0]
         if key in self.keys:
             raise ValueError("The given key has already been added")
+        _check_index_compatibility(self, minhash, learn=True)
         hashvalues = minhash.hashvalues
         self.keys[key] = [self._H(hashvalues[start:end]) for start, end in self.hashranges]
         if hashvalues.shape[1:] == (2,) and hashvalues.dtype.kind == "i" and hashvalues.dtype.itemsize in (4, 8):
@@ -127,8 +124,7 @@ class MinHashLSHForest:
             raise ValueError("k must be positive")
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        _check_minhash_compatibility(known, minhash)
+        _check_index_compatibility(self, minhash)
         results = set()
         r = self.k
         while r > 0:

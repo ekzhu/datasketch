@@ -7,7 +7,7 @@ from typing import Callable, List, Optional, Union
 
 from scipy.integrate import quad as integrate
 
-from datasketch.minhash import MinHash, _check_minhash_compatibility
+from datasketch.minhash import MinHash, _check_hashfunc, _check_index_compatibility
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
     _DEFAULT_BUFFER_SIZE,
@@ -205,7 +205,7 @@ class MinHashLSH:
         # MinHash construction metadata learned from the first insert. An
         # index attached to pre-existing external storage re-learns it.
         self._minhash_scheme: Optional[str] = None
-        self._minhash_config = None
+        self._minhash_hashfunc = None
 
     @property
     def buffer_size(self) -> int:
@@ -245,6 +245,7 @@ class MinHashLSH:
         Note:
             The indexes must use the same number and size of bands, key
             serialization mode, band hash function, and byte-key requirements.
+            Known MinHash schemes and input hash functions must also agree.
             Threshold, weights, and storage backend may differ when those
             effective index parameters are equivalent.
 
@@ -342,10 +343,6 @@ class MinHashLSH:
     ):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        self._minhash_config = _check_minhash_compatibility(known, minhash)
-        if self._minhash_config is not None:
-            self._minhash_scheme = self._minhash_config[0]
         if self._require_bytes_keys and not isinstance(key, bytes):
             raise TypeError(
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
@@ -356,6 +353,7 @@ class MinHashLSH:
         if check_duplication and key in self.keys:
             raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
+        _check_index_compatibility(self, minhash, learn=True)
         self.keys.insert(key, *Hs, buffer=buffer)
         for H, hashtable in zip(Hs, self.hashtables):
             hashtable.insert(H, key, buffer=buffer)
@@ -377,14 +375,20 @@ class MinHashLSH:
 
     def _merge(self, other: MinHashLSH, check_overlap: bool = False, buffer: bool = False) -> None:
         if self.__equivalent(other):
-            known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-            other_known = getattr(other, "_minhash_config", getattr(other, "_minhash_scheme", None))
-            merged_config = _check_minhash_compatibility(known, other_known)
+            known, other_known = getattr(self, "_minhash_scheme", None), getattr(other, "_minhash_scheme", None)
+            if known is not None and other_known is not None and known != other_known:
+                raise ValueError(
+                    "Cannot merge MinHashLSH indexed with MinHash scheme %r into one indexed with scheme %r"
+                    % (other_known, known)
+                )
+            merged_hashfunc = _check_hashfunc(
+                getattr(self, "_minhash_hashfunc", None), getattr(other, "_minhash_hashfunc", None)
+            )
             if check_overlap and set(self.keys).intersection(set(other.keys)):
                 raise ValueError("The keys are overlapping, duplicate key exists.")
-            self._minhash_config = merged_config
-            if merged_config is not None:
-                self._minhash_scheme = merged_config[0]
+            if known is None:
+                self._minhash_scheme = other_known
+            self._minhash_hashfunc = merged_hashfunc
             for key in other.keys:
                 Hs = other.keys.get(key)
                 self.keys.insert(key, *Hs, buffer=buffer)
@@ -450,8 +454,7 @@ class MinHashLSH:
         """
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        _check_minhash_compatibility(known, minhash)
+        _check_index_compatibility(self, minhash)
         candidates = set()
         for (start, end), hashtable in zip(self.hashranges, self.hashtables):
             H = self._H(minhash.hashvalues[start:end])
@@ -478,8 +481,7 @@ class MinHashLSH:
         """
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        _check_minhash_compatibility(known, minhash)
+        _check_index_compatibility(self, minhash)
         for (start, end), hashtable in zip(self.hashranges, self.hashtables):
             H = self._H(minhash.hashvalues[start:end])
             hashtable.add_to_select_buffer([H])
@@ -570,7 +572,7 @@ class MinHashLSH:
             hashtable._clear()
         self.keys._clear()
         self._minhash_scheme = None
-        self._minhash_config = None
+        self._minhash_hashfunc = None
 
     def is_empty(self) -> bool:
         """Returns:
@@ -590,8 +592,7 @@ class MinHashLSH:
     def _query_b(self, minhash, b):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        _check_minhash_compatibility(known, minhash)
+        _check_index_compatibility(self, minhash)
         if b > len(self.hashtables):
             raise ValueError("b must be less or equal to the number of hash tables")
         candidates = set()

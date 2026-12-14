@@ -8,7 +8,7 @@ from typing import Optional
 import numpy as np
 from scipy.integrate import quad as integrate
 
-from datasketch.minhash import MinHash, _check_minhash_compatibility
+from datasketch.minhash import MinHash, _check_index_compatibility
 
 try:
     import pybloomfilter
@@ -301,7 +301,7 @@ class MinHashLSHBloom:
         # MinHash construction metadata learned from the first insert. An
         # index restored from Bloom filter files re-learns it.
         self._minhash_scheme: Optional[str] = None
-        self._minhash_config = None
+        self._minhash_hashfunc = None
 
     def insert(self, minhash: MinHash):
         """Insert the MinHash or Weighted MinHash
@@ -316,11 +316,8 @@ class MinHashLSHBloom:
     def _insert(self, minhash: MinHash):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        self._minhash_config = _check_minhash_compatibility(known, minhash)
-        if self._minhash_config is not None:
-            self._minhash_scheme = self._minhash_config[0]
 
+        _check_index_compatibility(self, minhash, learn=True)
         Hs = [minhash.hashvalues[start:end] for start, end in self.hashranges]
 
         for H, hashtable in zip(Hs, self.hashtables):
@@ -374,8 +371,7 @@ class MinHashLSHBloom:
         """
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        _check_minhash_compatibility(known, minhash)
+        _check_index_compatibility(self, minhash)
 
         # if we match in any band, this is a candidate pair
         for (start, end), hashtable in zip(self.hashranges, self.hashtables):

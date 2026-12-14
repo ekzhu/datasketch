@@ -9,13 +9,8 @@ generated with datasketch 1.10.0.
 import base64
 import pickle
 import struct
-import subprocess
-import sys
 import unittest
-from functools import partial
-from pathlib import Path
-from types import FunctionType
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 
@@ -30,43 +25,11 @@ from datasketch import (
 from datasketch.aio import AsyncMinHashLSH
 from datasketch.b_bit_minhash import bBitMinHash
 from datasketch.hashfunc import sha1_hash32, sha1_hash64
-from datasketch.minhash import _check_minhash_compatibility, _fmix, _hashfunc_fingerprint
+from datasketch.minhash import _fmix
 from test.utils import fake_hash_func
 
 AFFINE_SCHEMES = ("affine32", "affine64")
 ALL_SCHEMES = ("affine32", "affine64", "legacy")
-
-
-def alternate_fake_hash_func(data):
-    return data + 1
-
-
-class StatefulHash:
-    def __init__(self, offset):
-        self.offset = offset
-
-    def __call__(self, data):
-        return fake_hash_func(data) + self.offset
-
-    def hash(self, data):
-        return fake_hash_func(data) + self.offset
-
-
-class SlottedHash:
-    __slots__ = ("offset",)
-
-    def __init__(self, offset):
-        self.offset = offset
-
-    def __call__(self, data):
-        return fake_hash_func(data) + self.offset
-
-
-def make_closure_hash(offset):
-    def closure_hash(data):
-        return fake_hash_func(data) + offset
-
-    return closure_hash
 
 # --------------------------------------------------------------------------
 # Frozen format vectors. These freeze the affine schemes' permutation
@@ -389,8 +352,8 @@ class TestLSHSchemeGuards(unittest.TestCase):
         first.insert("affine", self._mh("affine32"))
         second = MinHashLSH(num_perm=128)
         second.insert("legacy", self._mh("legacy"))
-        del first._minhash_config
-        del second._minhash_config
+        del first._minhash_hashfunc
+        del second._minhash_hashfunc
         for destination, source in [(first, second), (second, first)]:
             with self.assertRaisesRegex(ValueError, "scheme"):
                 destination.merge(source)
@@ -403,140 +366,67 @@ class TestLSHSchemeGuards(unittest.TestCase):
             restored.query(self._mh("legacy"))
         self.assertIn("k", restored.query(self._mh("affine32")))
 
-    def test_lsh_rejects_different_hash_function(self):
-        first = MinHash(128, hashfunc=fake_hash_func)
-        incompatible = MinHash(128, hashfunc=alternate_fake_hash_func)
-        lsh = MinHashLSH(threshold=0.5, num_perm=128)
-        lsh.insert("first", first)
-        with self.assertRaisesRegex(ValueError, "hash function"):
-            lsh.insert("second", incompatible)
-        with self.assertRaisesRegex(ValueError, "hash function"):
-            lsh.query(incompatible)
-
-        other = MinHashLSH(threshold=0.5, num_perm=128)
-        other.insert("second", incompatible)
-        with self.assertRaisesRegex(ValueError, "hash function"):
-            lsh.merge(other)
-
-    def test_custom_callable_identities_are_distinct_without_an_explicit_id(self):
-        self.assertNotEqual(_hashfunc_fingerprint(StatefulHash(1)), _hashfunc_fingerprint(StatefulHash(2)))
-        self.assertNotEqual(_hashfunc_fingerprint(make_closure_hash(1)), _hashfunc_fingerprint(make_closure_hash(2)))
-
-    def test_custom_callable_slots_do_not_bypass_compatibility(self):
-        first = MinHash(16, hashfunc=SlottedHash(1))
-        second = MinHash(16, hashfunc=SlottedHash(2))
+    def test_custom_functions_without_ids_are_not_retained_by_indexes(self):
+        first = MinHash(16, hashfunc=lambda value: value)
+        other = MinHash(16, hashfunc=lambda value: value)
+        other.update(2)
+        second = MinHash(16, hashfunc=lambda value: value, hashfunc_id="v1")
         first.update(2)
         second.update(2)
-        with self.assertRaisesRegex(ValueError, "hash function"):
-            first.jaccard(second)
-
-    def test_explicit_hash_identifier_ignores_incidental_callable_representation(self):
-        first_hash = StatefulHash(1)
-        first_hash.label = "example"
-        second_hash = StatefulHash.__new__(StatefulHash)
-        second_hash.label = "example"
-        second_hash.offset = 1
-        first = MinHash(16, hashfunc=first_hash, hashfunc_id="example-offset-one-v1")
-        second = MinHash(16, hashfunc=second_hash, hashfunc_id="example-offset-one-v1")
-        first.update(2)
-        second.update(2)
+        self.assertEqual(first.jaccard(other), 1.0)
         self.assertEqual(first.jaccard(second), 1.0)
-        self.assertEqual(first.copy(), first)
-        self.assertEqual(MinHash.union(first, second), first)
-        self.assertEqual(pickle.loads(pickle.dumps(first)).jaccard(second), 1.0)
-        second = MinHash(16, hashfunc=second_hash, hashfunc_id="another-hash-v1")
-        with self.assertRaisesRegex(ValueError, "hash function"):
-            first.jaccard(second)
-
-    def test_compatibility_checks_reuse_construction_metadata(self):
-        first = MinHash(16)
-        second = MinHash(16)
-        index = MinHashLSH(num_perm=16, params=(4, 4))
-        index.insert("first", first)
-        with (
-            patch("datasketch.minhash._permutations_fingerprint", side_effect=AssertionError("rehashed permutations")),
-            patch("datasketch.minhash._hashfunc_fingerprint", side_effect=AssertionError("rehashed callable")),
-        ):
-            self.assertEqual(first.jaccard(second), 1.0)
-            self.assertEqual(index.query(second), ["first"])
-
-    def test_operations_reject_different_partial_arguments_and_bound_state(self):
-        for first_hash, second_hash in [
-            (partial(pow, exp=2), partial(pow, exp=3)),
-            (StatefulHash(1).hash, StatefulHash(2).hash),
-        ]:
-            first = MinHash(16, hashfunc=first_hash)
-            second = MinHash(16, hashfunc=second_hash)
-            first.update(2)
-            second.update(2)
-            with self.assertRaisesRegex(ValueError, "hash function"):
-                first.jaccard(second)
-
-    def test_persisted_index_accepts_hash_function_from_another_installation(self):
-        relocated = FunctionType(
-            fake_hash_func.__code__.replace(co_filename="another/installation/utils.py", co_firstlineno=100),
-            fake_hash_func.__globals__,
-            fake_hash_func.__name__,
-        )
-        first = MinHash(16, hashfunc=fake_hash_func, hashfunc_id="example-identity-v1")
-        first.update(2)
+        second.merge(first)
         lsh = MinHashLSH(num_perm=16, params=(4, 4))
         lsh.insert("first", first)
         restored = pickle.loads(pickle.dumps(lsh))
-        second = MinHash(16, hashfunc=relocated, hashfunc_id="example-identity-v1")
-        second.update(2)
         self.assertEqual(restored.query(second), ["first"])
+        self.assertEqual(restored.query(LeanMinHash(first)), ["first"])
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            restored.query(MinHash(16))
+        # Queries and rejected inserts must not teach the index a new ID.
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            restored.insert("first", second)
+        third = MinHash(16, hashfunc=fake_hash_func, hashfunc_id="v2")
+        restored.insert("third", third)
+        restored.insert("unknown", first)
+        restored.insert("lean", LeanMinHash(first))
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            restored.query(second)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            restored.add_to_query_buffer(second)
+        restored.clear()
+        restored.insert("second", second)
 
-    def test_persisted_index_accepts_builtin_partial_in_another_process(self):
-        first = MinHash(16, hashfunc=partial(pow, exp=2), hashfunc_id="example-square-v1")
-        first.update(2)
-        lsh = MinHashLSH(num_perm=16, params=(4, 4))
-        lsh.insert("first", first)
-        probe = "\n".join([
-            "import pickle, sys",
-            "from functools import partial",
-            "from datasketch import MinHash",
-            "lsh = pickle.loads(sys.stdin.buffer.read())",
-            "query = MinHash(16, hashfunc=partial(pow, exp=2), hashfunc_id='example-square-v1')",
-            "query.update(2)",
-            "assert lsh.query(query) == ['first']",
-        ])
-        result = subprocess.run(  # noqa: S603 - fixed probe under the current test interpreter.
-            [sys.executable, "-c", probe], input=pickle.dumps(lsh), capture_output=True,
-            cwd=Path(__file__).resolve().parents[1], check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr.decode())
+    def test_merge_retains_known_custom_id_in_either_order(self):
+        for left_id, right_id in [(None, "v1"), ("v1", None)]:
+            left = MinHashLSH(num_perm=16, params=(4, 4))
+            right = MinHashLSH(num_perm=16, params=(4, 4))
+            left.insert("left", MinHash(16, hashfunc=fake_hash_func, hashfunc_id=left_id))
+            right.insert("right", MinHash(16, hashfunc=fake_hash_func, hashfunc_id=right_id))
+            left.merge(right)
+            other = MinHash(16, hashfunc=fake_hash_func, hashfunc_id="v2")
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                left.query(other)
+            conflict = MinHashLSH(num_perm=16, params=(4, 4))
+            conflict.insert("conflict", other)
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                left.merge(conflict)
+            self.assertNotIn("conflict", left)
 
-    def test_legacy_scheme_metadata_is_upgraded(self):
-        compatibility = _check_minhash_compatibility("affine32", MinHash(16, scheme="affine32"))
-        self.assertEqual(compatibility[0], "affine32")
-        self.assertIsNotNone(compatibility[1])
-        self.assertIsNotNone(compatibility[2])
-
-    def test_lsh_and_forest_reject_different_permutations(self):
-        first = MinHash(128, hashfunc=fake_hash_func)
-        permutations = first.permutations.copy()
-        permutations[1, 0] += 1
-        incompatible = MinHash(
-            128,
-            seed=first.seed,
-            hashfunc=fake_hash_func,
-            permutations=permutations,
-            scheme=first.scheme,
-        )
-
-        lsh = MinHashLSH(threshold=0.5, num_perm=128)
-        lsh.insert("first", first)
-        with self.assertRaisesRegex(ValueError, "permutations"):
-            lsh.query(incompatible)
-
+    def test_forest_and_ensemble_reject_known_hash_mismatches(self):
+        first = MinHash(128)
+        other = MinHash(128, hashfunc=fake_hash_func)
         forest = MinHashLSHForest(num_perm=128)
         forest.add("first", first)
-        with self.assertRaisesRegex(ValueError, "permutations"):
-            forest.add("second", incompatible)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            forest.add("second", other)
         forest.index()
-        with self.assertRaisesRegex(ValueError, "permutations"):
-            forest.query(incompatible, 1)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            forest.query_ranked(other, 1)
+        ensemble = MinHashLSHEnsemble(num_perm=128, num_part=2)
+        ensemble.index([("first", first, 3)])
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            list(ensemble.query(other, 3))
 
     def test_lshforest_mixed_scheme_raises(self):
         forest = MinHashLSHForest(num_perm=128)
@@ -567,7 +457,7 @@ class TestLSHSchemeGuards(unittest.TestCase):
 class TestAsyncLSHCompatibility(unittest.IsolatedAsyncioTestCase):
     async def test_async_lsh_rejects_incompatible_hash_functions(self):
         first = MinHash(16, hashfunc=fake_hash_func)
-        incompatible = MinHash(16, hashfunc=alternate_fake_hash_func)
+        incompatible = MinHash(16)
         lsh = AsyncMinHashLSH(
             num_perm=16,
             params=(4, 4),
@@ -587,7 +477,12 @@ class TestAsyncLSHCompatibility(unittest.IsolatedAsyncioTestCase):
             for _ in range(lsh.b)
         ]
 
+        with self.assertRaises(TypeError):
+            await lsh._insert("invalid", incompatible)
         await lsh._insert(b"first", first)
+        restored = pickle.loads(pickle.dumps(lsh))
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            await restored.query(incompatible)
         with self.assertRaisesRegex(ValueError, "hash function"):
             await lsh.query(incompatible)
         with self.assertRaisesRegex(ValueError, "hash function"):

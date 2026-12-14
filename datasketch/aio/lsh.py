@@ -14,7 +14,7 @@ from datasketch.aio.storage import (
     async_unordered_storage,
 )
 from datasketch.lsh import _optimal_param
-from datasketch.minhash import _check_minhash_compatibility
+from datasketch.minhash import _check_index_compatibility
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
     _KEYS_NAME_SUFFIX,
@@ -98,7 +98,7 @@ class AsyncMinHashLSH:
         # MinHash construction metadata learned from the first insert. An
         # index attached to pre-existing external storage re-learns it.
         self._minhash_scheme: Optional[str] = None
-        self._minhash_config = None
+        self._minhash_hashfunc = None
 
         self._lock = asyncio.Lock()
         self._initialized = False
@@ -129,11 +129,13 @@ class AsyncMinHashLSH:
         return state
 
     def __setstate__(self, state):
-        state["_lock"] = asyncio.Lock()
-        self.__dict__ = state
+        # Initialization recreates the async resources and resets the learned metadata.
+        self.__dict__ = state.copy()
         self.__init__(
             self._threshold, self._num_perm, self._weights, self._params, self._storage_config, self.prepickle
         )
+        self._minhash_scheme = state.get("_minhash_scheme")
+        self._minhash_hashfunc = state.get("_minhash_hashfunc")
 
     @property
     def batch_size(self):
@@ -260,10 +262,6 @@ class AsyncMinHashLSH:
     async def _insert(self, key, minhash, check_duplication=True, buffer=False):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        self._minhash_config = _check_minhash_compatibility(known, minhash)
-        if self._minhash_config is not None:
-            self._minhash_scheme = self._minhash_config[0]
         if self._require_bytes_keys and not isinstance(key, bytes):
             raise TypeError(
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
@@ -278,6 +276,7 @@ class AsyncMinHashLSH:
             raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
 
+        _check_index_compatibility(self, minhash, learn=True)
         fs = chain(
             (self.keys.insert(key, *Hs, buffer=buffer),),
             (hashtable.insert(H, key, buffer=buffer) for H, hashtable in zip(Hs, self.hashtables)),
@@ -288,8 +287,7 @@ class AsyncMinHashLSH:
         """See :class:`datasketch.MinHashLSH`."""
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        _check_minhash_compatibility(known, minhash)
+        _check_index_compatibility(self, minhash)
 
         fs = (
             hashtable.get(self._H(minhash.hashvalues[start:end]))
@@ -340,8 +338,7 @@ class AsyncMinHashLSH:
     async def _query_b(self, minhash, b):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        known = getattr(self, "_minhash_config", getattr(self, "_minhash_scheme", None))
-        _check_minhash_compatibility(known, minhash)
+        _check_index_compatibility(self, minhash)
         if b > len(self.hashtables):
             raise ValueError("b must be less or equal to the number of hash tables")
         fs = []

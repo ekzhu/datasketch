@@ -330,39 +330,34 @@ as ``num_perm`` grows -- which is where the speedup over CPU comes from.
    as batch size increases. Small batches are often CPU-favorable due to
    transfer overhead; larger batches benefit from GPU parallelism.
 
-Construction compatibility
---------------------------
+Input hash compatibility
+------------------------
 
-MinHash comparisons and LSH indexes check the permutation scheme, permutation
-parameters, and hash function when that metadata is available. Legacy indexes
-that retained only their scheme still reject merges with a different scheme.
-LeanMinHash and older serialized indexes do not retain all construction
-metadata, so those checks cannot establish complete compatibility for them.
+When comparing, merging or unioning MinHashes, use the same input hash
+function. Datasketch rejects a built-in SHA1 function paired with a custom
+function, or a 32-bit SHA1 function paired with the 64-bit one. For two
+custom functions it rejects different ``hashfunc_id`` strings when both
+are supplied. If either ID is missing, the comparison proceeds unchecked.
 
-The built-in SHA1 hash functions have automatic compatibility identifiers.
-For custom functions, pass a stable ``hashfunc_id`` when separately constructed
-callables must work together, including across processes or persisted indexes:
+Use a stable ID to describe the algorithm, version, seed and input encoding
+that determine your custom hash. For example, two separately created
+functions can share an ID if they return the same integer for every input:
 
 .. code:: python
 
     first = MinHash(hashfunc=my_hash, hashfunc_id="example-hash-v1")
     second = MinHash(hashfunc=equivalent_hash, hashfunc_id="example-hash-v1")
 
-The identifier is your assertion that both functions return the same integer
-for every supported input. Include algorithm version, seed, encoding, and
-other behavior-changing settings in that assertion; change the identifier
-when any of those change. Reusing an identifier for incompatible functions can
-silently produce incorrect similarities. Datasketch does not infer semantic
-equivalence from Python bytecode, source formatting, instance dictionaries,
-or slots. Without an explicit identifier, custom functions must be the same
-callable object; separately loaded callable instances may therefore require
-an identifier even if their implementation is equivalent.
+An ID is your assertion of compatibility. Change it when the function's
+behavior changes. Built-in SHA1 functions ignore the supplied ID.
+``copy`` preserves the ID and ``union`` uses the first sketch's function and ID.
 
-Construction metadata is cached. Keep the hash function and its state,
-``hashfunc_id``, seed, scheme, and permutation parameters unchanged for the
-lifetime of a sketch. Construct new sketches and rebuild the index from source
-data when changing those settings. Updating or merging hash values remains
-supported, and ``copy`` and ``union`` preserve the custom identifier.
+LSH indexes remember the hash kind and any known custom ID on insertion.
+Queries leave this metadata alone. A ``LeanMinHash`` carries only the scheme
+for this check. Older indexes and new clients attached to existing storage
+may lack hash metadata, so check the original configuration before reuse.
+If you supply explicit permutations, ensure they match across sketches.
+Datasketch does not compare the permutation arrays.
 
 Common Issues with MinHash
 --------------------------
