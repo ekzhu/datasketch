@@ -1059,6 +1059,10 @@ by the vector.</p>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.WeightedMinHash">WeightedMinHash</a></p>
 </dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><strong>ValueError</strong> – If the input length does not match <code class="docutils literal notranslate"><span class="pre">self.dim</span></code>,
+    contains negative or non-finite weights, or is all zeros.</p>
+</dd>
 </dl>
 </dd></dl>
 
@@ -1071,8 +1075,8 @@ multi-set, and each column stores the integer frequency of the
 element of a dimension.</p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
-<p>This method is experimental and does not yield the same MinHash
-hash values as <a class="reference internal" href="#datasketch.WeightedMinHashGenerator.minhash" title="datasketch.WeightedMinHashGenerator.minhash"><code class="xref py py-meth docutils literal notranslate"><span class="pre">minhash()</span></code></a>.</p>
+<p>This method yields the same <a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.WeightedMinHash"><code class="xref py py-class docutils literal notranslate"><span class="pre">WeightedMinHash</span></code></a> hash values
+as <a class="reference internal" href="#datasketch.WeightedMinHashGenerator.minhash" title="datasketch.WeightedMinHashGenerator.minhash"><code class="xref py py-meth docutils literal notranslate"><span class="pre">minhash()</span></code></a> for non-empty rows.</p>
 </div>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
@@ -1086,6 +1090,10 @@ Each element is either a <a class="reference internal" href="#datasketch.Weighte
 including explicitly stored zeros in sparse matrices. Duplicate
 sparse coordinates are summed in float32 before zero weights
 are removed.</p>
+</dd>
+<dt class="field-odd">Raises<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>ValueError</strong> – If <code class="docutils literal notranslate"><span class="pre">X</span></code> is not 2D, its column count does not match
+    <code class="docutils literal notranslate"><span class="pre">self.dim</span></code>, or it contains negative or non-finite weights.</p>
 </dd>
 </dl>
 </dd></dl>

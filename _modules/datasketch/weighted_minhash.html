@@ -87,6 +87,18 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">scipy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">sp</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">values</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Ensure all input weights are finite and non-negative."""</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">values</span><span class="p">)):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input weights must be finite"</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">values</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input weights must be non-negative"</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_narrows_to_float32</span><span class="p">(</span><span class="n">values</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">return</span> <span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">kind</span> <span class="o">==</span> <span class="s2">"f"</span> <span class="ow">and</span> <span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">itemsize</span> <span class="o">&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span><span class="o">.</span><span class="n">itemsize</span>
+
+
 <div class="viewcode-block" id="WeightedMinHash">
 <a class="viewcode-back" href="../../documentation.html#datasketch.WeightedMinHash">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">WeightedMinHash</span><span class="p">:</span>
@@ -239,18 +251,20 @@
 <span class="sd">        Returns:</span>
 <span class="sd">            WeightedMinHash: The weighted MinHash.</span>
 
+<span class="sd">        Raises:</span>
+<span class="sd">            ValueError: If the input length does not match ``self.dim``,</span>
+<span class="sd">                contains negative or non-finite weights, or is all zeros.</span>
+
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">collections</span><span class="o">.</span><span class="n">abc</span><span class="o">.</span><span class="n">Sized</span><span class="p">):</span>
             <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"Input vector must be sized"</span><span class="p">)</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="nb">len</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">dim</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input dimension mismatch, expecting </span><span class="si">%d</span><span class="s2">"</span> <span class="o">%</span> <span class="bp">self</span><span class="o">.</span><span class="n">dim</span><span class="p">)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">):</span>
-            <span class="n">v</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
-        <span class="k">elif</span> <span class="n">v</span><span class="o">.</span><span class="n">dtype</span> <span class="o">!=</span> <span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">:</span>
-            <span class="n">v</span> <span class="o">=</span> <span class="n">v</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">v</span> <span class="o">=</span> <span class="n">v</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
-        <span class="n">v</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">=</span> <span class="n">v</span>
+        <span class="n">v</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">_narrows_to_float32</span><span class="p">(</span><span class="n">v</span><span class="p">):</span>
+            <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
+        <span class="n">v</span> <span class="o">=</span> <span class="n">v</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
+        <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">v</span><span class="p">)</span>
         <span class="n">hashvalues</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">((</span><span class="bp">self</span><span class="o">.</span><span class="n">sample_size</span><span class="p">,</span> <span class="mi">2</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">int</span><span class="p">)</span>
         <span class="n">vzeros</span> <span class="o">=</span> <span class="n">v</span> <span class="o">==</span> <span class="mi">0</span>
         <span class="k">if</span> <span class="n">vzeros</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
@@ -275,8 +289,8 @@
 <span class="sd">        element of a dimension.</span>
 
 <span class="sd">        Note:</span>
-<span class="sd">            This method is experimental and does not yield the same MinHash</span>
-<span class="sd">            hash values as :meth:`minhash`.</span>
+<span class="sd">            This method yields the same :class:`WeightedMinHash` hash values</span>
+<span class="sd">            as :meth:`minhash` for non-empty rows.</span>
 
 <span class="sd">        Args:</span>
 <span class="sd">            X (Union[scipy.sparse.spmatrix, numpy.ndarray]): A matrix of Jaccard</span>
@@ -289,6 +303,10 @@
 <span class="sd">            including explicitly stored zeros in sparse matrices. Duplicate</span>
 <span class="sd">            sparse coordinates are summed in float32 before zero weights</span>
 <span class="sd">            are removed.</span>
+
+<span class="sd">        Raises:</span>
+<span class="sd">            ValueError: If ``X`` is not 2D, its column count does not match</span>
+<span class="sd">                ``self.dim``, or it contains negative or non-finite weights.</span>
 
 <span class="sd">        """</span>
         <span class="c1"># Input validation</span>
@@ -304,8 +322,17 @@
         <span class="c1"># COO to CSR sums duplicate entries in the input dtype. Cast first</span>
         <span class="c1"># so narrow integer counts cannot overflow during conversion.</span>
         <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">_narrows_to_float32</span><span class="p">(</span><span class="n">X</span><span class="p">):</span>
+                <span class="n">source</span> <span class="o">=</span> <span class="n">X</span> <span class="k">if</span> <span class="n">X</span><span class="o">.</span><span class="n">format</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"coo"</span><span class="p">,</span> <span class="s2">"csr"</span><span class="p">,</span> <span class="s2">"csc"</span><span class="p">)</span> <span class="k">else</span> <span class="n">X</span><span class="o">.</span><span class="n">tocoo</span><span class="p">(</span><span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">data</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">):</span>
+                    <span class="c1"># Check logical weights before rounding away a negative sum.</span>
+                    <span class="n">source</span> <span class="o">=</span> <span class="n">source</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+                    <span class="n">source</span><span class="o">.</span><span class="n">sum_duplicates</span><span class="p">()</span>
+                    <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
             <span class="n">X</span> <span class="o">=</span> <span class="n">X</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">tocsr</span><span class="p">()</span>
         <span class="k">else</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">_narrows_to_float32</span><span class="p">(</span><span class="n">X</span><span class="p">):</span>
+                <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
             <span class="n">X</span> <span class="o">=</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">csr_matrix</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span>
         <span class="n">X</span><span class="o">.</span><span class="n">sum_duplicates</span><span class="p">()</span>
         <span class="n">X</span><span class="o">.</span><span class="n">eliminate_zeros</span><span class="p">()</span>
@@ -313,6 +340,7 @@
         <span class="n">result</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="n">WeightedMinHash</span><span class="p">,</span> <span class="kc">None</span><span class="p">]]</span> <span class="o">=</span> <span class="p">[</span><span class="kc">None</span><span class="p">]</span> <span class="o">*</span> <span class="n">X</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
         <span class="k">if</span> <span class="n">X</span><span class="o">.</span><span class="n">nnz</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">result</span>
+        <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">X</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
 
         <span class="c1"># Gather only the columns in this batch and broadcast log weights</span>
         <span class="c1"># across the samples instead of repeating the data for each sample.</span>
@@ -321,8 +349,8 @@
         <span class="n">betas_cidx</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">betas</span><span class="p">[:,</span> <span class="n">cidx</span><span class="p">]</span>
         <span class="n">log_data</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">X</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
         <span class="n">t</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">floor</span><span class="p">(</span><span class="n">log_data</span> <span class="o">/</span> <span class="n">rs_cidx</span> <span class="o">+</span> <span class="n">betas_cidx</span><span class="p">)</span>
-        <span class="n">ln_y</span> <span class="o">=</span> <span class="p">(</span><span class="n">t</span> <span class="o">-</span> <span class="n">betas_cidx</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span> <span class="o">*</span> <span class="n">rs_cidx</span>
-        <span class="n">ln_a</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ln_cs</span><span class="p">[:,</span> <span class="n">cidx</span><span class="p">]</span> <span class="o">-</span> <span class="n">ln_y</span>
+        <span class="n">ln_y</span> <span class="o">=</span> <span class="p">(</span><span class="n">t</span> <span class="o">-</span> <span class="n">betas_cidx</span><span class="p">)</span> <span class="o">*</span> <span class="n">rs_cidx</span>
+        <span class="n">ln_a</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">ln_cs</span><span class="p">[:,</span> <span class="n">cidx</span><span class="p">]</span> <span class="o">-</span> <span class="n">ln_y</span> <span class="o">-</span> <span class="n">rs_cidx</span>
 
         <span class="n">samples</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">sample_size</span><span class="p">)</span>
         <span class="k">for</span> <span class="n">it_doc</span><span class="p">,</span> <span class="p">(</span><span class="n">doc_begin</span><span class="p">,</span> <span class="n">doc_end</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">X</span><span class="o">.</span><span class="n">indptr</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">],</span> <span class="n">X</span><span class="o">.</span><span class="n">indptr</span><span class="p">[</span><span class="mi">1</span><span class="p">:])):</span>
