@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 152" role="img" aria-labelledby="title">
+  <title id="title">datasketch: Big Data Looks Small</title>
+  <style>
+    text { font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; text-anchor: middle; }
+    .name { fill: #152e46; font-size: 68px; font-weight: 700; letter-spacing: -3px; }
+    .tagline { fill: #415d73; font-size: 28px; letter-spacing: 1px; }
+    @media (max-width: 480px) {
+      .tagline { font-size: 33px; }
+    }
+    @media (prefers-color-scheme: dark) {
+      .name { fill: #e6edf3; }
+      .tagline { fill: #b9cfe0; }
+    }
+  </style>
+  <g fill="none" stroke-linecap="round" stroke-width="9">
+    <path stroke="#2279b4" d="M228 56v19 M244 37v38 M260 48v27 M276 28v47"/>
+    <path stroke="#19a492" d="M228 41h0 M244 22h0 M260 33h0 M276 13h0"/>
+  </g>
+  <text class="name" x="458" y="80">datasketch</text>
+  <text class="tagline" x="420" y="128">Big Data Looks Small</text>
+</svg>
