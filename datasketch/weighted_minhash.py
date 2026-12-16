@@ -64,11 +64,13 @@ class WeightedMinHash:
                 "Cannot compute Jaccard given WeightedMinHash objects with\
                     different numbers of hash values"
             )
-        # Check how many pairs of (k, t) hashvalues are equal
-        intersection = 0
-        for this, that in zip(self.hashvalues, other.hashvalues):
-            if np.array_equal(this, that):
-                intersection += 1
+        # A sample matches only when both k and t match on the same row.
+        left, right = self.hashvalues, other.hashvalues
+        if type(left) is np.ndarray and type(right) is np.ndarray and left.ndim == 2 and left.shape == right.shape:
+            intersection = np.count_nonzero(np.all(left == right, axis=1))
+        else:
+            # Preserve per-row equality for other manually supplied layouts.
+            intersection = sum(np.array_equal(a, b) for a, b in zip(left, right))
         return float(intersection) / float(len(self))
 
     def digest(self) -> np.ndarray:
