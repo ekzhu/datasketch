@@ -159,8 +159,9 @@ class WeightedMinHashGenerator:
         if v.shape not in ((self.dim,), (1, self.dim), (self.dim, 1)):
             raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
         coo = v.tocoo(copy=True)
+        # Widen the copied weights before summing duplicate coordinates.
+        coo.data = coo.data.astype(np.float32, copy=False)
         coo.sum_duplicates()
-        coo = coo.astype(np.float32, copy=False)
         coo.eliminate_zeros()
         if coo.nnz == 0:
             raise ValueError("Input is all zeros")

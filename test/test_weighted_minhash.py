@@ -75,6 +75,26 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         self.assertEqual(coo.nnz, orig_nnz)
         np.testing.assert_array_equal(coo.data, orig_data)
 
+    def test_minhash_sparse_integer_duplicates_do_not_overflow(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        expected = mg.minhash([0, 256, 0])
+        weights = np.array([128, 128], dtype=np.uint8)
+        vectors = {
+            "coo": sp.sparse.coo_matrix((weights, ([0, 0], [1, 1])), shape=(1, 3)),
+            "csr": sp.sparse.csr_matrix((weights, [1, 1], [0, 2]), shape=(1, 3)),
+        }
+        for fmt, vec in vectors.items():
+            with self.subTest(fmt=fmt):
+                self.assertFalse(vec.has_canonical_format)
+                self.assertEqual(mg.minhash(vec), expected)
+                self.assertEqual(vec.format, fmt)
+                self.assertEqual(vec.dtype, np.uint8)
+                self.assertFalse(vec.has_canonical_format)
+                np.testing.assert_array_equal(vec.data, [128, 128])
+                coo = vec.tocoo()
+                np.testing.assert_array_equal(coo.row, [0, 0])
+                np.testing.assert_array_equal(coo.col, [1, 1])
+
     def test_minhash_sparse_float64_underflow_to_zero(self):
         mg = WeightedMinHashGenerator(4, 32, 17)
         dense_mixed = np.array([1e-50, 0.0, 2.0, 0.0], dtype=np.float64)
