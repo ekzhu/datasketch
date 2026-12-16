@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import collections.abc
 import copy
-from typing import Union
+from typing import Optional, Union
 
 import numpy as np
 import scipy as sp
@@ -120,19 +120,23 @@ class WeightedMinHashGenerator:
         self.ln_cs = np.log(generator.gamma(2, 1, (sample_size, dim))).astype(np.float32)
         self.betas = generator.uniform(0, 1, (sample_size, dim)).astype(np.float32)
 
-    def minhash(self, v: np.ndarray) -> WeightedMinHash:
+    def minhash(self, v: Union[np.ndarray, sp.sparse.spmatrix]) -> WeightedMinHash:
         """Create a new weighted MinHash given a weighted Jaccard vector.
         Each dimension is an integer
         frequency of the corresponding element in the multi-set represented
         by the vector.
 
         Args:
-            v (numpy.ndarray): The Jaccard vector.
+            v (Union[numpy.ndarray, scipy.sparse.spmatrix]): The Jaccard vector
+                as a 1D dense array/sequence or a 1D/single-row/single-column
+                ``scipy.sparse`` matrix or array.
 
         Returns:
             WeightedMinHash: The weighted MinHash.
 
         """
+        if sp.sparse.issparse(v):
+            return self._minhash_sparse(v)
         if not isinstance(v, collections.abc.Sized):
             raise TypeError("Input vector must be sized")
         if not len(v) == self.dim:
@@ -144,18 +148,47 @@ class WeightedMinHashGenerator:
         else:
             v = v.copy()
         v: np.ndarray = v
-        hashvalues = np.zeros((self.sample_size, 2), dtype=int)
         vzeros = v == 0
         if vzeros.all():
             raise ValueError("Input is all zeros")
         v[vzeros] = np.nan
         vlog = np.log(v)
+        return self._hash_from_log(vlog, self.rs, self.betas, self.ln_cs)
+
+    def _minhash_sparse(self, v) -> WeightedMinHash:
+        if v.shape not in ((self.dim,), (1, self.dim), (self.dim, 1)):
+            raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
+        coo = v.tocoo(copy=True)
+        coo.sum_duplicates()
+        coo = coo.astype(np.float32, copy=False)
+        coo.eliminate_zeros()
+        if coo.nnz == 0:
+            raise ValueError("Input is all zeros")
+        if coo.ndim == 1:
+            cidx = coo.coords[0]
+        elif coo.shape[0] == 1:
+            cidx = coo.col
+        else:
+            cidx = coo.row
+        vlog = np.log(coo.data)
+        return self._hash_from_log(vlog, self.rs[:, cidx], self.betas[:, cidx], self.ln_cs[:, cidx], cidx=cidx)
+
+    def _hash_from_log(
+        self,
+        vlog: np.ndarray,
+        rs: np.ndarray,
+        betas: np.ndarray,
+        ln_cs: np.ndarray,
+        cidx: Optional[np.ndarray] = None,
+    ) -> WeightedMinHash:
+        hashvalues = np.zeros((self.sample_size, 2), dtype=int)
         for i in range(self.sample_size):
-            t = np.floor((vlog / self.rs[i]) + self.betas[i])
-            ln_y = (t - self.betas[i]) * self.rs[i]
-            ln_a = self.ln_cs[i] - ln_y - self.rs[i]
+            t = np.floor((vlog / rs[i]) + betas[i])
+            ln_y = (t - betas[i]) * rs[i]
+            ln_a = ln_cs[i] - ln_y - rs[i]
             k = np.nanargmin(ln_a)
-            hashvalues[i][0], hashvalues[i][1] = k, int(t[k])
+            hashvalues[i][0] = int(cidx[k]) if cidx is not None else k
+            hashvalues[i][1] = int(t[k])
         return WeightedMinHash(self.seed, hashvalues)
 
     def minhash_many(self, X: Union[sp.sparse.spmatrix, np.ndarray]) -> list[Union[WeightedMinHash, None]]:

@@ -1,5 +1,6 @@
 import pickle
 import unittest
+import warnings
 
 import numpy as np
 import scipy as sp
@@ -40,6 +41,64 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         expected = v.copy()
         mg.minhash(v)
         np.testing.assert_array_equal(v, expected)
+
+    def test_minhash_sparse_formats(self):
+        mg = WeightedMinHashGenerator(4, 32, 17)
+        dense = np.array([1.0, 0.0, 3.5, 0.0], dtype=np.float32)
+        expected = mg.minhash(dense)
+        row_dense = dense.reshape(1, -1)
+        col_dense = dense.reshape(-1, 1)
+        candidates = [
+            sp.sparse.csr_matrix(row_dense),
+            sp.sparse.csc_matrix(row_dense),
+            sp.sparse.coo_matrix(row_dense),
+            sp.sparse.csr_matrix(col_dense),
+            sp.sparse.csr_array(row_dense),
+            sp.sparse.csr_array(dense),
+            sp.sparse.coo_array(dense),
+        ]
+        for vec in candidates:
+            with self.subTest(kind=type(vec).__name__, shape=vec.shape):
+                self.assertEqual(mg.minhash(vec), expected)
+
+    def test_minhash_sparse_explicit_zeros_and_duplicates_not_mutated(self):
+        mg = WeightedMinHashGenerator(4, 32, 17)
+        expected = mg.minhash([0, 3, 0, 2])
+        coo = sp.sparse.coo_matrix(
+            ([0.0, 1.0, 2.0, 2.0], ([0, 0, 0, 0], [0, 1, 1, 3])),
+            shape=(1, 4),
+            dtype=np.float32,
+        )
+        orig_data = coo.data.copy()
+        orig_nnz = coo.nnz
+        self.assertEqual(mg.minhash(coo), expected)
+        self.assertEqual(coo.nnz, orig_nnz)
+        np.testing.assert_array_equal(coo.data, orig_data)
+
+    def test_minhash_sparse_float64_underflow_to_zero(self):
+        mg = WeightedMinHashGenerator(4, 32, 17)
+        dense_mixed = np.array([1e-50, 0.0, 2.0, 0.0], dtype=np.float64)
+        expected = mg.minhash(dense_mixed)
+        sparse_mixed = sp.sparse.csr_matrix(dense_mixed.reshape(1, -1))
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            self.assertEqual(mg.minhash(sparse_mixed), expected)
+        self.assertEqual(caught, [])
+
+        sparse_all_underflow = sp.sparse.csr_matrix(np.array([[1e-50, 0.0, 0.0, 0.0]], dtype=np.float64))
+        with self.assertRaises(ValueError):
+            mg.minhash(sparse_all_underflow)
+
+    def test_minhash_sparse_invalid_inputs(self):
+        mg = WeightedMinHashGenerator(3, 8, 1)
+        with self.assertRaises(ValueError):
+            mg.minhash(sp.sparse.csr_matrix((1, 3), dtype=np.float32))
+        with self.assertRaises(ValueError):
+            mg.minhash(sp.sparse.coo_matrix(([0.0], ([0], [1])), shape=(1, 3), dtype=np.float32))
+        with self.assertRaises(ValueError):
+            mg.minhash(sp.sparse.csr_matrix([[1, 2, 3, 4]]))
+        with self.assertRaises(ValueError):
+            mg.minhash(sp.sparse.csr_matrix([[1, 2, 3], [4, 5, 6]]))
 
     def test_minhash_many_dense_onerow(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
