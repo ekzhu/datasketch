@@ -1,14 +1,21 @@
 datasketch: Big Data Looks Small
 ================================
 
-.. image:: https://static.pepy.tech/badge/datasketch/month
-    :target: https://pepy.tech/project/datasketch
+.. container:: centered
 
-.. image:: https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg
+   |downloads| |doi| |coverage|
+
+.. |downloads| image:: https://static.pepy.tech/badge/datasketch/month
+   :alt: Monthly downloads
+   :target: https://pepy.tech/project/datasketch
+
+.. |doi| image:: https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg
+   :alt: DOI 10.5281/zenodo.598238
    :target: https://zenodo.org/doi/10.5281/zenodo.598238
 
-.. image:: https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg
-    :target: https://codecov.io/gh/ekzhu/datasketch
+.. |coverage| image:: https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg
+   :alt: Test coverage
+   :target: https://codecov.io/gh/ekzhu/datasketch
 
 datasketch gives you probabilistic data structures that can process and
 search very large amount of data super fast, with little loss of
