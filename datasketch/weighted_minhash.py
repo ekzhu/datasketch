@@ -176,7 +176,8 @@ class WeightedMinHashGenerator:
             list[Union[WeightedMinHash, None]] - A list of length X.shape[0].
             Each element is either a :class:`WeightedMinHash` instance or None
             (if the original row in X is empty). Zero weights are ignored,
-            including explicitly stored zeros in sparse matrices.
+            including explicitly stored zeros in sparse matrices. Duplicate
+            sparse coordinates are summed before zero weights are removed.
 
         """
         # Input validation
@@ -189,63 +190,35 @@ class WeightedMinHashGenerator:
         if X.shape[1] != self.dim:
             raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
 
-        # Clean up X
+        # Canonical CSR keeps data and column indices aligned in row order.
         X = sp.sparse.csr_matrix(X, dtype=np.float32, copy=True)
+        X.sum_duplicates()
         X.eliminate_zeros()
-        X.sort_indices()
 
-        num_docs = X.shape[0]
-
-        all_hashvalues = [None for _ in range(num_docs)]
+        result: list[Union[WeightedMinHash, None]] = [None] * X.shape[0]
         if X.nnz == 0:
-            return all_hashvalues
+            return result
 
-        # Grab nonzero index information
-        ridx, cidx = X.nonzero()
-        rowends = X.indptr.tolist()
-        rowends.pop(0)
-        rowends.append(X.nnz)
-
-        it_doc, doc_begin, doc_end = None, 0, rowends[0]
-
-        # Generate temporary data
-        rs_cidx = np.array(self.rs, copy=True)[:, cidx]  # sample_size x dims
-        betas_cidx = np.array(self.betas, copy=True)[:, cidx]  # sample_size x dims
-        ln_cs_cidx = np.array(self.ln_cs, copy=True)[:, cidx]  # sample_size x dims
-
-        log_data = np.log(X[ridx, cidx].getA1())
-        log_data = np.vstack([log_data] * self.sample_size)  # sample_size x dims
-
-        # Unary transformations
-        t = np.floor(log_data / rs_cidx + betas_cidx)  # sample_size x dims
+        # Gather only the columns in this batch and broadcast log weights
+        # across the samples instead of repeating the data for each sample.
+        cidx = X.indices
+        rs_cidx = self.rs[:, cidx]
+        betas_cidx = self.betas[:, cidx]
+        log_data = np.log(X.data)
+        t = np.floor(log_data / rs_cidx + betas_cidx)
         ln_y = (t - betas_cidx + 1) * rs_cidx
-        ln_a = ln_cs_cidx - ln_y
+        ln_a = self.ln_cs[:, cidx] - ln_y
 
-        # Compute all samples simultaneously to take advantage of numpy's tight
-        # C for loops to improve performance
-        for it_doc in range(X.shape[0]):
-            doc_end = rowends[it_doc]
+        samples = np.arange(self.sample_size)
+        for it_doc, (doc_begin, doc_end) in enumerate(zip(X.indptr[:-1], X.indptr[1:])):
+            if doc_begin == doc_end:
+                continue
 
-            if doc_begin != doc_end:
-                doc_cidx = cidx[doc_begin:doc_end]
-                doc_ln_a = ln_a[:, doc_begin:doc_end]
+            doc_argmin = np.argmin(ln_a[:, doc_begin:doc_end], axis=1)
+            positions = doc_begin + doc_argmin
+            hashvalues = np.empty((self.sample_size, 2), dtype=int)
+            hashvalues[:, 0] = cidx[positions]
+            hashvalues[:, 1] = t[samples, positions]
+            result[it_doc] = WeightedMinHash(self.seed, hashvalues)
 
-                doc_argmin = np.argmin(doc_ln_a, axis=1)
-                doc_k = doc_cidx[doc_argmin]
-
-                hashvalues = np.zeros((self.sample_size, 2), dtype=int)
-                all_hashvalues[it_doc] = hashvalues
-                hashvalues[:, 0], hashvalues[:, 1] = (
-                    doc_k,
-                    t[np.arange(self.sample_size), doc_begin + doc_argmin],
-                )
-
-            doc_begin = doc_end
-
-        # Create the WeightedMinHash instances for non-empty documents
-        ret = [None] * X.shape[0]
-        for it_doc, hashvalues in enumerate(all_hashvalues):
-            if hashvalues is not None:
-                ret[it_doc] = WeightedMinHash(self.seed, hashvalues)
-
-        return ret
+        return result

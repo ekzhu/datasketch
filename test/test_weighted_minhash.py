@@ -133,6 +133,26 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
                     np.testing.assert_array_equal(matrix.data, original.data)
                     np.testing.assert_array_equal(matrix.toarray(), original.toarray())
 
+    def test_minhash_many_noncanonical_csr(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        # Unsorted duplicate coordinates sum to a positive weight in row 0
+        # and cancel out in row 1. Row 2 contains an explicit zero.
+        matrix = sp.sparse.csr_matrix(
+            ([2, 3, 1, 4, -4, 0, 2], [2, 0, 2, 1, 1, 0, 1], [0, 3, 5, 6, 7]), shape=(4, 3), dtype=np.float32
+        )
+        original = matrix.copy()
+        expected = mg.minhash_many(matrix.toarray())
+
+        with np.errstate(divide="raise", invalid="raise"):
+            actual = mg.minhash_many(matrix)
+
+        self.assertEqual(actual, expected)
+        self.assertIsNone(actual[1])
+        self.assertIsNone(actual[2])
+        np.testing.assert_array_equal(matrix.data, original.data)
+        np.testing.assert_array_equal(matrix.indices, original.indices)
+        np.testing.assert_array_equal(matrix.indptr, original.indptr)
+
     def test_minhash_many_empty_batches(self):
         mg = WeightedMinHashGenerator(3, 32, 17)
         for shape in ((2, 3), (0, 3)):
