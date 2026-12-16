@@ -144,6 +144,36 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
                 with self.subTest(shape=shape, kind=type(matrix).__name__):
                     self.assertEqual(mg.minhash_many(matrix), [None] * shape[0])
 
+    def test_minhash_and_minhash_many_reject_negative_weights(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        with self.assertRaises(ValueError):
+            mg.minhash(np.array([-1.0, 2.0, 3.0], dtype=np.float32))
+        with self.assertRaises(ValueError):
+            mg.minhash_many(np.array([[1.0, 2.0, 3.0], [-0.5, 2.0, 3.0]], dtype=np.float32))
+        with self.assertRaises(ValueError):
+            mg.minhash_many(sp.sparse.csr_matrix([[1.0, -0.5, 3.0]], dtype=np.float32))
+
+    def test_minhash_and_minhash_many_reject_nonfinite_weights(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        for bad in (np.nan, np.inf, -np.inf):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    mg.minhash(np.array([1.0, bad, 3.0], dtype=np.float32))
+                with self.assertRaises(ValueError):
+                    mg.minhash_many(np.array([[1.0, bad, 3.0]], dtype=np.float32))
+                with self.assertRaises(ValueError):
+                    mg.minhash_many(sp.sparse.csr_matrix([[1.0, bad, 3.0]], dtype=np.float32))
+
+    def test_minhash_many_matches_minhash_for_nonnegative_vectors(self):
+        rng = np.random.RandomState(42)
+        mg = WeightedMinHashGenerator(20, 32, 1)
+        X = rng.uniform(0.0, 10.0, (25, 20)).astype(np.float32)
+        X[rng.rand(25, 20) < 0.4] = 0.0
+        X[0, 0] = 1.0
+        single = [mg.minhash(row) for row in X]
+        self.assertEqual(mg.minhash_many(X), single)
+        self.assertEqual(mg.minhash_many(sp.sparse.csr_matrix(X)), single)
+
 
 if __name__ == "__main__":
     unittest.main()
