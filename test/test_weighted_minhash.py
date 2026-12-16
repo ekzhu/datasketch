@@ -153,6 +153,19 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         np.testing.assert_array_equal(matrix.indices, original.indices)
         np.testing.assert_array_equal(matrix.indptr, original.indptr)
 
+    def test_minhash_many_duplicate_coo_counts(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        for dtype, count in ((np.uint8, 128), (np.int8, 100)):
+            with self.subTest(dtype=dtype):
+                matrix = sp.sparse.coo_matrix(([count, count], ([0, 0], [2, 2])), shape=(2, 3), dtype=dtype)
+                expected = mg.minhash_many(np.array([[0, 0, 2 * count], [0, 0, 0]], dtype=np.float32))
+                with np.errstate(divide="raise", invalid="raise"):
+                    actual = mg.minhash_many(matrix)
+
+                self.assertEqual(actual, expected)
+                self.assertEqual(matrix.dtype, dtype)
+                np.testing.assert_array_equal(matrix.data, [count, count])
+
     def test_minhash_many_empty_batches(self):
         mg = WeightedMinHashGenerator(3, 32, 17)
         for shape in ((2, 3), (0, 3)):

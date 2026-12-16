@@ -177,7 +177,8 @@ class WeightedMinHashGenerator:
             Each element is either a :class:`WeightedMinHash` instance or None
             (if the original row in X is empty). Zero weights are ignored,
             including explicitly stored zeros in sparse matrices. Duplicate
-            sparse coordinates are summed before zero weights are removed.
+            sparse coordinates are summed in float32 before zero weights
+            are removed.
 
         """
         # Input validation
@@ -190,8 +191,12 @@ class WeightedMinHashGenerator:
         if X.shape[1] != self.dim:
             raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
 
-        # Canonical CSR keeps data and column indices aligned in row order.
-        X = sp.sparse.csr_matrix(X, dtype=np.float32, copy=True)
+        # COO to CSR sums duplicate entries in the input dtype. Cast first
+        # so narrow integer counts cannot overflow during conversion.
+        if isinstance(X, sp.sparse.spmatrix):
+            X = X.astype(np.float32, copy=True).tocsr()
+        else:
+            X = sp.sparse.csr_matrix(X, dtype=np.float32)
         X.sum_duplicates()
         X.eliminate_zeros()
 
