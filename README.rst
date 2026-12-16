@@ -7,11 +7,9 @@
    :alt: datasketch: Big Data Looks Small
    :width: 100%
 
-.. container:: centered
+|rule|\ |downloads|\ |doi|\ |coverage|\ |rule|
 
-   |rule|\ |downloads|\ |doi|\ |coverage|\ |rule|
-
-.. |rule| image:: https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg
+.. |rule| image:: https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg?raw=true
    :alt:
    :width: 13%
 
@@ -20,20 +18,20 @@
    :width: 22%
    :target: https://pepy.tech/project/datasketch
 
-.. |doi| image:: https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg
+.. |doi| image:: https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg?raw=true
    :alt: DOI 10.5281/zenodo.598238
    :width: 30%
    :target: https://zenodo.org/doi/10.5281/zenodo.598238
 
-.. |coverage| image:: https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg
+.. |coverage| image:: https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg?raw=true
    :alt: Test coverage
    :width: 22%
    :target: https://codecov.io/gh/ekzhu/datasketch
 
-**datasketch** helps you find near duplicates, compare sets and count
-distinct values in Python. It summarizes each set as a compact sketch.
-Once you have two MinHash sketches, you can estimate how much the sets
-overlap without reading the original data again.
+**datasketch** is a Python library for finding near duplicates, comparing
+sets and counting distinct values. It stores a compact summary called a
+*sketch*. You can compare two MinHash sketches without reading the
+original sets again.
 
 `Documentation <https://ekzhu.github.io/datasketch/>`__ ·
 `Examples <https://github.com/ekzhu/datasketch/tree/master/examples>`__ ·
@@ -85,9 +83,9 @@ Sketch                 Use it to
 Choose an index
 ---------------
 
-An index finds likely matches without comparing the query with every
-item. If you need an exact score, compare the original sets for each
-candidate.
+For a large collection, use an index to narrow the search. If you need
+exact Jaccard scores, compare each candidate with the query using the
+original sets.
 
 ========================  =========================  =================================
 Index                     Input                      Query
