@@ -164,6 +164,19 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     mg.minhash_many(sp.sparse.csr_matrix([[1.0, bad, 3.0]], dtype=np.float32))
 
+    def test_minhash_many_rejects_nonfinite_duplicate_weight_sum(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        weights = np.array([2e38, 2e38], dtype=np.float32)
+        matrix = sp.sparse.csr_matrix((weights.copy(), [1, 1], [0, 2]), shape=(1, 3))
+        self.assertFalse(matrix.has_canonical_format)
+
+        with self.assertRaisesRegex(ValueError, "Input weights must be finite"):
+            mg.minhash_many(matrix)
+
+        self.assertFalse(matrix.has_canonical_format)
+        np.testing.assert_array_equal(matrix.data, weights)
+        np.testing.assert_array_equal(matrix.indices, [1, 1])
+
     def test_minhash_many_matches_minhash_for_nonnegative_vectors(self):
         rng = np.random.RandomState(42)
         mg = WeightedMinHashGenerator(20, 32, 1)

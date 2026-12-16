@@ -208,8 +208,8 @@ class WeightedMinHashGenerator:
 
         # Clean up X
         X = sp.sparse.csr_matrix(X, dtype=np.float32, copy=True)
+        X.sum_duplicates()
         X.eliminate_zeros()
-        X.sort_indices()
 
         num_docs = X.shape[0]
 
