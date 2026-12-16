@@ -1,0 +1,40 @@
+name: Label issues and pull requests
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  pull_request_target:
+    types: [opened, edited, reopened, ready_for_review]
+
+permissions:
+  issues: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      # Read event metadata only. Never check out or run pull request code here.
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const pr = context.payload.pull_request
+            const item = pr ?? context.payload.issue
+            if (item.state !== 'open') return
+            if (context.payload.action === 'edited' && !context.payload.changes?.title) return
+            if (item.labels.some(({ name }) => ['bug', 'enhancement', 'question', 'dependencies'].includes(name))) return
+
+            const title = item.title.trim().replace(/^\[breaking\]\s*/i, '')
+            let label
+            if (pr && (item.user.login === 'dependabot[bot]' || /^chore\(deps(?:-dev)?\):/i.test(title))) {
+              label = 'dependencies'
+            } else if (/^(?:\[bug\]|bug:|fix(?:\([^)]+\))?!?:|fix(?:es)?\s)/i.test(title)) {
+              label = 'bug'
+            } else if (/^(?:\[feature(?: request)?\]|feature request:|feat(?:\([^)]+\))?!?:|perf:|enhancement:|proposal:)/i.test(title) ||
+                       (pr && /^(?:add support for|support|implement|optimize|vectorize)\s/i.test(title))) {
+              label = 'enhancement'
+            } else if (!pr && (/^(?:\[question\]|question:)/i.test(title) || title.endsWith('?'))) {
+              label = 'question'
+            }
+            if (label) {
+              await github.rest.issues.addLabels({ ...context.repo, issue_number: item.number, labels: [label] })
+            }
