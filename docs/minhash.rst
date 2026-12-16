@@ -107,12 +107,12 @@ likely. Record, for each set, its lowest-ranked element.
 **One ordering gives one sample.** The lowest-ranked element of
 :math:`A \cup B` is equally likely to be any element of the union. The
 two sets share their lowest-ranked element exactly when that element
-lies in both of them, so
+lies in both of them, which happens with probability
+:math:`|A \cap B| / |A \cup B|`, so
 
 .. math::
 
-   \Pr\left[\min \pi(A) = \min \pi(B)\right]
-   = \frac{|A \cap B|}{|A \cup B|} = J
+   \Pr\left[\min \pi(A) = \min \pi(B)\right] = J
 
 **The estimator.** Use :math:`K` independent random orderings
 :math:`\pi_1, \dots, \pi_K`, where :math:`K` is ``num_perm``. The
@@ -134,17 +134,15 @@ pair of sets and every :math:`K`:
 
 .. math::
 
-   \mathbb{E}[\hat{J}] = J
-   \qquad
-   \mathrm{Bias}[\hat{J}] = \mathbb{E}[\hat{J}] - J = 0
+   \mathbb{E}[\hat{J}] &= J \\
+   \mathrm{Bias}[\hat{J}] &= \mathbb{E}[\hat{J}] - J = 0
 
 **Variance and error.**
 
 .. math::
 
-   \mathrm{Var}[\hat{J}] = \frac{J(1-J)}{K}
-   \qquad
-   \mathrm{SE}[\hat{J}] = \sqrt{\frac{J(1-J)}{K}} \le \frac{1}{2\sqrt{K}}
+   \mathrm{Var}[\hat{J}] &= \frac{J(1-J)}{K} \\
+   \mathrm{SE}[\hat{J}] &= \sqrt{\frac{J(1-J)}{K}} \le \frac{1}{2\sqrt{K}}
 
 Because the bias is zero, the mean squared error equals the variance:
 
@@ -241,11 +239,9 @@ that need not equal :math:`J`. With :math:`K` = ``num_perm``:
 
 .. math::
 
-   \mathbb{E}[\hat{J}] = q
-   \qquad
-   \mathrm{Bias}[\hat{J}] = q - J
-   \qquad
-   \mathrm{Var}[\hat{J}] = \frac{q(1-q)}{K}
+   \mathbb{E}[\hat{J}] &= q \\
+   \mathrm{Bias}[\hat{J}] &= q - J \\
+   \mathrm{Var}[\hat{J}] &= \frac{q(1-q)}{K}
 
 .. math::
 
@@ -316,9 +312,9 @@ simplifies to
 
 .. math::
 
-   J_h \approx \frac{p}{2 - p} = \tanh\!\left(\frac{n}{2M}\right)
-   \approx \frac{n}{2M},
-   \qquad p = 1 - e^{-n/M}
+   J_h &\approx \frac{p}{2 - p} = \tanh\!\left(\frac{n}{2M}\right)
+   \approx \frac{n}{2M} \\
+   p &= 1 - e^{-n/M}
 
 The experiment below makes the floor visible. Two *disjoint* sets (true
 Jaccard similarity 0) of up to 10 billion simulated hash values each
@@ -390,8 +386,8 @@ probability becomes
 
 .. math::
 
-   q_{\text{legacy}} \approx J_h + (1 - J_h)\,\tanh\!\left(\frac{p}{2}\right)
-   \approx \frac{n}{M} \quad \text{for } n \ll M
+   q_{\text{legacy}} &\approx J_h + (1 - J_h)\,\tanh\!\left(\frac{p}{2}\right) \\
+   &\approx \frac{n}{M} \quad \text{for } n \ll M
 
 which is twice the floor for small sets and about 0.21 at a billion
 elements, close to the measured 0.23. Unlike
