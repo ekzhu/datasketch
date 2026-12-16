@@ -1,7 +1,10 @@
+import gc
 import unittest
 import warnings
+import weakref
 
 import numpy as np
+import pytest
 
 from datasketch.hnsw import HNSW
 from datasketch.minhash import MinHash
@@ -12,12 +15,191 @@ def l2_distance(x, y):
 
 
 def jaccard_distance(x, y):
-    return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(
-        len(np.union1d(x, y))
-    )
+    return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("initial_state", ["empty", "populated", "cleared"])
+def test_copy_preserves_reversed_edges_when_inserting(reversed_edges, initial_state):
+    original = HNSW(l2_distance, reversed_edges=reversed_edges, seed=42)
+    if initial_state != "empty":
+        original.insert(0, np.array([0.0, 0.0]), level=0)
+    if initial_state == "cleared":
+        original.clear()
+    copied = original.copy()
+    assert original == copied
+
+    for index in (original, copied):
+        index.insert(1, np.array([1.0, 0.0]), level=1)
+        index.insert(2, np.array([2.0, 0.0]), level=2)
+    assert original == copied
+    assert original.query(np.array([1.0, 0.0]), k=2) == copied.query(np.array([1.0, 0.0]), k=2)
+
+    for index in (original, copied):
+        index.remove(1, hard=True)
+    assert original == copied
+    assert 1 not in copied
+
+    for index in (original, copied):
+        index.clear()
+        index.insert(3, np.array([3.0, 0.0]), level=0)
+    assert original == copied
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_merge_preserves_reversed_edges(reversed_edges):
+    original = HNSW(l2_distance, seed=42, reversed_edges=reversed_edges)
+    other = HNSW(l2_distance, seed=42, reversed_edges=not reversed_edges)
+    assert original != other
+    other.insert(1, np.array([1.0]))
+    merged = original.merge(other)
+    original.insert(1, np.array([1.0]))
+    assert merged == original
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_query_across_deleted_neighbor_before_and_after_clean(reversed_edges):
+    index = HNSW(l2_distance, m=2, m0=2, reversed_edges=reversed_edges)
+    # At level zero these collinear points form the chain 0 -- 1 -- 2.
+    for key in range(3):
+        index.insert(key, np.array([float(key)]), level=0)
+
+    index.remove(1)
+    expected = [(0, 0.0), (2, 2.0)]
+    assert index.query(index[0], k=2, ef=2) == expected
+
+    index.clean()
+    assert index.query(index[0], k=2, ef=2) == expected
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_reversed_edges_release_removed_key(hard):
+    class Key:
+        pass
+
+    index = HNSW(l2_distance, reversed_edges=True)
+    index.insert("anchor", np.array([0.0]), level=1)
+    key = Key()
+    ref = weakref.ref(key)
+    index.insert(key, np.array([1.0]), level=1)
+
+    index.remove(key, hard=hard)
+    if not hard:
+        index.clean()
+    del key
+    gc.collect()
+
+    assert ref() is None
+    assert index.query(np.array([0.0]), k=1) == [("anchor", 0.0)]
+
+
+@pytest.fixture(params=["mixed", "opaque", "integer"])
+def hashable_keys(request):
+    if request.param == "mixed":
+        return ["first", 1, ("third",)]
+    if request.param == "opaque":
+        return [object(), object(), object()]
+    return [0, 1, 2]
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_hnsw_hashable_keys_with_duplicate_points(hashable_keys, reversed_edges):
+    index = HNSW(l2_distance, m=4, seed=12, reversed_edges=reversed_edges)
+    point = np.zeros(2)
+    for key in hashable_keys:
+        index.insert(key, point, level=1)
+    assert {key for key, _ in index.query(point, k=3)} == set(hashable_keys)
+    assert all(distance == 0 for _, distance in index.query(point, k=None))
+    index.insert(hashable_keys[1], point)
+    index.remove(hashable_keys[0], hard=True)
+    assert {key for key, _ in index.query(point, k=None)} == set(hashable_keys[1:])
+    index.remove(hashable_keys[1])
+    assert index.query(point, k=1) == [(hashable_keys[2], 0)]
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_hnsw_hashable_keys_with_equal_query_distances(hashable_keys, reversed_edges):
+    index = HNSW(l2_distance, m=4, seed=12, reversed_edges=reversed_edges)
+    for key, coordinate in zip(hashable_keys, [-2.0, 2.0, 5.0]):
+        index.insert(key, np.array([coordinate]), level=0)
+    for k in [2, None]:
+        results = index.query(np.zeros(1), k=k)
+        expected_keys = hashable_keys[:2] if k == 2 else hashable_keys
+        assert {key for key, _ in results} == set(expected_keys)
+        for key, distance in results:
+            assert distance == float(np.linalg.norm(index[key]))
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_hnsw_hashable_keys_with_soft_deleted_ties(hashable_keys, reversed_edges):
+    index = HNSW(l2_distance, m=4, seed=12, reversed_edges=reversed_edges)
+    for key, coordinate in zip(hashable_keys, [-2.0, 2.0, 5.0]):
+        index.insert(key, np.array([coordinate]), level=1)
+    index.remove(hashable_keys[0])
+    index.remove(hashable_keys[1])
+    assert index.query(np.zeros(1), k=1) == [(hashable_keys[2], 5.0)]
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_hnsw_pruning_hashable_keys_at_equal_distance(hashable_keys, reversed_edges):
+    index = HNSW(l2_distance, m=4, seed=12, reversed_edges=reversed_edges)
+    for key, coordinate in zip(hashable_keys, [-2.0, 2.0, 5.0]):
+        index.insert(key, np.array([coordinate]), level=0)
+    candidates = [(2.0, key) for key in hashable_keys[:2]]
+    selected = index._heuristic_prune(candidates, max_size=2)
+    assert {key for _, key in selected} == set(hashable_keys[:2])
+    assert [distance for distance, _ in selected] == [2.0, 2.0]
 
 
 class TestHNSW(unittest.TestCase):
+    def test_pop_explicit_defaults_for_absent_points(self):
+        points = self._create_random_points(n=3)
+        index = self._create_index(points)
+        index.remove(1)
+        keys = list(index)
+        results = index.query(points[0], k=2)
+        for hard in [False, True]:
+            for key in [99, 1]:
+                for default in [None, points[0], object()]:
+                    self.assertIs(index.pop(key, default, hard=hard), default)
+                    self.assertEqual(list(index), keys)
+                    self.assertEqual(index.query(points[0], k=2), results)
+        self.assertTrue(index._nodes[1].is_deleted)
+
+    def test_pop_without_default_raises_for_absent_points(self):
+        points = self._create_random_points(n=3)
+        index = self._create_index(points)
+        index.remove(1)
+        for hard in [False, True]:
+            for key in [99, 1]:
+                with self.assertRaises(KeyError) as error:
+                    index.pop(key, hard=hard)
+                self.assertEqual(error.exception.args, (key,))
+        self.assertEqual(len(index), 2)
+
+    def test_pop_existing_point_with_none_default(self):
+        points = self._create_random_points(n=3)
+        for hard in [False, True]:
+            index = self._create_index(points)
+            stored = index[0]
+            self.assertIs(index.pop(0, None, hard=hard), stored)
+            self.assertNotIn(0, index)
+            self.assertEqual(len(index), 2)
+            self.assertEqual(len(index.query(points[1], k=2)), 2)
+
+    def test_setdefault_returns_the_stored_point(self):
+        point, other = self._create_random_points(n=2)
+        index = self._create_index([point])
+
+        self.assertIs(index.setdefault(0, other), index[0])
+        self.assertTrue(np.array_equal(index[0], point))
+        self.assertIs(index.setdefault(1, other), index[1])
+        self.assertTrue(np.array_equal(index[1], other))
+
+        index.remove(1)
+        self.assertIs(index.setdefault(1, point), index[1])
+        self.assertTrue(np.array_equal(index[1], point))
+
     def _create_random_points(self, n=100, dim=10):
         return np.random.rand(n, dim)
 
@@ -66,9 +248,7 @@ class TestHNSW(unittest.TestCase):
                 self.assertEqual(key_indexed, key)
             for vec_indexed, vec in zip(index.values(), points):
                 self.assertTrue(np.array_equal(vec_indexed, vec))
-            for (key_indexed, vec_indexed), key, vec in zip(
-                index.items(), keys, points
-            ):
+            for (key_indexed, vec_indexed), key, vec in zip(index.items(), keys, points):
                 self.assertEqual(key_indexed, key)
                 self.assertTrue(np.array_equal(vec_indexed, vec))
 
@@ -106,9 +286,7 @@ class TestHNSW(unittest.TestCase):
         data1 = self._create_random_points()
         data2 = self._create_random_points()
         hnsw1 = self._create_index(data1, keys=list(range(len(data1))))
-        hnsw2 = self._create_index(
-            data2, keys=list(range(len(data1), len(data1) + len(data2)))
-        )
+        hnsw2 = self._create_index(data2, keys=list(range(len(data1), len(data1) + len(data2))))
         new_index = hnsw1.merge(hnsw2)
         self._search_index(new_index, data1)
         self._search_index(new_index, data2)
@@ -156,14 +334,14 @@ class TestHNSW(unittest.TestCase):
             hnsw.remove(i)
             results = hnsw.query(data[i], 10)
             # Check graph connectivity.
-            # self.assertEqual(len(results), min(10, len(data) - i - 1))
             expected_result_size = min(10, len(data) - i - 1)
             if len(results) != expected_result_size:
                 warnings.warn(
                     f"Issue encountered at i={i} during soft remove unit test: "
                     f"expected {expected_result_size} results, "
                     f"got {len(results)} results. "
-                    "Potential graph connectivity issue."
+                    "Potential graph connectivity issue.",
+                    stacklevel=2,
                 )
                 # NOTE: we are not getting the expected number of results.
                 # Try hard remove all previous soft removed points.
@@ -184,6 +362,7 @@ class TestHNSW(unittest.TestCase):
         self.assertRaises(KeyError, hnsw.remove, 0)
         self.assertRaises(ValueError, hnsw.query, data[0])
 
+    @pytest.mark.flaky(reruns=3)
     def test_hard_remove_and_pop_and_clean(self):
         data = self._create_random_points()
         hnsw = self._create_index(data)

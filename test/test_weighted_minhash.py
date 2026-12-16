@@ -1,18 +1,21 @@
-import unittest
 import pickle
+import unittest
+
 import numpy as np
 import scipy as sp
 import scipy.sparse
-from datasketch.weighted_minhash import WeightedMinHashGenerator, WeightedMinHash
+
+from datasketch.weighted_minhash import WeightedMinHash, WeightedMinHashGenerator
+
 
 class TestWeightedMinHash(unittest.TestCase):
-
     def test_pickle(self):
         mg = WeightedMinHashGenerator(4, 10, 1)
-        m = mg.minhash([1,2,3,4])
+        m = mg.minhash([1, 2, 3, 4])
         p = pickle.loads(pickle.dumps(m))
         self.assertEqual(p.seed, m.seed)
         self.assertTrue(np.array_equal(p.hashvalues, m.hashvalues))
+
 
 class TestWeightedMinHashGenerator(unittest.TestCase):
     def test_init(self):
@@ -25,15 +28,22 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
 
     def test_minhash(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
-        m = mg.minhash([1,3])
+        m = mg.minhash([1, 3])
         self.assertIsInstance(m, WeightedMinHash)
         self.assertEqual(len(m.hashvalues), 4)
         self.assertEqual(len(m), 4)
         self.assertTrue(m.hashvalues.dtype == int)
 
+    def test_minhash_does_not_mutate_float32_input(self):
+        mg = WeightedMinHashGenerator(3, 4, 1)
+        v = np.array([1, 0, 3], dtype=np.float32)
+        expected = v.copy()
+        mg.minhash(v)
+        np.testing.assert_array_equal(v, expected)
+
     def test_minhash_many_dense_onerow(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
-        m_list = mg.minhash_many(np.array([1,3]).reshape(1, 2))
+        m_list = mg.minhash_many(np.array([1, 3]).reshape(1, 2))
         self.assertIsInstance(m_list, list)
         self.assertEqual(len(m_list), 1)
         self.assertIsInstance(m_list[0], WeightedMinHash)
@@ -43,7 +53,7 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
 
     def test_minhash_many_dense_tworows(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
-        m_list = mg.minhash_many(np.array([[1,3], [1, 3]]))
+        m_list = mg.minhash_many(np.array([[1, 3], [1, 3]]))
         self.assertIsInstance(m_list, list)
         self.assertEqual(len(m_list), 2)
         for m in m_list:
@@ -54,7 +64,7 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
 
     def test_minhash_many_dense_tworows_with_null(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
-        m_list = mg.minhash_many(np.array([[1,3], [0, 0]]))
+        m_list = mg.minhash_many(np.array([[1, 3], [0, 0]]))
         self.assertIsInstance(m_list, list)
         self.assertEqual(len(m_list), 2)
 
@@ -68,7 +78,7 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
 
     def test_minhash_many_sparse_onerow(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
-        X = sp.sparse.csr_matrix(np.array([1,3]).reshape(1, 2))
+        X = sp.sparse.csr_matrix(np.array([1, 3]).reshape(1, 2))
         m_list = mg.minhash_many(X)
         self.assertIsInstance(m_list, list)
         self.assertEqual(len(m_list), 1)
@@ -79,7 +89,7 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
 
     def test_minhash_many_sparse_tworows(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
-        X = sp.sparse.csr_matrix(np.array([[1,3], [1, 3]]))
+        X = sp.sparse.csr_matrix(np.array([[1, 3], [1, 3]]))
         m_list = mg.minhash_many(X)
         self.assertIsInstance(m_list, list)
         self.assertEqual(len(m_list), 2)
@@ -91,7 +101,7 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
 
     def test_minhash_many_sparse_tworows_with_null(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
-        X = sp.sparse.csr_matrix(np.array([[1,3], [0, 0]]))
+        X = sp.sparse.csr_matrix(np.array([[1, 3], [0, 0]]))
         m_list = mg.minhash_many(X)
         self.assertIsInstance(m_list, list)
         self.assertEqual(len(m_list), 2)
@@ -103,6 +113,70 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         self.assertTrue(m.hashvalues.dtype == int)
 
         self.assertIs(m_list[1], None)
+
+    def test_minhash_many_sparse_explicit_zeros(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        for empty_row in range(3):
+            dense = np.array([[1, 0, 3], [0, 2, 0]], dtype=np.float32)
+            dense = np.insert(dense, empty_row, 0, axis=0)
+            expected = mg.minhash_many(dense)
+            rows, cols = np.indices(dense.shape)
+            stored = sp.sparse.coo_matrix((dense.ravel(), (rows.ravel(), cols.ravel())), shape=dense.shape)
+            for fmt in ("csr", "csc", "coo"):
+                with self.subTest(empty_row=empty_row, fmt=fmt):
+                    matrix = stored.asformat(fmt)
+                    original = matrix.copy()
+                    actual = mg.minhash_many(matrix)
+                    self.assertEqual(actual, expected)
+                    self.assertIsNone(actual[empty_row])
+                    self.assertEqual(matrix.nnz, original.nnz)
+                    np.testing.assert_array_equal(matrix.data, original.data)
+                    np.testing.assert_array_equal(matrix.toarray(), original.toarray())
+
+    def test_minhash_many_noncanonical_csr(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        # Unsorted duplicate coordinates sum to a positive weight in row 0
+        # and cancel out in row 1. Row 2 contains an explicit zero.
+        matrix = sp.sparse.csr_matrix(
+            ([2, 3, 1, 4, -4, 0, 2], [2, 0, 2, 1, 1, 0, 1], [0, 3, 5, 6, 7]), shape=(4, 3), dtype=np.float32
+        )
+        original = matrix.copy()
+        expected = mg.minhash_many(matrix.toarray())
+
+        with np.errstate(divide="raise", invalid="raise"):
+            actual = mg.minhash_many(matrix)
+
+        self.assertEqual(actual, expected)
+        self.assertIsNone(actual[1])
+        self.assertIsNone(actual[2])
+        np.testing.assert_array_equal(matrix.data, original.data)
+        np.testing.assert_array_equal(matrix.indices, original.indices)
+        np.testing.assert_array_equal(matrix.indptr, original.indptr)
+
+    def test_minhash_many_duplicate_coo_counts(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        for dtype, count in ((np.uint8, 128), (np.int8, 100)):
+            with self.subTest(dtype=dtype):
+                matrix = sp.sparse.coo_matrix(([count, count], ([0, 0], [2, 2])), shape=(2, 3), dtype=dtype)
+                expected = mg.minhash_many(np.array([[0, 0, 2 * count], [0, 0, 0]], dtype=np.float32))
+                with np.errstate(divide="raise", invalid="raise"):
+                    actual = mg.minhash_many(matrix)
+
+                self.assertEqual(actual, expected)
+                self.assertEqual(matrix.dtype, dtype)
+                np.testing.assert_array_equal(matrix.data, [count, count])
+
+    def test_minhash_many_empty_batches(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        for shape in ((2, 3), (0, 3)):
+            dense = np.zeros(shape, dtype=np.float32)
+            rows, cols = np.indices(shape)
+            stored = sp.sparse.coo_matrix((dense.ravel(), (rows.ravel(), cols.ravel())), shape=shape)
+            matrices = [dense, sp.sparse.csr_matrix(dense), stored.tocsr(), stored.tocsc(), stored]
+            for matrix in matrices:
+                with self.subTest(shape=shape, kind=type(matrix).__name__):
+                    self.assertEqual(mg.minhash_many(matrix), [None] * shape[0])
+
 
 if __name__ == "__main__":
     unittest.main()

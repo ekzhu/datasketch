@@ -1,16 +1,18 @@
 from collections import defaultdict
-from typing import Hashable, List
+from collections.abc import Hashable
+from operator import index
+from typing import Optional
+
 import numpy as np
 
-from datasketch.minhash import MinHash
+from datasketch.minhash import MinHash, _check_scheme_consistency
 
 
-class MinHashLSHForest(object):
-    """
-    The LSH Forest for MinHash. It supports top-k query in Jaccard
+class MinHashLSHForest:
+    """The LSH Forest for MinHash. It supports top-k query in Jaccard
     similarity.
-    Instead of using prefix trees as the `original paper
-    <http://ilpubs.stanford.edu:8090/678/1/2005-14.pdf>`_,
+    Instead of using prefix trees as described in the original LSH Forest
+    paper by Bawa et al. (WWW 2005),
     I use a sorted array to store the hash values in every
     hash table.
 
@@ -24,6 +26,7 @@ class MinHashLSHForest(object):
     Note:
         The MinHash LSH Forest also works with weighted Jaccard similarity
         and weighted MinHash without modification.
+
     """
 
     def __init__(self, num_perm: int = 128, l: int = 8) -> None:
@@ -40,10 +43,11 @@ class MinHashLSHForest(object):
         self.keys = dict()
         # This is the sorted array implementation for the prefix trees
         self.sorted_hashtables = [[] for _ in range(self.l)]
+        # The permutation scheme of the indexed MinHash, learned on first add.
+        self._minhash_scheme = None
 
     def add(self, key: Hashable, minhash: MinHash) -> None:
-        """
-        Add a unique key, together
+        """Add a unique key, together
         with a MinHash (or weighted MinHash) of the set referenced by the key.
 
         Note:
@@ -53,37 +57,37 @@ class MinHashLSHForest(object):
         Args:
             key (Hashable): The unique identifier of the set.
             minhash (MinHash): The MinHash of the set.
+
         """
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
+        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if key in self.keys:
             raise ValueError("The given key has already been added")
-        self.keys[key] = [
-            self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges
-        ]
+        hashvalues = minhash.hashvalues
+        self.keys[key] = [self._H(hashvalues[start:end]) for start, end in self.hashranges]
+        if hashvalues.shape[1:] == (2,) and hashvalues.dtype.kind == "i" and hashvalues.dtype.itemsize in (4, 8):
+            # Keep int32 metadata in its original pickle field for older readers.
+            field = "_int32_pair_dtypes" if hashvalues.dtype.itemsize == 4 else "_int64_pair_dtypes"
+            self.__dict__.setdefault(field, {})[key] = hashvalues.dtype
         for H, hashtable in zip(self.keys[key], self.hashtables):
             hashtable[H].append(key)
 
     def index(self) -> None:
-        """
-        Index all the keys added so far and make them searchable.
-        """
+        """Index all the keys added so far and make them searchable."""
         for i, hashtable in enumerate(self.hashtables):
-            self.sorted_hashtables[i] = [H for H in hashtable.keys()]
+            self.sorted_hashtables[i] = [H for H in hashtable]
             self.sorted_hashtables[i].sort()
 
     def _query(self, minhash, r, b):
         if r > self.k or r <= 0 or b > self.l or b <= 0:
             raise ValueError("parameter outside range")
         # Generate prefixes of concatenated hash values
-        hps = [
-            self._H(minhash.hashvalues[start : start + r])
-            for start, _ in self.hashranges
-        ]
+        hps = [self._H(minhash.hashvalues[start : start + r]) for start, _ in self.hashranges]
         # Set the prefix length for look-ups in the sorted hash values list
         prefix_size = len(hps[0])
         for ht, hp, hashtable in zip(self.sorted_hashtables, hps, self.hashtables):
-            i = self._binary_search(len(ht), lambda x: ht[x][:prefix_size] >= hp)
+            i = self._binary_search(len(ht), lambda x, ht=ht, hp=hp: ht[x][:prefix_size] >= hp)
             if i < len(ht) and ht[i][:prefix_size] == hp:
                 j = i
                 while j < len(ht) and ht[j][:prefix_size] == hp:
@@ -91,9 +95,8 @@ class MinHashLSHForest(object):
                         yield key
                     j += 1
 
-    def query(self, minhash: MinHash, k: int) -> List[Hashable]:
-        """
-        Return the approximate top-k keys that have the
+    def query(self, minhash: MinHash, k: int) -> list[Hashable]:
+        """Return the approximate top-k keys that have the
         (approximately) highest Jaccard similarities to the query set.
 
         Args:
@@ -101,7 +104,7 @@ class MinHashLSHForest(object):
             k (int): The maximum number of keys to return.
 
         Returns:
-            List[Hashable]: list of at most k keys.
+            list[Hashable]: list of at most k keys.
 
         Note:
             Tip for improving accuracy:
@@ -114,11 +117,13 @@ class MinHashLSHForest(object):
             performance won't degrade too much -- however you do have to keep
             the original sets (or MinHashes) around some where so that you
             can make references to them.
+
         """
         if k <= 0:
             raise ValueError("k must be positive")
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
+        _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         results = set()
         r = self.k
         while r > 0:
@@ -129,34 +134,90 @@ class MinHashLSHForest(object):
             r -= 1
         return list(results)
 
-    def get_minhash_hashvalues(self, key: Hashable) -> np.ndarray:
+    def query_ranked(
+        self, minhash: MinHash, k: int, *, num_candidates: Optional[int] = None
+    ) -> list[tuple[Hashable, float]]:
+        """Return up to k (key, estimated Jaccard similarity) pairs, highest first.
+
+        Rerank the keys returned by :meth:`query` using the sketch rows stored
+        in the forest. Set ``num_candidates`` to control the search budget
+        (default: twice k). Ties may be returned in any order.
+
+        Only indexed rows contribute to the estimate: if the sketch length
+        is not divisible by the number of trees, trailing rows are ignored.
+        As with :meth:`query`, sketches must use the same seed and format.
         """
-        Returns the hashvalues from the MinHash object that corresponds to the given key in the LSHForest,
-        if it exists. This is useful for when we want to reconstruct the original MinHash
-        object to manually check the Jaccard Similarity for the top-k results from a query.
+        k = index(k)
+        if k <= 0:
+            raise ValueError("k must be positive")
+        num_candidates = 2 * k if num_candidates is None else index(num_candidates)
+        if num_candidates < k:
+            raise ValueError("num_candidates must be at least k")
+
+        candidates = self.query(minhash, num_candidates)
+        rows = minhash.hashvalues[: self.k * self.l]
+        # One sample of a weighted MinHash is a pair; compare the whole row.
+        row_dtype = np.dtype("V%d" % (rows.nbytes // len(rows)))
+        query_rows = np.frombuffer(self._H(rows), dtype=row_dtype)
+        scores = []
+        for key in candidates:
+            segments = self.keys[key]
+            segment_width = self.k * row_dtype.itemsize
+            if any(len(segment) != segment_width for segment in segments):
+                raise ValueError("Query and indexed sketches must use the same hash row format")
+            stored_rows = np.frombuffer(b"".join(segments), dtype=row_dtype)
+            scores.append((key, float(np.mean(stored_rows == query_rows))))
+        return sorted(scores, key=lambda item: item[1], reverse=True)[:k]
+
+    def get_minhash_hashvalues(self, key: Hashable) -> np.ndarray:
+        """Return the hash values for a key in the LSHForest.
+
+        The returned array can reconstruct a MinHash or WeightedMinHash
+        for Jaccard similarity checks on query results. WeightedMinHash values
+        stored as signed 32- or 64-bit pairs have shape ``(self.k * self.l, 2)``.
+        Newly indexed pairs retain their dtype and byte order. Without recorded layout
+        information, eight-byte rows are read as uint64 scalars and sixteen-byte rows as
+        native int64 pairs. Rebuild the forest from the original sketches if these defaults
+        do not match the stored data.
 
         Args:
             key (Hashable): The key whose MinHash hashvalues we want to retrieve.
 
         Returns:
             hashvalues: The hashvalues for the MinHash object corresponding to the given key.
+
         """
         byteslist = self.keys.get(key, None)
         if byteslist is None:
             raise KeyError(f"The provided key does not exist in the LSHForest: {key}")
-        hashvalue_byte_size = len(byteslist[0])//8
-        hashvalues = np.empty(len(byteslist)*hashvalue_byte_size, dtype=np.uint64)
-        for index, item in enumerate(byteslist):
+        pair_dtype = getattr(self, "_int32_pair_dtypes", {}).get(key)
+        if pair_dtype is None:
+            pair_dtype = getattr(self, "_int64_pair_dtypes", {}).get(key)
+        dtypes = (
+            {2 * pair_dtype.itemsize: pair_dtype}
+            if pair_dtype is not None
+            else {4: np.uint32, 8: np.uint64, 16: np.int64}
+        )
+        segment_size = len(byteslist[0])
+        bytes_per_value, remainder = divmod(segment_size, self.k)
+        if remainder != 0 or bytes_per_value not in dtypes:
+            raise ValueError(f"Stored hash segment of {segment_size} bytes is not {self.k} values of a supported width")
+        if any(len(item) != segment_size for item in byteslist):
+            raise ValueError("Stored hash segments have inconsistent sizes")
+        dtype = dtypes[bytes_per_value]
+        values_per_segment = segment_size // np.dtype(dtype).itemsize
+        hashvalues = np.empty(len(byteslist) * values_per_segment, dtype=dtype)
+        for segment_index, item in enumerate(byteslist):
             # unswap the bytes, as their representation is flipped during storage
-            hv_segment = np.frombuffer(item, dtype=np.uint64).byteswap()
-            curr_index = index*hashvalue_byte_size
-            hashvalues[curr_index:curr_index+hashvalue_byte_size] = hv_segment
+            hv_segment = np.frombuffer(item, dtype=dtype).byteswap()
+            curr_index = segment_index * values_per_segment
+            hashvalues[curr_index : curr_index + values_per_segment] = hv_segment
+        if pair_dtype is not None or bytes_per_value == 16:
+            return hashvalues.reshape(-1, 2)
         return hashvalues
 
     def _binary_search(self, n, func):
-        """
-        https://golang.org/src/sort/search.go?s=2247:2287#L49
-        """
+        """https://golang.org/src/sort/search.go?s=2247:2287#L49."""
         i, j = 0, n
         while i < j:
             h = int(i + (j - i) / 2)
@@ -167,12 +228,12 @@ class MinHashLSHForest(object):
         return i
 
     def is_empty(self) -> bool:
-        """
-        Check whether there is any searchable keys in the index.
+        """Check whether there is any searchable keys in the index.
         Note that keys won't be searchable until `index` is called.
 
         Returns:
             bool: True if there is no searchable key in the index.
+
         """
         return any(len(t) == 0 for t in self.sorted_hashtables)
 
@@ -180,8 +241,8 @@ class MinHashLSHForest(object):
         return bytes(hs.byteswap().data)
 
     def __contains__(self, key: Hashable) -> bool:
-        """
-        Returns:
-            bool: True only if the key has been added to the index.
+        """Returns:
+        bool: True only if the key has been added to the index.
+
         """
         return key in self.keys
