@@ -109,6 +109,17 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         with self.assertRaises(ValueError):
             mg.minhash(sparse_all_underflow)
 
+    def test_minhash_sparse_validates_logical_weights(self):
+        mg = WeightedMinHashGenerator(3, 8, 1)
+        for bad in (-1, -1e-50, np.nan, np.inf, -np.inf):
+            with self.subTest(weight=bad), self.assertRaises(ValueError):
+                mg.minhash(sp.sparse.csr_matrix([[1.0, bad, 2.0]]))
+
+        cancelled = sp.sparse.coo_matrix(([1.0, -1e-50, 1e-50], ([0, 0, 0], [0, 1, 1])), shape=(1, 3))
+        self.assertEqual(mg.minhash(cancelled), mg.minhash([1, 0, 0]))
+        with self.assertRaisesRegex(ValueError, "finite"):
+            mg.minhash(sp.sparse.csr_matrix(([2e38, 2e38], [1, 1], [0, 2]), shape=(1, 3)))
+
     def test_minhash_sparse_invalid_inputs(self):
         mg = WeightedMinHashGenerator(3, 8, 1)
         with self.assertRaises(ValueError):
@@ -255,6 +266,77 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
             for matrix in matrices:
                 with self.subTest(shape=shape, kind=type(matrix).__name__):
                     self.assertEqual(mg.minhash_many(matrix), [None] * shape[0])
+
+    def test_minhash_and_minhash_many_reject_negative_weights(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        with self.assertRaises(ValueError):
+            mg.minhash(np.array([-1.0, 2.0, 3.0], dtype=np.float32))
+        with self.assertRaises(ValueError):
+            mg.minhash_many(np.array([[1.0, 2.0, 3.0], [-0.5, 2.0, 3.0]], dtype=np.float32))
+        with self.assertRaises(ValueError):
+            mg.minhash_many(sp.sparse.csr_matrix([[1.0, -0.5, 3.0]], dtype=np.float32))
+
+    def test_minhash_and_minhash_many_reject_negative_weights_before_float32(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        weights = np.array([1.0, -1e-50, 2.0], dtype=np.float64)
+
+        for vector in (weights, weights.tolist()):
+            with (
+                self.subTest(vector=type(vector).__name__),
+                self.assertRaisesRegex(ValueError, "Input weights must be non-negative"),
+            ):
+                mg.minhash(vector)
+
+        dense = weights.reshape(1, -1)
+        for matrix in (dense, sp.sparse.coo_matrix(dense), sp.sparse.csr_matrix(dense), sp.sparse.csc_matrix(dense)):
+            with (
+                self.subTest(matrix=type(matrix).__name__),
+                self.assertRaisesRegex(ValueError, "Input weights must be non-negative"),
+            ):
+                mg.minhash_many(matrix)
+
+        neg_sum = sp.sparse.csr_matrix(([1.0, -2e-50, 1e-50, 2.0], [0, 1, 1, 2], [0, 4]), shape=(1, 3))
+        with self.assertRaisesRegex(ValueError, "Input weights must be non-negative"):
+            mg.minhash_many(neg_sum)
+
+        cancellation = sp.sparse.coo_matrix(([1.0, -1e-50, 1e-50, 2.0], ([0] * 4, [0, 1, 1, 2])), shape=(1, 3))
+        expected = mg.minhash_many(np.array([[1.0, 0.0, 2.0]]))
+        self.assertEqual(mg.minhash_many(cancellation), expected)
+        np.testing.assert_array_equal(cancellation.data, [1.0, -1e-50, 1e-50, 2.0])
+
+    def test_minhash_and_minhash_many_reject_nonfinite_weights(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        for bad in (np.nan, np.inf, -np.inf):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    mg.minhash(np.array([1.0, bad, 3.0], dtype=np.float32))
+                with self.assertRaises(ValueError):
+                    mg.minhash_many(np.array([[1.0, bad, 3.0]], dtype=np.float32))
+                with self.assertRaises(ValueError):
+                    mg.minhash_many(sp.sparse.csr_matrix([[1.0, bad, 3.0]], dtype=np.float32))
+
+    def test_minhash_many_rejects_nonfinite_duplicate_weight_sum(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        weights = np.array([2e38, 2e38], dtype=np.float32)
+        matrix = sp.sparse.csr_matrix((weights.copy(), [1, 1], [0, 2]), shape=(1, 3))
+        self.assertFalse(matrix.has_canonical_format)
+
+        with self.assertRaisesRegex(ValueError, "Input weights must be finite"):
+            mg.minhash_many(matrix)
+
+        self.assertFalse(matrix.has_canonical_format)
+        np.testing.assert_array_equal(matrix.data, weights)
+        np.testing.assert_array_equal(matrix.indices, [1, 1])
+
+    def test_minhash_many_matches_minhash_for_nonnegative_vectors(self):
+        rng = np.random.RandomState(42)
+        mg = WeightedMinHashGenerator(20, 32, 1)
+        X = rng.uniform(0.0, 10.0, (25, 20)).astype(np.float32)
+        X[rng.rand(25, 20) < 0.4] = 0.0
+        X[0, 0] = 1.0
+        single = [mg.minhash(row) for row in X]
+        self.assertEqual(mg.minhash_many(X), single)
+        self.assertEqual(mg.minhash_many(sp.sparse.csr_matrix(X)), single)
 
 
 if __name__ == "__main__":
