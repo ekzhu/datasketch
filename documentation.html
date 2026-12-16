@@ -1044,14 +1044,16 @@ weighted MinHash.</p></li>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="datasketch.WeightedMinHashGenerator.minhash">
-<span class="sig-name descname"><span class="pre">minhash</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">v</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">ndarray</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.weighted_minhash.WeightedMinHash"><span class="pre">WeightedMinHash</span></a></span></span><a class="reference internal" href="_modules/datasketch/weighted_minhash.html#WeightedMinHashGenerator.minhash"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.WeightedMinHashGenerator.minhash" title="Link to this definition"></a></dt>
+<span class="sig-name descname"><span class="pre">minhash</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">v</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">ndarray</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">spmatrix</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.weighted_minhash.WeightedMinHash"><span class="pre">WeightedMinHash</span></a></span></span><a class="reference internal" href="_modules/datasketch/weighted_minhash.html#WeightedMinHashGenerator.minhash"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.WeightedMinHashGenerator.minhash" title="Link to this definition"></a></dt>
 <dd><p>Create a new weighted MinHash given a weighted Jaccard vector.
 Each dimension is an integer
 frequency of the corresponding element in the multi-set represented
 by the vector.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>v</strong> (<em>numpy.ndarray</em>) – The Jaccard vector.</p>
+<dd class="field-odd"><p><strong>v</strong> (<em>Union</em><em>[</em><em>numpy.ndarray</em><em>, </em><em>scipy.sparse.spmatrix</em><em>]</em>) – The Jaccard vector
+as a 1D dense array/sequence or a 1D/single-row/single-column
+<code class="docutils literal notranslate"><span class="pre">scipy.sparse</span></code> matrix or array.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>The weighted MinHash.</p>
