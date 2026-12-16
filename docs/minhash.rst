@@ -251,10 +251,10 @@ that need not equal :math:`J`. With :math:`K` = ``num_perm``:
 
 Because ``fmix`` and every permutation are bijections, neither step adds
 collisions of its own. The only way two different elements can become
-indistinguishable is a collision in the input hash, so :math:`q` is the
-Jaccard similarity of the sets *after input hashing*, written
-:math:`J_h` below. The two terms of the error respond to different
-parameters:
+indistinguishable is a collision in the input hash. Write :math:`J_h`
+for the Jaccard similarity of the sets *after input hashing*. Then
+:math:`q \approx J_h`, and the bias is approximately :math:`J_h - J`.
+The two terms of the error respond to different parameters:
 
 - Sampling noise is random, is present at every set size, and shrinks
   with ``num_perm``.
@@ -264,7 +264,7 @@ parameters:
 Two caveats apply to this analysis:
 
 - A family of affine maps is far smaller than the set of all orderings,
-  so :math:`q \approx J_h` is an approximation rather than a theorem.
+  so :math:`q \approx J_h` is an approximation rather than an identity.
   The ``fmix`` step exists to make it a good one, and the experiment
   below shows ``affine32`` tracking the predicted value.
 - The expectations are taken over the random choice of coefficients,
@@ -298,10 +298,18 @@ similarity after hashing is
    J_h \approx
    \frac{D(|A|) + D(|B|) - D(|A \cup B|)}{D(|A \cup B|)}
 
-This is never below :math:`J`: collisions make sets look more similar,
-not less. For sets that are small relative to :math:`M`, with
+This is a prediction of the model, which treats fingerprints as uniform
+random draws and replaces each count with its expected value. The
+predicted :math:`J_h` is never below :math:`J`: on average, collisions
+make sets look more similar. A particular pair of sets can go the other
+way, because a collision between two shared elements shrinks the
+intersection. For example, ``sha1_hash32`` maps ``b'35097'`` and
+``b'40686'`` to the same value. If both sets contain those two elements
+and one set has one more, :math:`J = 2/3` but :math:`J_h = 1/2`.
+
+For sets that are small relative to :math:`M`, with
 :math:`a = |A \setminus B|`, :math:`b = |B \setminus A|` and
-:math:`i = |A \cap B|`, the shift is
+:math:`i = |A \cap B|`, the predicted shift is
 
 .. math::
 
