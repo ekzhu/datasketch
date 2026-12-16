@@ -186,6 +186,34 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         with self.assertRaises(ValueError):
             mg.minhash_many(sp.sparse.csr_matrix([[1.0, -0.5, 3.0]], dtype=np.float32))
 
+    def test_minhash_and_minhash_many_reject_negative_weights_before_float32(self):
+        mg = WeightedMinHashGenerator(3, 16, 7)
+        weights = np.array([1.0, -1e-50, 2.0], dtype=np.float64)
+
+        for vector in (weights, weights.tolist()):
+            with (
+                self.subTest(vector=type(vector).__name__),
+                self.assertRaisesRegex(ValueError, "Input weights must be non-negative"),
+            ):
+                mg.minhash(vector)
+
+        dense = weights.reshape(1, -1)
+        for matrix in (dense, sp.sparse.coo_matrix(dense), sp.sparse.csr_matrix(dense), sp.sparse.csc_matrix(dense)):
+            with (
+                self.subTest(matrix=type(matrix).__name__),
+                self.assertRaisesRegex(ValueError, "Input weights must be non-negative"),
+            ):
+                mg.minhash_many(matrix)
+
+        neg_sum = sp.sparse.csr_matrix(([1.0, -2e-50, 1e-50, 2.0], [0, 1, 1, 2], [0, 4]), shape=(1, 3))
+        with self.assertRaisesRegex(ValueError, "Input weights must be non-negative"):
+            mg.minhash_many(neg_sum)
+
+        cancellation = sp.sparse.coo_matrix(([1.0, -1e-50, 1e-50, 2.0], ([0] * 4, [0, 1, 1, 2])), shape=(1, 3))
+        expected = mg.minhash_many(np.array([[1.0, 0.0, 2.0]]))
+        self.assertEqual(mg.minhash_many(cancellation), expected)
+        np.testing.assert_array_equal(cancellation.data, [1.0, -1e-50, 1e-50, 2.0])
+
     def test_minhash_and_minhash_many_reject_nonfinite_weights(self):
         mg = WeightedMinHashGenerator(3, 16, 7)
         for bad in (np.nan, np.inf, -np.inf):
