@@ -1,5 +1,7 @@
+import gc
 import unittest
 import warnings
+import weakref
 
 import numpy as np
 import pytest
@@ -68,6 +70,27 @@ def test_query_across_deleted_neighbor_before_and_after_clean(reversed_edges):
 
     index.clean()
     assert index.query(index[0], k=2, ef=2) == expected
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_reversed_edges_release_removed_key(hard):
+    class Key:
+        pass
+
+    index = HNSW(l2_distance, reversed_edges=True)
+    index.insert("anchor", np.array([0.0]), level=1)
+    key = Key()
+    ref = weakref.ref(key)
+    index.insert(key, np.array([1.0]), level=1)
+
+    index.remove(key, hard=hard)
+    if not hard:
+        index.clean()
+    del key
+    gc.collect()
+
+    assert ref() is None
+    assert index.query(np.array([0.0]), k=1) == [("anchor", 0.0)]
 
 
 @pytest.fixture(params=["mixed", "opaque", "integer"])
