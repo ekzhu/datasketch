@@ -9,6 +9,18 @@ from datasketch.weighted_minhash import WeightedMinHash, WeightedMinHashGenerato
 
 
 class TestWeightedMinHash(unittest.TestCase):
+    def test_jaccard_compares_whole_pairs(self):
+        a = WeightedMinHash(1, np.array([[2, -1], [3, 0], [4, 1], [5, 2]], dtype=np.int32))
+        b = WeightedMinHash(1, np.array([[2, -1], [3, 1], [7, 1], [6, 0]], dtype=">i8"))
+        self.assertEqual(a.jaccard(b), 0.25)
+        self.assertEqual(b.jaccard(a), 0.25)
+        self.assertEqual(a.jaccard(a), 1.0)
+
+    def test_jaccard_does_not_broadcast_rows(self):
+        a = WeightedMinHash(1, np.array([[1, 1], [2, 2]]))
+        b = WeightedMinHash(1, np.array([[1], [2]]))
+        self.assertEqual(a.jaccard(b), 0.0)
+
     def test_pickle(self):
         mg = WeightedMinHashGenerator(4, 10, 1)
         m = mg.minhash([1, 2, 3, 4])
