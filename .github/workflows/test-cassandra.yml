@@ -17,7 +17,7 @@ jobs:
         python-version: ["3.11"]
     services:
       cassandra:
-        image: cassandra
+        image: public.ecr.aws/docker/library/cassandra:latest
         ports:
           - 9042:9042
         options: --health-cmd "cqlsh --debug" --health-interval 10s --health-retries 15 --health-start-period 30s
