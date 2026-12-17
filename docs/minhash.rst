@@ -291,9 +291,10 @@ baseline is the *saturation floor*: the similarity that input-hash
 collisions alone create, and the level below which no permutation
 scheme can reach.
 
-The floor can be computed. Let :math:`M = 2^w`. Hashing :math:`n`
-distinct elements produces about :math:`D(n) = M\,(1 - e^{-n/M})`
-distinct fingerprints, and
+The floor can be computed. Let :math:`M = 2^w` be the number of
+possible input hash values, that is, the size of the space that elements
+are hashed into. Hashing :math:`n` distinct elements produces about
+:math:`D(n) = M\,(1 - e^{-n/M})` distinct fingerprints, and
 :math:`|h(A) \cap h(B)| = |h(A)| + |h(B)| - |h(A \cup B)|`, so the
 similarity after hashing is
 
@@ -392,9 +393,10 @@ elements two disjoint sets measure about 0.23 -- nearly twice the floor
 The excess can be predicted in the same way as the floor. Each legacy
 slot behaves like an independent random function onto 32 bits, so two
 slot minimums that come from different fingerprints can coincide.
-For two disjoint sets of :math:`n` elements each, with :math:`J_h` and
-:math:`p` as defined for the saturation floor above, the per-slot match
-probability becomes
+Let :math:`M = 2^{32}` again be the number of possible input hash
+values, and take :math:`J_h` and :math:`p` as defined for the saturation
+floor above. For two disjoint sets of :math:`n` elements each, the
+per-slot match probability becomes
 
 .. math::
 
