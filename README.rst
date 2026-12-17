@@ -137,112 +137,12 @@ for the trade-offs.
 Contributing
 ------------
 
-We welcome contributions from everyone. Whether you're fixing bugs, adding features, improving documentation, or helping with tests, your contributions are valuable.
+To run a first test from a checkout with Python 3.11+ and
+`uv <https://docs.astral.sh/uv/getting-started/installation/>`__:
 
-Development Setup
-^^^^^^^^^^^^^^^^^
+.. code-block:: bash
 
-The project uses `uv` for fast and reliable Python package management. Follow these steps to set up your development environment:
+    uv run --locked --extra test python -m pytest test/test_weighted_minhash.py
 
-1. **Install uv**: Follow the official installation guide at https://docs.astral.sh/uv/getting-started/installation/
-
-2. **Clone the repository**:
-
-   .. code-block:: bash
-
-       git clone https://github.com/ekzhu/datasketch.git
-       cd datasketch
-
-3. **Set up the environment**:
-
-   .. code-block:: bash
-
-       # Create a virtual environment
-       # (Optional: specify Python version with --python 3.x)
-       uv venv
-       # Activate the virtual environment (optional, uv run commands work without it)
-       source .venv/bin/activate
-
-       # Install all dependencies
-       uv sync
-
-4. **Verify installation**:
-
-   .. code-block:: bash
-
-       # Run tests to ensure everything works
-       uv run pytest
-
-5. **Optional dependencies** (for specific development needs):
-
-   .. code-block:: bash
-
-       # For testing
-       uv sync --extra test
-
-       # For Cassandra support
-       uv sync --extra cassandra
-
-       # For Redis support
-       uv sync --extra redis
-
-       # For all extras
-       uv sync --all-extras
-
-Learn more about `uv` at https://docs.astral.sh/uv/
-
-Development Workflow
-^^^^^^^^^^^^^^^^^^^^
-
-1. **Fork the repository** on GitHub if you haven't already.
-
-2. **Create a feature branch** for your changes:
-
-   .. code-block:: bash
-
-       git checkout -b feature/your-feature-name
-       # Or for bug fixes:
-       git checkout -b fix/issue-description
-
-3. **Make your changes** following the project's coding standards.
-
-4. **Run the tests** to ensure nothing is broken:
-
-   .. code-block:: bash
-
-       uv run pytest
-
-5. **Check code quality** with ruff:
-
-   .. code-block:: bash
-
-       # Check for issues
-       uvx ruff check .
-
-       # Auto-fix formatting issues
-       uvx ruff format .
-
-6. **Commit your changes** with a clear, descriptive commit message:
-
-   .. code-block:: bash
-
-       git commit -m "Add feature: brief description of what was changed"
-
-7. **Push to your fork** and create a pull request on GitHub:
-
-   .. code-block:: bash
-
-       git push origin your-branch-name
-
-8. **Respond to feedback** from maintainers and iterate on your changes.
-
-Guidelines
-^^^^^^^^^^
-
-- Follow PEP 8 style guidelines
-- Write tests for new features
-- Update documentation as needed
-- Keep commits focused and atomic
-- Be respectful in discussions
-
-For more information, check the `GitHub issues <https://github.com/ekzhu/datasketch/issues>`_ for current priorities or areas needing help. You can also join the discussion on `project roadmap and priorities <https://github.com/ekzhu/datasketch/discussions/252>`_.
+See ``CONTRIBUTING.md`` in the `repository <https://github.com/ekzhu/datasketch>`__
+for the full test suite, benchmarks and pull requests.
