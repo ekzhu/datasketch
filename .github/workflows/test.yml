@@ -38,15 +38,33 @@ jobs:
         run: |
           coverage report
           coverage xml
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
+      - uses: actions/upload-artifact@v7
         with:
-          slug: ${{ github.repository }}
-          token: ${{ secrets.CODECOV_TOKEN }}
-          files: ./coverage.xml
-          flags: unittests
-          env_vars: OS,PYTHON
-          name: codecov-umbrella
-          fail_ci_if_error: false
+          name: coverage-${{ matrix.python-version }}
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 1
       - name: Minimize uv cache
         run: uv cache prune --ci
+
+  coverage:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: reports
+      - uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          slug: ${{ github.repository }}
+          directory: reports
+          flags: unittests
+          fail_ci_if_error: true
