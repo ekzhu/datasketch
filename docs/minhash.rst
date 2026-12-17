@@ -391,7 +391,7 @@ elements two disjoint sets measure about 0.23 -- nearly twice the floor
 
 The excess can be predicted in the same way as the floor. Each legacy
 slot behaves like an independent random function onto 32 bits, so two
-slot minimums that come from different fingerprints can still coincide.
+slot minimums that come from different fingerprints can coincide.
 For two disjoint sets of :math:`n` elements each, with :math:`J_h` and
 :math:`p` as defined for the saturation floor above, the per-slot match
 probability becomes
