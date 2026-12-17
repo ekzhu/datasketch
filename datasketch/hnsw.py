@@ -100,6 +100,7 @@ class _LayerWithReversedEdges(_Layer):
         del self._graph[key]
         for neighbor in old_neighbors:
             self._reverse_edges[neighbor].discard(key)
+        self._reverse_edges.pop(key, None)
 
     def __eq__(self, __value: object) -> bool:
         if not isinstance(__value, _LayerWithReversedEdges):
