@@ -8,6 +8,7 @@ on:
 
 permissions:
   issues: write
+  pull-requests: write
 
 jobs:
   label:
@@ -32,7 +33,7 @@ jobs:
             } else if (/^(?:\[feature(?: request)?\]|feature request:|feat(?:\([^)]+\))?!?:|perf:|enhancement:|proposal:)/i.test(title) ||
                        (pr && /^(?:add support for|support|implement|optimize|vectorize)\s/i.test(title))) {
               label = 'enhancement'
-            } else if (!pr && (/^(?:\[question\]|question:)/i.test(title) || title.endsWith('?'))) {
+            } else if (!pr && /^(?:\[question\]|question:)/i.test(title)) {
               label = 'question'
             }
             if (label) {
