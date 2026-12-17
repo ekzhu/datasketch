@@ -89,10 +89,12 @@ further by keeping only the lowest bits of each hash value.
 How MinHash Works
 -----------------
 
-This section analyses MinHash under an idealised model in which every
-slot of the signature orders the elements uniformly at random.
+For simplicity, we first analyze MinHash under an idealized model in
+which all possible elements can be sorted in a uniformly random order.
+This model is the foundation of MinHash and does not change across
+implementations.
 `Permutation Schemes`_ then describes how the library approximates
-those orderings and what the approximation does to the estimate.
+this ordering and what the approximation does to the estimate.
 
 **Model.** Take two sets :math:`A` and :math:`B` with Jaccard similarity
 
@@ -193,10 +195,12 @@ computes.
 Permutation Schemes
 -------------------
 
-A true random ordering of all possible elements cannot be stored, so
-each slot's ordering is replaced by a small computed function. The
-schemes differ in that function and in the width of the hash values it
-works on.
+The analysis in the previous section assumes that every slot orders the
+elements uniformly at random. A truly random ordering of all possible
+elements is impractical to implement, so the datasketch library
+approximates it with a computed permutation function that maps an input
+element to an approximately random order. This approximation introduces
+new error.
 
 Since version 2.0.0, :py:class:`datasketch.MinHash` supports three
 permutation schemes, selected with the ``scheme`` constructor argument:
