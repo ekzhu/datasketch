@@ -19,13 +19,7 @@ import os
 import time
 from typing import Dict, List, Optional, Tuple
 
-import matplotlib
-
-# non-interactive backend for CI/docs builds
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-
-from datasketch.minhash import MinHash  # noqa: E402
+import datasketch.minhash as minhash
 
 MODE_LABEL = {
     "disable": "CPU (disable)",
@@ -40,7 +34,7 @@ def make_data(n: int) -> List[bytes]:
 
 
 def bench_once(n: int, num_perm: int, mode: str) -> float:
-    m = MinHash(num_perm=num_perm, seed=7, gpu_mode=mode)
+    m = minhash.MinHash(num_perm=num_perm, seed=7, gpu_mode=mode)
     data = make_data(n)
     t0 = time.perf_counter()
     m.update_batch(data)
@@ -49,20 +43,21 @@ def bench_once(n: int, num_perm: int, mode: str) -> float:
 
 
 def bench_avg(n: int, num_perm: int, mode: str, repeats: int, warmup: bool) -> Optional[float]:
+    if mode == "always" and not minhash._gpu_available():
+        return None
     if warmup:
-        try:
-            bench_once(n, num_perm, mode)
-        except Exception:
-            # GPU may be unavailable; ignore warmup failures
-            pass
-    times: List[float] = []
-    for _ in range(repeats):
-        try:
-            times.append(bench_once(n, num_perm, mode))
-        except Exception:
-            # Treat GPU-unavailable as None so plots show NaN
-            return None
+        bench_once(n, num_perm, mode)
+    times = [bench_once(n, num_perm, mode) for _ in range(repeats)]
     return sum(times) / len(times)
+
+
+def _get_pyplot():
+    import matplotlib
+
+    matplotlib.use("Agg")  # Non-interactive backend for CI and docs builds.
+    import matplotlib.pyplot as plt
+
+    return plt
 
 
 def plot_overview_vs_numperm(
@@ -95,6 +90,7 @@ def plot_overview_vs_numperm(
         sp_det.append((c / d) if (d and d > 0) else math.nan)
         sp_alw.append((c / a) if (a and a > 0) else math.nan)
 
+    plt = _get_pyplot()
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharex=True)
 
     # Speedup panel
@@ -148,6 +144,7 @@ def plot_runtime_vs_size(
         det_ms.append(d if d is not None else math.nan)
         always_ms.append(a if a is not None else math.nan)
 
+    plt = _get_pyplot()
     fig, ax = plt.subplots(1, 1, figsize=(7.2, 4.4))
     ax.plot(xs, cpu_ms, marker="+", label=MODE_LABEL["disable"])
     ax.plot(xs, det_ms, marker="+", label=MODE_LABEL["detect"])
@@ -169,6 +166,7 @@ def plot_per_size_panels(
     out_dir: str,
 ) -> None:
     """One figure per n: runtime vs num_perm."""
+    plt = _get_pyplot()
     os.makedirs(out_dir, exist_ok=True)
     for n in sizes:
         xs: List[int] = []
@@ -199,20 +197,27 @@ def plot_per_size_panels(
         plt.close(fig)
 
 
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
 def main() -> None:
     p = argparse.ArgumentParser(
         description="Benchmark MinHash.update_batch across CPU / GPU / Auto backends."
     )
-    p.add_argument("--sizes", type=int, nargs="+",
+    p.add_argument("--sizes", type=positive_int, nargs="+",
                    default=[1_000, 10_000, 50_000])
-    p.add_argument("--num-perm", type=int, nargs="+", default=[128, 256, 512])
-    p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--num-perm", type=positive_int, nargs="+", default=[128, 256, 512])
+    p.add_argument("--repeats", type=positive_int, default=5)
     p.add_argument("--warmup", action="store_true")
     p.add_argument("--out-dir", default="benchmark_out")
     p.add_argument("--plot", action="store_true")
     p.add_argument(
         "--fixed-num-perm",
-        type=int,
+        type=positive_int,
         default=256,
         help="num_perm used for the runtime-vs-size figure",
     )
