@@ -15,10 +15,18 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.11"]
+    services:
+      mongo:
+        image: public.ecr.aws/docker/library/mongo:latest
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
-      - name: Setup MongoDB
-        uses: supercharge/mongodb-github-action@1.12.1
       - name: Install uv and setup python ${{ matrix.python-version }}
         uses: astral-sh/setup-uv@v7
         with:

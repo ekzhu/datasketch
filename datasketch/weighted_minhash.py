@@ -2,10 +2,22 @@ from __future__ import annotations
 
 import collections.abc
 import copy
-from typing import Union
+from typing import Optional, Union
 
 import numpy as np
 import scipy as sp
+
+
+def _validate_nonnegative_weights(values: np.ndarray) -> None:
+    """Ensure all input weights are finite and non-negative."""
+    if not np.all(np.isfinite(values)):
+        raise ValueError("Input weights must be finite")
+    if np.any(values < 0):
+        raise ValueError("Input weights must be non-negative")
+
+
+def _narrows_to_float32(values: np.ndarray | sp.sparse.spmatrix) -> bool:
+    return values.dtype.kind == "f" and values.dtype.itemsize > np.dtype(np.float32).itemsize
 
 
 class WeightedMinHash:
@@ -52,11 +64,13 @@ class WeightedMinHash:
                 "Cannot compute Jaccard given WeightedMinHash objects with\
                     different numbers of hash values"
             )
-        # Check how many pairs of (k, t) hashvalues are equal
-        intersection = 0
-        for this, that in zip(self.hashvalues, other.hashvalues):
-            if np.array_equal(this, that):
-                intersection += 1
+        # A sample matches only when both k and t match on the same row.
+        left, right = self.hashvalues, other.hashvalues
+        if type(left) is np.ndarray and type(right) is np.ndarray and left.ndim == 2 and left.shape == right.shape:
+            intersection = np.count_nonzero(np.all(left == right, axis=1))
+        else:
+            # Preserve per-row equality for other manually supplied layouts.
+            intersection = sum(np.array_equal(a, b) for a, b in zip(left, right))
         return float(intersection) / float(len(self))
 
     def digest(self) -> np.ndarray:
@@ -120,42 +134,84 @@ class WeightedMinHashGenerator:
         self.ln_cs = np.log(generator.gamma(2, 1, (sample_size, dim))).astype(np.float32)
         self.betas = generator.uniform(0, 1, (sample_size, dim)).astype(np.float32)
 
-    def minhash(self, v: np.ndarray) -> WeightedMinHash:
+    def minhash(self, v: Union[np.ndarray, sp.sparse.spmatrix]) -> WeightedMinHash:
         """Create a new weighted MinHash given a weighted Jaccard vector.
         Each dimension is an integer
         frequency of the corresponding element in the multi-set represented
         by the vector.
 
         Args:
-            v (numpy.ndarray): The Jaccard vector.
+            v (Union[numpy.ndarray, scipy.sparse.spmatrix]): The Jaccard vector
+                as a 1D dense array/sequence or a 1D/single-row/single-column
+                ``scipy.sparse`` matrix or array.
 
         Returns:
             WeightedMinHash: The weighted MinHash.
 
+        Raises:
+            ValueError: If the input length does not match ``self.dim``,
+                contains negative or non-finite weights, or is all zeros.
+
         """
+        if sp.sparse.issparse(v):
+            return self._minhash_sparse(v)
         if not isinstance(v, collections.abc.Sized):
             raise TypeError("Input vector must be sized")
         if not len(v) == self.dim:
             raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
-        if not isinstance(v, np.ndarray):
-            v = np.array(v, dtype=np.float32)
-        elif v.dtype != np.float32:
-            v = v.astype(np.float32)
-        else:
-            v = v.copy()
-        v: np.ndarray = v
-        hashvalues = np.zeros((self.sample_size, 2), dtype=int)
+        v = np.asarray(v)
+        if _narrows_to_float32(v):
+            _validate_nonnegative_weights(v)
+        v = v.astype(np.float32)
+        _validate_nonnegative_weights(v)
         vzeros = v == 0
         if vzeros.all():
             raise ValueError("Input is all zeros")
         v[vzeros] = np.nan
         vlog = np.log(v)
+        return self._hash_from_log(vlog, self.rs, self.betas, self.ln_cs)
+
+    def _minhash_sparse(self, v) -> WeightedMinHash:
+        if v.shape not in ((self.dim,), (1, self.dim), (self.dim, 1)):
+            raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
+        coo = v.tocoo(copy=True)
+        if _narrows_to_float32(coo) and np.any(coo.data < 0):
+            # Check the logical weights before tiny negatives can round to zero.
+            source = coo.copy()
+            source.sum_duplicates()
+            _validate_nonnegative_weights(source.data)
+        # Widen the copied weights before summing duplicate coordinates.
+        coo.data = coo.data.astype(np.float32, copy=False)
+        coo.sum_duplicates()
+        _validate_nonnegative_weights(coo.data)
+        coo.eliminate_zeros()
+        if coo.nnz == 0:
+            raise ValueError("Input is all zeros")
+        if coo.ndim == 1:
+            cidx = coo.coords[0]
+        elif coo.shape[0] == 1:
+            cidx = coo.col
+        else:
+            cidx = coo.row
+        vlog = np.log(coo.data)
+        return self._hash_from_log(vlog, self.rs[:, cidx], self.betas[:, cidx], self.ln_cs[:, cidx], cidx=cidx)
+
+    def _hash_from_log(
+        self,
+        vlog: np.ndarray,
+        rs: np.ndarray,
+        betas: np.ndarray,
+        ln_cs: np.ndarray,
+        cidx: Optional[np.ndarray] = None,
+    ) -> WeightedMinHash:
+        hashvalues = np.zeros((self.sample_size, 2), dtype=int)
         for i in range(self.sample_size):
-            t = np.floor((vlog / self.rs[i]) + self.betas[i])
-            ln_y = (t - self.betas[i]) * self.rs[i]
-            ln_a = self.ln_cs[i] - ln_y - self.rs[i]
+            t = np.floor((vlog / rs[i]) + betas[i])
+            ln_y = (t - betas[i]) * rs[i]
+            ln_a = ln_cs[i] - ln_y - rs[i]
             k = np.nanargmin(ln_a)
-            hashvalues[i][0], hashvalues[i][1] = k, int(t[k])
+            hashvalues[i][0] = int(cidx[k]) if cidx is not None else k
+            hashvalues[i][1] = int(t[k])
         return WeightedMinHash(self.seed, hashvalues)
 
     def minhash_many(self, X: Union[sp.sparse.spmatrix, np.ndarray]) -> list[Union[WeightedMinHash, None]]:
@@ -165,8 +221,8 @@ class WeightedMinHashGenerator:
         element of a dimension.
 
         Note:
-            This method is experimental and does not yield the same MinHash
-            hash values as :meth:`minhash`.
+            This method yields the same :class:`WeightedMinHash` hash values
+            as :meth:`minhash` for non-empty rows.
 
         Args:
             X (Union[scipy.sparse.spmatrix, numpy.ndarray]): A matrix of Jaccard
@@ -176,7 +232,13 @@ class WeightedMinHashGenerator:
             list[Union[WeightedMinHash, None]] - A list of length X.shape[0].
             Each element is either a :class:`WeightedMinHash` instance or None
             (if the original row in X is empty). Zero weights are ignored,
-            including explicitly stored zeros in sparse matrices.
+            including explicitly stored zeros in sparse matrices. Duplicate
+            sparse coordinates are summed in float32 before zero weights
+            are removed.
+
+        Raises:
+            ValueError: If ``X`` is not 2D, its column count does not match
+                ``self.dim``, or it contains negative or non-finite weights.
 
         """
         # Input validation
@@ -189,63 +251,49 @@ class WeightedMinHashGenerator:
         if X.shape[1] != self.dim:
             raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
 
-        # Clean up X
-        X = sp.sparse.csr_matrix(X, dtype=np.float32, copy=True)
+        # COO to CSR sums duplicate entries in the input dtype. Cast first
+        # so narrow integer counts cannot overflow during conversion.
+        if isinstance(X, sp.sparse.spmatrix):
+            if _narrows_to_float32(X):
+                source = X if X.format in ("coo", "csr", "csc") else X.tocoo(copy=False)
+                if np.any(source.data < 0):
+                    # Check logical weights before rounding away a negative sum.
+                    source = source.copy()
+                    source.sum_duplicates()
+                    _validate_nonnegative_weights(source.data)
+            X = X.astype(np.float32, copy=True).tocsr()
+        else:
+            if _narrows_to_float32(X):
+                _validate_nonnegative_weights(X)
+            X = sp.sparse.csr_matrix(X, dtype=np.float32)
+        X.sum_duplicates()
         X.eliminate_zeros()
-        X.sort_indices()
 
-        num_docs = X.shape[0]
-
-        all_hashvalues = [None for _ in range(num_docs)]
+        result: list[Union[WeightedMinHash, None]] = [None] * X.shape[0]
         if X.nnz == 0:
-            return all_hashvalues
+            return result
+        _validate_nonnegative_weights(X.data)
 
-        # Grab nonzero index information
-        ridx, cidx = X.nonzero()
-        rowends = X.indptr.tolist()
-        rowends.pop(0)
-        rowends.append(X.nnz)
+        # Gather only the columns in this batch and broadcast log weights
+        # across the samples instead of repeating the data for each sample.
+        cidx = X.indices
+        rs_cidx = self.rs[:, cidx]
+        betas_cidx = self.betas[:, cidx]
+        log_data = np.log(X.data)
+        t = np.floor(log_data / rs_cidx + betas_cidx)
+        ln_y = (t - betas_cidx) * rs_cidx
+        ln_a = self.ln_cs[:, cidx] - ln_y - rs_cidx
 
-        it_doc, doc_begin, doc_end = None, 0, rowends[0]
+        samples = np.arange(self.sample_size)
+        for it_doc, (doc_begin, doc_end) in enumerate(zip(X.indptr[:-1], X.indptr[1:])):
+            if doc_begin == doc_end:
+                continue
 
-        # Generate temporary data
-        rs_cidx = np.array(self.rs, copy=True)[:, cidx]  # sample_size x dims
-        betas_cidx = np.array(self.betas, copy=True)[:, cidx]  # sample_size x dims
-        ln_cs_cidx = np.array(self.ln_cs, copy=True)[:, cidx]  # sample_size x dims
+            doc_argmin = np.argmin(ln_a[:, doc_begin:doc_end], axis=1)
+            positions = doc_begin + doc_argmin
+            hashvalues = np.empty((self.sample_size, 2), dtype=int)
+            hashvalues[:, 0] = cidx[positions]
+            hashvalues[:, 1] = t[samples, positions]
+            result[it_doc] = WeightedMinHash(self.seed, hashvalues)
 
-        log_data = np.log(X[ridx, cidx].getA1())
-        log_data = np.vstack([log_data] * self.sample_size)  # sample_size x dims
-
-        # Unary transformations
-        t = np.floor(log_data / rs_cidx + betas_cidx)  # sample_size x dims
-        ln_y = (t - betas_cidx + 1) * rs_cidx
-        ln_a = ln_cs_cidx - ln_y
-
-        # Compute all samples simultaneously to take advantage of numpy's tight
-        # C for loops to improve performance
-        for it_doc in range(X.shape[0]):
-            doc_end = rowends[it_doc]
-
-            if doc_begin != doc_end:
-                doc_cidx = cidx[doc_begin:doc_end]
-                doc_ln_a = ln_a[:, doc_begin:doc_end]
-
-                doc_argmin = np.argmin(doc_ln_a, axis=1)
-                doc_k = doc_cidx[doc_argmin]
-
-                hashvalues = np.zeros((self.sample_size, 2), dtype=int)
-                all_hashvalues[it_doc] = hashvalues
-                hashvalues[:, 0], hashvalues[:, 1] = (
-                    doc_k,
-                    t[np.arange(self.sample_size), doc_begin + doc_argmin],
-                )
-
-            doc_begin = doc_end
-
-        # Create the WeightedMinHash instances for non-empty documents
-        ret = [None] * X.shape[0]
-        for it_doc, hashvalues in enumerate(all_hashvalues):
-            if hashvalues is not None:
-                ret[it_doc] = WeightedMinHash(self.seed, hashvalues)
-
-        return ret
+        return result
