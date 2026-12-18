@@ -25,7 +25,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
-from datasketch.minhash import MinHash  # noqa: E402
+import datasketch.minhash as minhash  # noqa: E402
 
 MODE_LABEL = {
     "disable": "CPU (disable)",
@@ -40,7 +40,7 @@ def make_data(n: int) -> List[bytes]:
 
 
 def bench_once(n: int, num_perm: int, mode: str) -> float:
-    m = MinHash(num_perm=num_perm, seed=7, gpu_mode=mode)
+    m = minhash.MinHash(num_perm=num_perm, seed=7, gpu_mode=mode)
     data = make_data(n)
     t0 = time.perf_counter()
     m.update_batch(data)
@@ -49,19 +49,11 @@ def bench_once(n: int, num_perm: int, mode: str) -> float:
 
 
 def bench_avg(n: int, num_perm: int, mode: str, repeats: int, warmup: bool) -> Optional[float]:
+    if mode == "always" and not minhash._gpu_available():
+        return None
     if warmup:
-        try:
-            bench_once(n, num_perm, mode)
-        except Exception:
-            # GPU may be unavailable; ignore warmup failures
-            pass
-    times: List[float] = []
-    for _ in range(repeats):
-        try:
-            times.append(bench_once(n, num_perm, mode))
-        except Exception:
-            # Treat GPU-unavailable as None so plots show NaN
-            return None
+        bench_once(n, num_perm, mode)
+    times = [bench_once(n, num_perm, mode) for _ in range(repeats)]
     return sum(times) / len(times)
 
 
@@ -199,20 +191,27 @@ def plot_per_size_panels(
         plt.close(fig)
 
 
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
 def main() -> None:
     p = argparse.ArgumentParser(
         description="Benchmark MinHash.update_batch across CPU / GPU / Auto backends."
     )
-    p.add_argument("--sizes", type=int, nargs="+",
+    p.add_argument("--sizes", type=positive_int, nargs="+",
                    default=[1_000, 10_000, 50_000])
-    p.add_argument("--num-perm", type=int, nargs="+", default=[128, 256, 512])
-    p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--num-perm", type=positive_int, nargs="+", default=[128, 256, 512])
+    p.add_argument("--repeats", type=positive_int, default=5)
     p.add_argument("--warmup", action="store_true")
     p.add_argument("--out-dir", default="benchmark_out")
     p.add_argument("--plot", action="store_true")
     p.add_argument(
         "--fixed-num-perm",
-        type=int,
+        type=positive_int,
         default=256,
         help="num_perm used for the runtime-vs-size figure",
     )
