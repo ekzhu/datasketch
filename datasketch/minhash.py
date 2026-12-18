@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import warnings
 from collections.abc import Generator, Iterable
+from itertools import islice
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 try:
@@ -30,6 +31,9 @@ hashvalue_byte_size = len(bytes(np.int64(42).data))
 _mersenne_prime = np.uint64((1 << 61) - 1)
 _max_hash = np.uint64((1 << 32) - 1)
 _hash_range = 1 << 32
+
+# Target size of one CPU permutation matrix, excluding NumPy temporaries.
+_CPU_BLOCK_BYTES = 4 * 1024 * 1024
 
 # Permutation schemes.
 #
@@ -460,6 +464,7 @@ class MinHash:
 
         Notes:
             - Hashing of input values always runs on CPU.
+            - CPU permutations are reduced in blocks to limit temporary memory.
             - Permutation application + min-reduction may run on GPU
             depending on `gpu_mode`:
                 'disable' : CPU
@@ -489,27 +494,12 @@ class MinHash:
                 m.update_batch([b"token1", b"token2"])
 
         """
-        # Hash on CPU to preserve hashfunc semantics
-        hv_list = [self.hashfunc(_b) for _b in b]
-        # Optimization: empty batch is a no-op (preserves original behavior)
-        if not hv_list:
-            return
-
-        a, b = self.permutations
-
-        # Decide backend
-        use_gpu = False
-        if self._gpu_mode == "always":
-            if not _gpu_available():
+        if self._gpu_mode == "always" or (self._gpu_mode == "detect" and _gpu_available()):
+            hv_list = [self.hashfunc(value) for value in b]
+            if not hv_list:
+                return
+            if self._gpu_mode == "always" and not _gpu_available():
                 raise RuntimeError("GPU mode 'always' requested but CuPy/CUDA device is unavailable.")
-            use_gpu = True
-        elif self._gpu_mode == "detect":
-            use_gpu = _gpu_available()
-        else:  # 'disable'
-            use_gpu = False
-
-        if use_gpu:
-            # GPU path (keep indentation minimal as requested)
             self._ensure_gpu_caches()
             if self.scheme == _SCHEME_LEGACY:
                 hv_gpu = cp.asarray(hv_list, dtype=cp.uint64).reshape(-1, 1)
@@ -526,16 +516,24 @@ class MinHash:
             self.hashvalues = cp.asnumpy(col_min).astype(_SCHEME_DTYPES[self.scheme], copy=False)
             return
 
-        # CPU path
-        if self.scheme == _SCHEME_LEGACY:
-            hv = np.array(hv_list, dtype=np.uint64, ndmin=2).T
-            phv = (hv * a + b) % _mersenne_prime
-            phv = np.bitwise_and(phv, _max_hash)
-        else:
-            hv = self._hash_input_array(hv_list).reshape(-1, 1)
-            hv = _fmix(hv, _SCHEME_WIDTHS[self.scheme])
-            phv = hv * a + b
-        self.hashvalues = np.minimum(self.hashvalues, phv.min(axis=0))
+        # Bound both the permutation matrix and the list of Python hashes for narrow sketches.
+        block_size = max(1, min(65_536, _CPU_BLOCK_BYTES // self.hashvalues.nbytes))
+        values = iter(b)
+        a, offsets = self.permutations
+        minima = self.hashvalues
+        while hv_list := [self.hashfunc(value) for value in islice(values, block_size)]:
+            if self.scheme == _SCHEME_LEGACY:
+                hv = np.array(hv_list, dtype=np.uint64, ndmin=2).T
+                phv = (hv * a + offsets) % _mersenne_prime
+                phv = np.bitwise_and(phv, _max_hash)
+            else:
+                hv = self._hash_input_array(hv_list).reshape(-1, 1)
+                hv = _fmix(hv, _SCHEME_WIDTHS[self.scheme])
+                phv = hv * a + offsets
+            # Keep the sketch unchanged if a later block fails.
+            minima = np.minimum(minima, phv.min(axis=0))
+            del phv
+        self.hashvalues = minima
 
     def jaccard(self, other: MinHash) -> float:
         """Estimate the `Jaccard similarity`_ (resemblance) between the sets
