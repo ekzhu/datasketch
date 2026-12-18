@@ -1,12 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-try:
-    from benchmark.sketches import minhash_gpu_benchmark as benchmark
-except ModuleNotFoundError as exc:
-    if exc.name != "matplotlib":
-        raise
-    raise unittest.SkipTest("Requires the benchmark extra") from exc
+from benchmark.sketches import minhash_gpu_benchmark as benchmark
 
 
 class TestBenchmark(unittest.TestCase):

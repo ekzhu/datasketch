@@ -19,13 +19,7 @@ import os
 import time
 from typing import Dict, List, Optional, Tuple
 
-import matplotlib
-
-# non-interactive backend for CI/docs builds
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-
-import datasketch.minhash as minhash  # noqa: E402
+import datasketch.minhash as minhash
 
 MODE_LABEL = {
     "disable": "CPU (disable)",
@@ -55,6 +49,15 @@ def bench_avg(n: int, num_perm: int, mode: str, repeats: int, warmup: bool) -> O
         bench_once(n, num_perm, mode)
     times = [bench_once(n, num_perm, mode) for _ in range(repeats)]
     return sum(times) / len(times)
+
+
+def _get_pyplot():
+    import matplotlib
+
+    matplotlib.use("Agg")  # Non-interactive backend for CI and docs builds.
+    import matplotlib.pyplot as plt
+
+    return plt
 
 
 def plot_overview_vs_numperm(
@@ -87,6 +90,7 @@ def plot_overview_vs_numperm(
         sp_det.append((c / d) if (d and d > 0) else math.nan)
         sp_alw.append((c / a) if (a and a > 0) else math.nan)
 
+    plt = _get_pyplot()
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharex=True)
 
     # Speedup panel
@@ -140,6 +144,7 @@ def plot_runtime_vs_size(
         det_ms.append(d if d is not None else math.nan)
         always_ms.append(a if a is not None else math.nan)
 
+    plt = _get_pyplot()
     fig, ax = plt.subplots(1, 1, figsize=(7.2, 4.4))
     ax.plot(xs, cpu_ms, marker="+", label=MODE_LABEL["disable"])
     ax.plot(xs, det_ms, marker="+", label=MODE_LABEL["detect"])
@@ -161,6 +166,7 @@ def plot_per_size_panels(
     out_dir: str,
 ) -> None:
     """One figure per n: runtime vs num_perm."""
+    plt = _get_pyplot()
     os.makedirs(out_dir, exist_ok=True)
     for n in sizes:
         xs: List[int] = []
