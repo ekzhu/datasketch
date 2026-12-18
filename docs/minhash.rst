@@ -274,9 +274,9 @@ Two caveats apply to this analysis:
 - The expectations are taken over the random choice of coefficients,
   which the seed fixes. All sketches built with the same seed share the
   same coefficients. That is what makes them comparable, but it also
-  means the errors of different pairs are correlated: averaging the
-  estimates of many pairs under one seed does not average the error
-  away as fast as independent sketches would.
+  means errors of different pairs can be correlated. Positive
+  correlations can make averaging estimates across pairs less effective
+  than averaging independent estimates.
 
 **Choosing between affine32 and affine64.** The scheme width ``w`` is
 the width of the input hash space, and that space is the scheme's one
