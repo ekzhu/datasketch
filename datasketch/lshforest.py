@@ -5,7 +5,7 @@ from typing import Optional
 
 import numpy as np
 
-from datasketch.minhash import MinHash, _check_scheme_consistency
+from datasketch.minhash import MinHash, _check_index_compatibility
 
 
 class MinHashLSHForest:
@@ -43,8 +43,9 @@ class MinHashLSHForest:
         self.keys = dict()
         # This is the sorted array implementation for the prefix trees
         self.sorted_hashtables = [[] for _ in range(self.l)]
-        # The permutation scheme of the indexed MinHash, learned on first add.
+        # MinHash construction metadata learned on first add.
         self._minhash_scheme = None
+        self._minhash_hashfunc = None
 
     def add(self, key: Hashable, minhash: MinHash) -> None:
         """Add a unique key, together
@@ -61,9 +62,9 @@ class MinHashLSHForest:
         """
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if key in self.keys:
             raise ValueError("The given key has already been added")
+        _check_index_compatibility(self, minhash, learn=True)
         hashvalues = minhash.hashvalues
         self.keys[key] = [self._H(hashvalues[start:end]) for start, end in self.hashranges]
         if hashvalues.shape[1:] == (2,) and hashvalues.dtype.kind == "i" and hashvalues.dtype.itemsize in (4, 8):
@@ -118,7 +119,7 @@ class MinHashLSHForest:
             raise ValueError("k must be positive")
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
-        _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
+        _check_index_compatibility(self, minhash)
         # A shorter prefix can reuse the bytes of the whole band instead of
         # byte-swapping and serializing a new NumPy slice at each search depth.
         hash_bands = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]

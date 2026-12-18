@@ -330,6 +330,35 @@ as ``num_perm`` grows -- which is where the speedup over CPU comes from.
    as batch size increases. Small batches are often CPU-favorable due to
    transfer overhead; larger batches benefit from GPU parallelism.
 
+Input hash compatibility
+------------------------
+
+When comparing, merging or unioning MinHashes, use the same input hash
+function. Datasketch rejects a built-in SHA1 function paired with a custom
+function, or a 32-bit SHA1 function paired with the 64-bit one. For two
+custom functions it rejects different ``hashfunc_id`` strings when both
+are supplied. If either ID is missing, the comparison proceeds unchecked.
+
+Use a stable ID to describe the algorithm, version, seed and input encoding
+that determine your custom hash. For example, two separately created
+functions can share an ID if they return the same integer for every input:
+
+.. code:: python
+
+    first = MinHash(hashfunc=my_hash, hashfunc_id="example-hash-v1")
+    second = MinHash(hashfunc=equivalent_hash, hashfunc_id="example-hash-v1")
+
+An ID is your assertion of compatibility. Change it when the function's
+behavior changes. Built-in SHA1 functions ignore the supplied ID.
+``copy`` preserves the ID and ``union`` uses the first sketch's function and ID.
+
+LSH indexes remember the hash kind and any known custom ID on insertion.
+Queries leave this metadata alone. A ``LeanMinHash`` carries only the scheme
+for this check. Older indexes and new clients attached to existing storage
+may lack hash metadata, so check the original configuration before reuse.
+If you supply explicit permutations, ensure they match across sketches.
+Datasketch does not compare the permutation arrays.
+
 Common Issues with MinHash
 --------------------------
 

@@ -114,6 +114,9 @@ class TestMinHashLSHBloom(unittest.TestCase):
         m2.update(b"a")
         self.assertRaises(ValueError, lsh.insert, m2)
         self.assertRaises(ValueError, lsh.query, m2)
+        custom = MinHash(16, hashfunc=lambda value: value)
+        self.assertRaisesRegex(ValueError, "hash function", lsh.insert, custom)
+        self.assertRaisesRegex(ValueError, "hash function", lsh.query, custom)
 
     def test_save(self):
         save_path = "./test_save/"
