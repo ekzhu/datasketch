@@ -3,7 +3,7 @@
 |datasketch: Big Data Looks Small|
 ==================================
 
-.. |datasketch: Big Data Looks Small| image:: https://raw.githubusercontent.com/ekzhu/datasketch/1375570152dd6249340f1aac465e968654bf820f/docs/_static/datasketch.svg
+.. |datasketch: Big Data Looks Small| image:: https://raw.githubusercontent.com/ekzhu/datasketch/ca54793372451fe54d715abe01ae167a8daa57f1/docs/_static/datasketch.svg
    :alt: datasketch: Big Data Looks Small
    :width: 100%
 
