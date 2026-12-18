@@ -17,7 +17,7 @@ jobs:
         python-version: ["3.11"]
     services:
       redis:
-        image: redis
+        image: public.ecr.aws/docker/library/redis:latest
         ports:
           - 6379:6379
         options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5

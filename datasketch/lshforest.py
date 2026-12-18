@@ -80,14 +80,9 @@ class MinHashLSHForest:
             self.sorted_hashtables[i] = [H for H in hashtable]
             self.sorted_hashtables[i].sort()
 
-    def _query(self, minhash, r, b):
-        if r > self.k or r <= 0 or b > self.l or b <= 0:
-            raise ValueError("parameter outside range")
-        # Generate prefixes of concatenated hash values
-        hps = [self._H(minhash.hashvalues[start : start + r]) for start, _ in self.hashranges]
-        # Set the prefix length for look-ups in the sorted hash values list
-        prefix_size = len(hps[0])
-        for ht, hp, hashtable in zip(self.sorted_hashtables, hps, self.hashtables):
+    def _query(self, hash_bands, prefix_size):
+        for ht, band, hashtable in zip(self.sorted_hashtables, hash_bands, self.hashtables):
+            hp = band[:prefix_size]
             i = self._binary_search(len(ht), lambda x, ht=ht, hp=hp: ht[x][:prefix_size] >= hp)
             if i < len(ht) and ht[i][:prefix_size] == hp:
                 j = i
@@ -125,10 +120,14 @@ class MinHashLSHForest:
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
         _check_index_compatibility(self, minhash)
+        # A shorter prefix can reuse the bytes of the whole band instead of
+        # byte-swapping and serializing a new NumPy slice at each search depth.
+        hash_bands = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
+        bytes_per_row = len(hash_bands[0]) // self.k
         results = set()
         r = self.k
         while r > 0:
-            for key in self._query(minhash, r, self.l):
+            for key in self._query(hash_bands, r * bytes_per_row):
                 results.add(key)
                 if len(results) >= k:
                     return list(results)
