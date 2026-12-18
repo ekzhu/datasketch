@@ -12,10 +12,22 @@
       .tagline { fill: #b9cfe0; }
     }
   </style>
-  <g fill="none" stroke-linecap="round" stroke-width="9">
-    <path stroke="#2279b4" d="M228 56v19 M244 37v38 M260 48v27 M276 28v47"/>
-    <path stroke="#19a492" d="M228 41h0 M244 22h0 M260 33h0 M276 13h0"/>
+  <defs>
+    <rect id="block" width="13" height="9" rx="2.5"/>
+  </defs>
+  <g transform="translate(206 10) scale(1.55)" fill="#2279b4">
+    <use href="#block" y="37"/>
+    <use href="#block" x="18" y="37"/>
+    <use href="#block" x="36" y="37"/>
+    <use href="#block" x="18" y="24"/>
+    <use href="#block" x="36" y="24"/>
+    <use href="#block" x="36" y="11"/>
+    <g fill="#19a492">
+      <use href="#block" y="24"/>
+      <use href="#block" x="18" y="11"/>
+      <use href="#block" x="36" y="-2"/>
+    </g>
   </g>
-  <text class="name" x="458" y="80">datasketch</text>
+  <text class="name" x="477" y="80">datasketch</text>
   <text class="tagline" x="420" y="128">Big Data Looks Small</text>
 </svg>
