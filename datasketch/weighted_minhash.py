@@ -2,10 +2,18 @@ from __future__ import annotations
 
 import collections.abc
 import copy
-from typing import Optional, Union
+from typing import TYPE_CHECKING, Optional, TypeAlias, Union
 
 import numpy as np
 import scipy as sp
+from scipy import sparse
+
+if TYPE_CHECKING:
+    _SparseArray: TypeAlias = sparse.sparray
+else:
+    # SciPy < 1.11 does not export scipy.sparse.sparray publicly (sparse arrays
+    # still subclass spmatrix there), so fall back to spmatrix for get_type_hints().
+    _SparseArray = getattr(sparse, "sparray", sparse.spmatrix)
 
 
 def _validate_nonnegative_weights(values: np.ndarray) -> None:
@@ -16,7 +24,7 @@ def _validate_nonnegative_weights(values: np.ndarray) -> None:
         raise ValueError("Input weights must be non-negative")
 
 
-def _narrows_to_float32(values: np.ndarray | sp.sparse.spmatrix | sp.sparse.sparray) -> bool:
+def _narrows_to_float32(values: np.ndarray | sp.sparse.spmatrix | _SparseArray) -> bool:
     return values.dtype.kind == "f" and values.dtype.itemsize > np.dtype(np.float32).itemsize
 
 
@@ -134,14 +142,14 @@ class WeightedMinHashGenerator:
         self.ln_cs = np.log(generator.gamma(2, 1, (sample_size, dim))).astype(np.float32)
         self.betas = generator.uniform(0, 1, (sample_size, dim)).astype(np.float32)
 
-    def minhash(self, v: Union[np.ndarray, sp.sparse.spmatrix]) -> WeightedMinHash:
+    def minhash(self, v: Union[np.ndarray, sp.sparse.spmatrix, _SparseArray]) -> WeightedMinHash:
         """Create a new weighted MinHash given a weighted Jaccard vector.
         Each dimension is an integer
         frequency of the corresponding element in the multi-set represented
         by the vector.
 
         Args:
-            v (Union[numpy.ndarray, scipy.sparse.spmatrix]): The Jaccard vector
+            v (Union[numpy.ndarray, scipy.sparse.spmatrix, scipy.sparse.sparray]): The Jaccard vector
                 as a 1D dense array/sequence or a 1D/single-row/single-column
                 ``scipy.sparse`` matrix or array.
 
@@ -215,7 +223,7 @@ class WeightedMinHashGenerator:
         return WeightedMinHash(self.seed, hashvalues)
 
     def minhash_many(
-        self, X: Union[sp.sparse.spmatrix, sp.sparse.sparray, np.ndarray]
+        self, X: Union[sp.sparse.spmatrix, _SparseArray, np.ndarray]
     ) -> list[Union[WeightedMinHash, None]]:
         """Create new WeightedMinHash instances given a matrix of weighted
         Jaccard vectors. In the input matrix X, each row corresponds to a
