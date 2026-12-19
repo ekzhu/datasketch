@@ -97,7 +97,7 @@
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input weights must be non-negative"</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_narrows_to_float32</span><span class="p">(</span><span class="n">values</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_narrows_to_float32</span><span class="p">(</span><span class="n">values</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span> <span class="o">|</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">sparray</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
     <span class="k">return</span> <span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">kind</span> <span class="o">==</span> <span class="s2">"f"</span> <span class="ow">and</span> <span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">itemsize</span> <span class="o">&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span><span class="o">.</span><span class="n">itemsize</span>
 
 
@@ -326,7 +326,9 @@
 
 <div class="viewcode-block" id="WeightedMinHashGenerator.minhash_many">
 <a class="viewcode-back" href="../../documentation.html#datasketch.WeightedMinHashGenerator.minhash_many">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">minhash_many</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="n">WeightedMinHash</span><span class="p">,</span> <span class="kc">None</span><span class="p">]]:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">minhash_many</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">,</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">sparray</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="n">WeightedMinHash</span><span class="p">,</span> <span class="kc">None</span><span class="p">]]:</span>
 <span class="w">        </span><span class="sd">"""Create new WeightedMinHash instances given a matrix of weighted</span>
 <span class="sd">        Jaccard vectors. In the input matrix X, each row corresponds to a</span>
 <span class="sd">        multi-set, and each column stores the integer frequency of the</span>
@@ -337,8 +339,8 @@
 <span class="sd">            as :meth:`minhash` for non-empty rows.</span>
 
 <span class="sd">        Args:</span>
-<span class="sd">            X (Union[scipy.sparse.spmatrix, numpy.ndarray]): A matrix of Jaccard</span>
-<span class="sd">                vectors (rows).</span>
+<span class="sd">            X (Union[scipy.sparse.spmatrix, scipy.sparse.sparray, numpy.ndarray]): A 2D</span>
+<span class="sd">                matrix or sparse array of Jaccard vectors (rows).</span>
 
 <span class="sd">        Returns:</span>
 <span class="sd">            list[Union[WeightedMinHash, None]] - A list of length X.shape[0].</span>
@@ -349,13 +351,16 @@
 <span class="sd">            are removed.</span>
 
 <span class="sd">        Raises:</span>
+<span class="sd">            TypeError: If ``X`` is not a ``scipy.sparse`` matrix/array or</span>
+<span class="sd">                ``numpy.ndarray``.</span>
 <span class="sd">            ValueError: If ``X`` is not 2D, its column count does not match</span>
 <span class="sd">                ``self.dim``, or it contains negative or non-finite weights.</span>
 
 <span class="sd">        """</span>
         <span class="c1"># Input validation</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="p">(</span><span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">)):</span>
-            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"Input X must be a sparse matrix or numpy matrix"</span><span class="p">)</span>
+        <span class="n">is_sparse</span> <span class="o">=</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">issparse</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">is_sparse</span> <span class="ow">or</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">)):</span>
+            <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"Input X must be a sparse matrix, sparse array, or numpy array"</span><span class="p">)</span>
 
         <span class="k">if</span> <span class="n">X</span><span class="o">.</span><span class="n">ndim</span> <span class="o">!=</span> <span class="mi">2</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input must have two dimensions"</span><span class="p">)</span>
@@ -363,17 +368,21 @@
         <span class="k">if</span> <span class="n">X</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">dim</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input dimension mismatch, expecting </span><span class="si">%d</span><span class="s2">"</span> <span class="o">%</span> <span class="bp">self</span><span class="o">.</span><span class="n">dim</span><span class="p">)</span>
 
-        <span class="c1"># COO to CSR sums duplicate entries in the input dtype. Cast first</span>
-        <span class="c1"># so narrow integer counts cannot overflow during conversion.</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">):</span>
-            <span class="k">if</span> <span class="n">_narrows_to_float32</span><span class="p">(</span><span class="n">X</span><span class="p">):</span>
-                <span class="n">source</span> <span class="o">=</span> <span class="n">X</span> <span class="k">if</span> <span class="n">X</span><span class="o">.</span><span class="n">format</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"coo"</span><span class="p">,</span> <span class="s2">"csr"</span><span class="p">,</span> <span class="s2">"csc"</span><span class="p">)</span> <span class="k">else</span> <span class="n">X</span><span class="o">.</span><span class="n">tocoo</span><span class="p">(</span><span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-                <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">data</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">):</span>
-                    <span class="c1"># Check logical weights before rounding away a negative sum.</span>
-                    <span class="n">source</span> <span class="o">=</span> <span class="n">source</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
-                    <span class="n">source</span><span class="o">.</span><span class="n">sum_duplicates</span><span class="p">()</span>
-                    <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
-            <span class="n">X</span> <span class="o">=</span> <span class="n">X</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">tocsr</span><span class="p">()</span>
+        <span class="c1"># Cast a copied COO buffer's data array before converting to CSR: on</span>
+        <span class="c1"># older SciPy (e.g. 1.10.1), X.astype() sums duplicates in place in the</span>
+        <span class="c1"># input dtype first, overflowing narrow integers and mutating X.</span>
+        <span class="k">if</span> <span class="n">is_sparse</span><span class="p">:</span>
+            <span class="n">coo</span> <span class="o">=</span> <span class="n">X</span><span class="o">.</span><span class="n">tocoo</span><span class="p">(</span><span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">_narrows_to_float32</span><span class="p">(</span><span class="n">coo</span><span class="p">)</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">coo</span><span class="o">.</span><span class="n">data</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">):</span>
+                <span class="c1"># Check logical weights before rounding away a negative sum.</span>
+                <span class="n">source</span> <span class="o">=</span> <span class="n">coo</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+                <span class="n">source</span><span class="o">.</span><span class="n">sum_duplicates</span><span class="p">()</span>
+                <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">source</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+            <span class="n">coo</span><span class="o">.</span><span class="n">data</span> <span class="o">=</span> <span class="n">coo</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+            <span class="c1"># Deduplicate on the COO copy before converting to CSR so float32</span>
+            <span class="c1"># summation order matches _minhash_sparse and COO.astype().</span>
+            <span class="n">coo</span><span class="o">.</span><span class="n">sum_duplicates</span><span class="p">()</span>
+            <span class="n">X</span> <span class="o">=</span> <span class="n">coo</span><span class="o">.</span><span class="n">tocsr</span><span class="p">()</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">_narrows_to_float32</span><span class="p">(</span><span class="n">X</span><span class="p">):</span>
                 <span class="n">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">X</span><span class="p">)</span>

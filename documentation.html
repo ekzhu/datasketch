@@ -1072,7 +1072,7 @@ as a 1D dense array/sequence or a 1D/single-row/single-column
 
 <dl class="py method">
 <dt class="sig sig-object py" id="datasketch.WeightedMinHashGenerator.minhash_many">
-<span class="sig-name descname"><span class="pre">minhash_many</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">X</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">spmatrix</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">ndarray</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">list</span><span class="p"><span class="pre">[</span></span><a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.weighted_minhash.WeightedMinHash"><span class="pre">WeightedMinHash</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="_modules/datasketch/weighted_minhash.html#WeightedMinHashGenerator.minhash_many"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.WeightedMinHashGenerator.minhash_many" title="Link to this definition"></a></dt>
+<span class="sig-name descname"><span class="pre">minhash_many</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">X</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">spmatrix</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">sparray</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">ndarray</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">list</span><span class="p"><span class="pre">[</span></span><a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.weighted_minhash.WeightedMinHash"><span class="pre">WeightedMinHash</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="_modules/datasketch/weighted_minhash.html#WeightedMinHashGenerator.minhash_many"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.WeightedMinHashGenerator.minhash_many" title="Link to this definition"></a></dt>
 <dd><p>Create new WeightedMinHash instances given a matrix of weighted
 Jaccard vectors. In the input matrix X, each row corresponds to a
 multi-set, and each column stores the integer frequency of the
@@ -1084,8 +1084,8 @@ as <a class="reference internal" href="#datasketch.WeightedMinHashGenerator.minh
 </div>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>X</strong> (<em>Union</em><em>[</em><em>scipy.sparse.spmatrix</em><em>, </em><em>numpy.ndarray</em><em>]</em>) – A matrix of Jaccard
-vectors (rows).</p>
+<dd class="field-odd"><p><strong>X</strong> (<em>Union</em><em>[</em><em>scipy.sparse.spmatrix</em><em>, </em><em>scipy.sparse.sparray</em><em>, </em><em>numpy.ndarray</em><em>]</em>) – A 2D
+matrix or sparse array of Jaccard vectors (rows).</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>list[Union[WeightedMinHash, None]] - A list of length X.shape[0].
@@ -1096,8 +1096,12 @@ sparse coordinates are summed in float32 before zero weights
 are removed.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>ValueError</strong> – If <code class="docutils literal notranslate"><span class="pre">X</span></code> is not 2D, its column count does not match
-    <code class="docutils literal notranslate"><span class="pre">self.dim</span></code>, or it contains negative or non-finite weights.</p>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>TypeError</strong> – If <code class="docutils literal notranslate"><span class="pre">X</span></code> is not a <code class="docutils literal notranslate"><span class="pre">scipy.sparse</span></code> matrix/array or
+    <code class="docutils literal notranslate"><span class="pre">numpy.ndarray</span></code>.</p></li>
+<li><p><strong>ValueError</strong> – If <code class="docutils literal notranslate"><span class="pre">X</span></code> is not 2D, its column count does not match
+    <code class="docutils literal notranslate"><span class="pre">self.dim</span></code>, or it contains negative or non-finite weights.</p></li>
+</ul>
 </dd>
 </dl>
 </dd></dl>
