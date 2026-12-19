@@ -262,15 +262,19 @@ The two terms of the error respond to different parameters:
 
 - Sampling noise is random, is present at every set size, and shrinks
   with ``num_perm``.
-- Bias is systematic, grows with set size, and does not depend on
-  ``num_perm`` at all. Only a wider hash reduces it.
+- Bias is systematic and does not depend on ``num_perm`` at all. The
+  part that comes from input-hash collisions, :math:`J_h - J`, grows
+  with set size, and only a wider hash reduces it.
 
 Two caveats apply to this analysis:
 
 - A family of affine maps is far smaller than the set of all orderings,
   so :math:`q \approx J_h` is an approximation rather than an identity.
-  The ``fmix`` step exists to make it a good one, and the experiment
-  below shows ``affine32`` tracking the predicted value.
+  For particular sets :math:`q` can differ from :math:`J_h` even when
+  no hash values collide, and that part of the bias depends on the sets
+  rather than on their size or the hash width. The ``fmix`` step exists
+  to keep it small, and the experiment below shows ``affine32`` tracking
+  the predicted value.
 - The expectations are taken over the random choice of coefficients,
   which the seed fixes. All sketches built with the same seed share the
   same coefficients. That is what makes them comparable, but it also
