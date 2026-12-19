@@ -16,7 +16,7 @@ def _validate_nonnegative_weights(values: np.ndarray) -> None:
         raise ValueError("Input weights must be non-negative")
 
 
-def _narrows_to_float32(values: np.ndarray | sp.sparse.spmatrix) -> bool:
+def _narrows_to_float32(values: np.ndarray | sp.sparse.spmatrix | sp.sparse.sparray) -> bool:
     return values.dtype.kind == "f" and values.dtype.itemsize > np.dtype(np.float32).itemsize
 
 
@@ -214,7 +214,9 @@ class WeightedMinHashGenerator:
             hashvalues[i][1] = int(t[k])
         return WeightedMinHash(self.seed, hashvalues)
 
-    def minhash_many(self, X: Union[sp.sparse.spmatrix, np.ndarray]) -> list[Union[WeightedMinHash, None]]:
+    def minhash_many(
+        self, X: Union[sp.sparse.spmatrix, sp.sparse.sparray, np.ndarray]
+    ) -> list[Union[WeightedMinHash, None]]:
         """Create new WeightedMinHash instances given a matrix of weighted
         Jaccard vectors. In the input matrix X, each row corresponds to a
         multi-set, and each column stores the integer frequency of the
@@ -225,8 +227,8 @@ class WeightedMinHashGenerator:
             as :meth:`minhash` for non-empty rows.
 
         Args:
-            X (Union[scipy.sparse.spmatrix, numpy.ndarray]): A matrix of Jaccard
-                vectors (rows).
+            X (Union[scipy.sparse.spmatrix, scipy.sparse.sparray, numpy.ndarray]): A 2D
+                matrix or sparse array of Jaccard vectors (rows).
 
         Returns:
             list[Union[WeightedMinHash, None]] - A list of length X.shape[0].
@@ -237,13 +239,16 @@ class WeightedMinHashGenerator:
             are removed.
 
         Raises:
+            TypeError: If ``X`` is not a ``scipy.sparse`` matrix/array or
+                ``numpy.ndarray``.
             ValueError: If ``X`` is not 2D, its column count does not match
                 ``self.dim``, or it contains negative or non-finite weights.
 
         """
         # Input validation
-        if not isinstance(X, (sp.sparse.spmatrix, np.ndarray)):
-            raise TypeError("Input X must be a sparse matrix or numpy matrix")
+        is_sparse = sp.sparse.issparse(X)
+        if not (is_sparse or isinstance(X, np.ndarray)):
+            raise TypeError("Input X must be a sparse matrix, sparse array, or numpy array")
 
         if X.ndim != 2:
             raise ValueError("Input must have two dimensions")
@@ -253,7 +258,7 @@ class WeightedMinHashGenerator:
 
         # COO to CSR sums duplicate entries in the input dtype. Cast first
         # so narrow integer counts cannot overflow during conversion.
-        if isinstance(X, sp.sparse.spmatrix):
+        if is_sparse:
             if _narrows_to_float32(X):
                 source = X if X.format in ("coo", "csr", "csc") else X.tocoo(copy=False)
                 if np.any(source.data < 0):
