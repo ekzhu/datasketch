@@ -406,6 +406,17 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
                     self.assertFalse(sparse_arr.has_canonical_format)
                     np.testing.assert_array_equal(sparse_arr.data, [count, count])
 
+        # Sum duplicate float32 weights in COO order (matching minhash and COO.astype) so
+        # int32 [2**24, 1, -(2**24)] at one coordinate is not lost during CSR conversion.
+        cancel_vals = np.array([2**24, 1, -(2**24)], dtype=np.int32)
+        expected_one = mg.minhash_many(np.array([[0, 1, 0]], dtype=np.float32))
+        for cls in (sp.sparse.coo_matrix, sp.sparse.coo_array):
+            with self.subTest(kind=cls.__name__):
+                coo_cancel = cls((cancel_vals.copy(), ([0, 0, 0], [1, 1, 1])), shape=(1, 3))
+                self.assertEqual(mg.minhash_many(coo_cancel), expected_one)
+                self.assertEqual(coo_cancel.dtype, np.int32)
+                np.testing.assert_array_equal(coo_cancel.data, cancel_vals)
+
         # Empty sparse arrays (0 rows or all zeros).
         for shape in ((0, 3), (2, 3)):
             with self.subTest(shape=shape):

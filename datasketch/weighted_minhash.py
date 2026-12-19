@@ -267,6 +267,9 @@ class WeightedMinHashGenerator:
                 source.sum_duplicates()
                 _validate_nonnegative_weights(source.data)
             coo.data = coo.data.astype(np.float32, copy=False)
+            # Deduplicate on the COO copy before converting to CSR so float32
+            # summation order matches _minhash_sparse and COO.astype().
+            coo.sum_duplicates()
             X = coo.tocsr()
         else:
             if _narrows_to_float32(X):
