@@ -336,6 +336,38 @@ or keyspace (and thus DROP existing ones), set <cite>drop_tables</cite> and <cit
 <cite>True</cite>.</p>
 <p>Like the Redis counterpart, you can use insert sessions
 to reduce the number of network calls during bulk insertion.</p>
+<p>New Cassandra ordered/key tables use schema version 2, with primary key
+<code class="docutils literal notranslate"><span class="pre">(key,</span> <span class="pre">value,</span> <span class="pre">ts)</span></code>, so repeated band values keep their positions. Unordered
+bucket tables retain schema version 1, with primary key <code class="docutils literal notranslate"><span class="pre">(key,</span> <span class="pre">value)</span></code>, and
+repeated inserts retain set semantics. The client detects the schema when
+opening a table. Existing tables keep their data and schema on upgrade.
+Cassandra folds unquoted table names to lowercase, so basenames that
+differ only in case refer to the same tables. Choose a distinct name
+when rebuilding an index.</p>
+<p>Existing ordered tables with schema version 1 remain readable and writable,
+and emit a warning because duplicate values still collapse. This can leave
+stale bucket entries when deleting a sketch, including an empty MinHash whose
+bands contain identical bytes. Opening a legacy index does not correct this
+limitation.</p>
+<p>To opt into duplicate-safe storage, rebuild from trusted source sketches or
+original records using a fresh <code class="docutils literal notranslate"><span class="pre">basename</span></code> and the same LSH parameters:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">rebuild_config</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">storage_config</span><span class="p">,</span> <span class="n">basename</span><span class="o">=</span><span class="sa">b</span><span class="s2">"lshrebuilt"</span><span class="p">)</span>
+<span class="n">rebuild_config</span><span class="p">[</span><span class="s2">"cassandra"</span><span class="p">]</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span>
+    <span class="n">storage_config</span><span class="p">[</span><span class="s2">"cassandra"</span><span class="p">],</span> <span class="n">drop_tables</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">drop_keyspace</span><span class="o">=</span><span class="kc">False</span>
+<span class="p">)</span>
+<span class="n">rebuilt</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span>
+    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.8</span><span class="p">,</span> <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">storage_config</span><span class="o">=</span><span class="n">rebuild_config</span><span class="p">,</span> <span class="n">prepickle</span><span class="o">=</span><span class="kc">False</span>
+<span class="p">)</span>
+<span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">minhash</span> <span class="ow">in</span> <span class="n">trusted_source_sketches</span><span class="p">:</span>
+    <span class="n">rebuilt</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">minhash</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>Verify queries and deletions on the rebuilt index before switching applications
+to its basename. Keep the old namespace until verification completes. Copying
+legacy ordered rows cannot recover duplicate occurrences or positions that
+were already lost; recompute sketches from trusted source data when they are
+not retained separately. Do not enable <code class="docutils literal notranslate"><span class="pre">drop_tables</span></code> or <code class="docutils literal notranslate"><span class="pre">drop_keyspace</span></code>
+merely to open an existing index after upgrading.</p>
 <section id="connecting-to-existing-minhash-lsh">
 <h3>Connecting to Existing MinHash LSH<a class="headerlink" href="#connecting-to-existing-minhash-lsh" title="Link to this heading"></a></h3>
 <p>If you are using an external storage layer (e.g., Redis) for your LSH, you can
