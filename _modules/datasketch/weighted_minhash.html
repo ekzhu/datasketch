@@ -83,10 +83,18 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">collections.abc</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">TypeAlias</span><span class="p">,</span> <span class="n">Union</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">scipy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">sp</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">scipy</span><span class="w"> </span><span class="kn">import</span> <span class="n">sparse</span>
+
+<span class="k">if</span> <span class="n">TYPE_CHECKING</span><span class="p">:</span>
+    <span class="n">_SparseArray</span><span class="p">:</span> <span class="n">TypeAlias</span> <span class="o">=</span> <span class="n">sparse</span><span class="o">.</span><span class="n">sparray</span>
+<span class="k">else</span><span class="p">:</span>
+    <span class="c1"># SciPy &lt; 1.11 does not export scipy.sparse.sparray publicly (sparse arrays</span>
+    <span class="c1"># still subclass spmatrix there), so fall back to spmatrix for get_type_hints().</span>
+    <span class="n">_SparseArray</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">sparse</span><span class="p">,</span> <span class="s2">"sparray"</span><span class="p">,</span> <span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">)</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_validate_nonnegative_weights</span><span class="p">(</span><span class="n">values</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
@@ -97,7 +105,7 @@
         <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Input weights must be non-negative"</span><span class="p">)</span>
 
 
-<span class="k">def</span><span class="w"> </span><span class="nf">_narrows_to_float32</span><span class="p">(</span><span class="n">values</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span> <span class="o">|</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">sparray</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">_narrows_to_float32</span><span class="p">(</span><span class="n">values</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span> <span class="o">|</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span> <span class="o">|</span> <span class="n">_SparseArray</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
     <span class="k">return</span> <span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">kind</span> <span class="o">==</span> <span class="s2">"f"</span> <span class="ow">and</span> <span class="n">values</span><span class="o">.</span><span class="n">dtype</span><span class="o">.</span><span class="n">itemsize</span> <span class="o">&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">dtype</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">float32</span><span class="p">)</span><span class="o">.</span><span class="n">itemsize</span>
 
 
@@ -243,14 +251,14 @@
 
 <div class="viewcode-block" id="WeightedMinHashGenerator.minhash">
 <a class="viewcode-back" href="../../documentation.html#datasketch.WeightedMinHashGenerator.minhash">[docs]</a>
-    <span class="k">def</span><span class="w"> </span><span class="nf">minhash</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">WeightedMinHash</span><span class="p">:</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">minhash</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">v</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">,</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">,</span> <span class="n">_SparseArray</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">WeightedMinHash</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Create a new weighted MinHash given a weighted Jaccard vector.</span>
 <span class="sd">        Each dimension is an integer</span>
 <span class="sd">        frequency of the corresponding element in the multi-set represented</span>
 <span class="sd">        by the vector.</span>
 
 <span class="sd">        Args:</span>
-<span class="sd">            v (Union[numpy.ndarray, scipy.sparse.spmatrix]): The Jaccard vector</span>
+<span class="sd">            v (Union[numpy.ndarray, scipy.sparse.spmatrix, scipy.sparse.sparray]): The Jaccard vector</span>
 <span class="sd">                as a 1D dense array/sequence or a 1D/single-row/single-column</span>
 <span class="sd">                ``scipy.sparse`` matrix or array.</span>
 
@@ -327,7 +335,7 @@
 <div class="viewcode-block" id="WeightedMinHashGenerator.minhash_many">
 <a class="viewcode-back" href="../../documentation.html#datasketch.WeightedMinHashGenerator.minhash_many">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">minhash_many</span><span class="p">(</span>
-        <span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">,</span> <span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">sparray</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">Union</span><span class="p">[</span><span class="n">sp</span><span class="o">.</span><span class="n">sparse</span><span class="o">.</span><span class="n">spmatrix</span><span class="p">,</span> <span class="n">_SparseArray</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Union</span><span class="p">[</span><span class="n">WeightedMinHash</span><span class="p">,</span> <span class="kc">None</span><span class="p">]]:</span>
 <span class="w">        </span><span class="sd">"""Create new WeightedMinHash instances given a matrix of weighted</span>
 <span class="sd">        Jaccard vectors. In the input matrix X, each row corresponds to a</span>
