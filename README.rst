@@ -1,94 +1,128 @@
-datasketch: Big Data Looks Small
-================================
+.. title:: datasketch: Big Data Looks Small
 
-.. image:: https://static.pepy.tech/badge/datasketch/month
-    :target: https://pepy.tech/project/datasketch
+|datasketch: Big Data Looks Small|
+==================================
 
-.. image:: https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg
+.. |datasketch: Big Data Looks Small| image:: https://raw.githubusercontent.com/ekzhu/datasketch/ca54793372451fe54d715abe01ae167a8daa57f1/docs/_static/datasketch.svg
+   :alt: datasketch: Big Data Looks Small
+   :width: 100%
+
+|rule|\ |downloads|\ |doi|\ |coverage|\ |rule|
+
+.. |rule| image:: https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg?raw=true
+   :alt:
+   :width: 13%
+
+.. |downloads| image:: https://static.pepy.tech/badge/datasketch/month
+   :alt: Monthly downloads
+   :width: 22%
+   :target: https://pepy.tech/project/datasketch
+
+.. |doi| image:: https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg?raw=true
+   :alt: DOI 10.5281/zenodo.598238
+   :width: 30%
    :target: https://zenodo.org/doi/10.5281/zenodo.598238
 
-.. image:: https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg
-    :target: https://codecov.io/gh/ekzhu/datasketch
+.. |coverage| image:: https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg?raw=true
+   :alt: Test coverage
+   :width: 22%
+   :target: https://codecov.io/gh/ekzhu/datasketch
 
-datasketch gives you probabilistic data structures that can process and
-search very large amount of data super fast, with little loss of
-accuracy.
+**datasketch** is a Python library for finding near duplicates, comparing
+sets and counting distinct values. It stores a compact summary called a
+*sketch*. You can compare two MinHash sketches without reading the
+original sets again.
 
-.. note::
-    **Version 2.0.0** changes the default MinHash permutation scheme to
-    ``"affine32"``, which fixes a similarity over-estimation bias on large
-    sets (`issue #212 <https://github.com/ekzhu/datasketch/issues/212>`__),
-    halves sketch memory, and speeds up updates by roughly 4x. A 64-bit
-    ``"affine64"`` scheme is available for billion-scale sets. Hash values
-    differ from earlier versions: rebuild persisted sketches and LSH
-    indexes, or pass ``MinHash(..., scheme="legacy")`` to interoperate with
-    existing data. See the `MinHash documentation
-    <https://ekzhu.github.io/datasketch/minhash.html>`__ for details.
-
-This package contains the following data sketches:
-
-+-------------------------+-----------------------------------------------+
-| Data Sketch             | Usage                                         |
-+=========================+===============================================+
-| `MinHash`_              | estimate Jaccard similarity and cardinality   |
-+-------------------------+-----------------------------------------------+
-| `Weighted MinHash`_     | estimate weighted Jaccard similarity          |
-+-------------------------+-----------------------------------------------+
-| `HyperLogLog`_          | estimate cardinality                          |
-+-------------------------+-----------------------------------------------+
-| `HyperLogLog++`_        | estimate cardinality                          |
-+-------------------------+-----------------------------------------------+
-
-The following indexes for data sketches are provided to support
-sub-linear query time:
-
-+---------------------------+-----------------------------+------------------------+
-| Index                     | For Data Sketch             | Supported Query Type   |
-+===========================+=============================+========================+
-| `MinHash LSH`_            | MinHash, Weighted MinHash   | Jaccard Threshold      |
-+---------------------------+-----------------------------+------------------------+
-| `LSHBloom`_               | MinHash, Weighted MinHash   | Jaccard Threshold      |
-+---------------------------+-----------------------------+------------------------+
-| `MinHash LSH Forest`_     | MinHash, Weighted MinHash   | Jaccard Top-K          |
-+---------------------------+-----------------------------+------------------------+
-| `MinHash LSH Ensemble`_   | MinHash                     | Containment Threshold  |
-+---------------------------+-----------------------------+------------------------+
-| `HNSW`_                   | Any                         | Custom Metric Top-K    |
-+---------------------------+-----------------------------+------------------------+
-
-datasketch requires Python 3.11 or later, NumPy 1.11 or later, and SciPy.
-
-Note that `MinHash LSH`_ and `MinHash LSH Ensemble`_ also support Redis and Cassandra 
-storage layer (see `MinHash LSH at Scale`_).
+`Documentation <https://ekzhu.github.io/datasketch/>`__ ·
+`Examples <https://github.com/ekzhu/datasketch/tree/master/examples>`__ ·
+`API reference <https://ekzhu.github.io/datasketch/documentation.html>`__
 
 Install
 -------
 
-To install datasketch using ``pip``:
+Use Python 3.11 or later. The command below also installs NumPy and SciPy.
 
 .. code-block:: bash
 
     pip install datasketch
 
-This will also install NumPy as dependency.
+Compare two sets
+----------------
 
-To install with Redis dependency:
+Two articles share the tags ``python`` and ``data``. Together they have four
+distinct tags, so their exact Jaccard similarity is 2/4, or 0.5.
+
+.. code-block:: python
+
+    from datasketch import MinHash
+
+    first = MinHash()
+    first.update_batch([b"python", b"data", b"search"])
+
+    second = MinHash()
+    second.update_batch([b"python", b"data", b"science"])
+
+    print(first.jaccard(second))  # About 0.55 with the 2.0 defaults
+
+MinHash estimates this ratio from a sample. Increasing ``num_perm`` reduces
+sampling error and uses more memory. Use the same ``num_perm``, seed,
+hash function and permutation scheme for both sketches.
+
+Choose a sketch
+---------------
+
+=====================  =====================================================
+Sketch                 Use it to
+=====================  =====================================================
+`MinHash`_              Estimate Jaccard similarity or count distinct values
+`Weighted MinHash`_     Compare vectors of counts using weighted Jaccard
+`HyperLogLog`_          Estimate the number of distinct values in a stream
+`HyperLogLog++`_        Count distinct values with better small-set accuracy
+=====================  =====================================================
+
+Choose an index
+---------------
+
+For a large collection, use an index to narrow the search. If you need
+exact Jaccard scores, compare each candidate with the query using the
+original sets.
+
+========================  =========================  =================================
+Index                     Input                      Query
+========================  =========================  =================================
+`MinHash LSH`_            MinHash, Weighted MinHash  Find sets by Jaccard threshold
+`LSHBloom`_               MinHash, Weighted MinHash  Check for a likely duplicate
+`MinHash LSH Forest`_     MinHash, Weighted MinHash  Find the k most similar sets
+`MinHash LSH Ensemble`_   MinHash                    Find sets by containment
+`HNSW`_                   Any                        Find neighbors by custom distance
+========================  =========================  =================================
+
+MinHash LSH and MinHash LSH Ensemble support `Redis and Cassandra
+<https://ekzhu.github.io/datasketch/lsh.html#minhash-lsh-at-scale>`__.
+Install the extra for the backend you use, or the Bloom filter extra
+for LSHBloom.
 
 .. code-block:: bash
 
-    pip install datasketch[redis]
+    pip install "datasketch[redis]"
+    pip install "datasketch[cassandra]"
+    pip install "datasketch[bloom]"
 
-To install with Cassandra dependency:
+Upgrading to 2.0
+----------------
 
-.. code-block:: bash
+**Rebuild saved sketches and LSH indexes** to use the new default
+``affine32`` scheme. To keep using sketches from earlier versions, create
+new ones with ``MinHash(scheme="legacy")``. The schemes produce different
+hash values.
 
-    pip install datasketch[cassandra]
-
-To install with Bloom filter dependency:
-
-.. code-block:: bash
-
-    pip install datasketch[bloom]
+The new default reduces the large-set similarity bias described in
+`issue #212 <https://github.com/ekzhu/datasketch/issues/212>`__ and
+halves signature memory. In the x86-64 benchmark with ``num_perm=256``,
+``update_batch`` ran about four times as fast as the legacy scheme.
+For sets with billions of elements, consider ``affine64``. See
+`permutation schemes <https://ekzhu.github.io/datasketch/minhash.html#permutation-schemes>`__
+for the trade-offs.
 
 .. _`MinHash`: https://ekzhu.github.io/datasketch/minhash.html
 .. _`Weighted MinHash`: https://ekzhu.github.io/datasketch/weightedminhash.html
@@ -98,7 +132,6 @@ To install with Bloom filter dependency:
 .. _`MinHash LSH Forest`: https://ekzhu.github.io/datasketch/lshforest.html
 .. _`MinHash LSH Ensemble`: https://ekzhu.github.io/datasketch/lshensemble.html
 .. _`LSHBloom`: https://ekzhu.github.io/datasketch/lshbloom.html
-.. _`Minhash LSH at Scale`: http://ekzhu.github.io/datasketch/lsh.html#minhash-lsh-at-scale
 .. _`HNSW`: https://ekzhu.github.io/datasketch/documentation.html#hnsw
 
 Contributing
