@@ -77,6 +77,61 @@ similarity, see :ref:`minhash_lsh_ensemble`. Other optional tuning
 parameters are described in the :class:`datasketch.MinHashLSH` API
 documentation.
 
+Finding dissimilar sets
+-----------------------
+
+``MinHashLSH.query()`` favors similar sets. Because it can return false
+positives and miss similar sets (false negatives), taking the complement
+of its results can both omit dissimilar sets and include similar ones.
+Keep the MinHash sketches separately from the index so you can compare
+all of them with ``MinHash.jaccard()``.
+
+For a single query, use ``min()`` to find the indexed sketch with the
+lowest estimated Jaccard similarity.
+
+.. code:: python
+
+    from datasketch import MinHash, MinHashLSH
+
+    A = MinHash.bulk([[b"red", b"blue"], [b"cat", b"dog"]], num_perm=128)
+    B = MinHash.bulk([[b"red", b"blue"], [b"oak", b"pine"]], num_perm=128)
+    lsh = MinHashLSH(threshold=0.5, num_perm=128)
+    for key, sketch in enumerate(A):
+        lsh.insert(key, sketch)
+
+    query = B[0]
+    least_similar = min(A, key=query.jaccard)
+    assert least_similar is A[1]
+
+To find a document in B that is dissimilar to *every* document in A,
+score each document in B by its highest estimated similarity to any
+member of A. Choose the document with the lowest such score.
+
+.. code:: python
+
+    def closest_match_score(b):
+        return max(b.jaccard(a) for a in A)
+
+    best = min(B, key=closest_match_score)
+    assert best is B[1]
+
+If you only need the documents whose scores are strictly below a
+threshold, ``all()`` stops as soon as a comparison reaches or exceeds it.
+
+.. code:: python
+
+    def below_threshold(threshold):
+        return [b for b in B if all(b.jaccard(a) < threshold for a in A)]
+
+    assert below_threshold(0.5) == [B[1]]
+    assert below_threshold(1.0) == [B[1]]  # The identical copy scores exactly 1.
+
+Comparing the collections costs ``O(|A| × |B| × num_perm)`` in the worst
+case. For a fast approximate screen, look for sketches in B for which
+``lsh.query(b)`` returns no matches. False negatives can still hide a
+similar document in A. For exact Jaccard similarities, retain and compare
+the original sets.
+
 Benchmarks
 ----------
 
