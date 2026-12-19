@@ -79,103 +79,122 @@
            <div itemprop="articleBody">
              
   <section id="datasketch-big-data-looks-small">
-<h1>datasketch: Big Data Looks Small<a class="headerlink" href="#datasketch-big-data-looks-small" title="Link to this heading"></a></h1>
-<a class="reference external image-reference" href="https://pepy.tech/project/datasketch"><img alt="https://static.pepy.tech/badge/datasketch/month" src="https://static.pepy.tech/badge/datasketch/month" />
-</a>
-<a class="reference external image-reference" href="https://zenodo.org/doi/10.5281/zenodo.598238"><img alt="https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg" src="https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg" />
-</a>
-<a class="reference external image-reference" href="https://codecov.io/gh/ekzhu/datasketch"><img alt="https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg" src="https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg" />
-</a>
-<p>datasketch gives you probabilistic data structures that can process and
-search very large amount of data super fast, with little loss of
-accuracy.</p>
-<div class="admonition note">
-<p class="admonition-title">Note</p>
-<p><strong>Version 2.0.0</strong> changes the default MinHash permutation scheme to
-<code class="docutils literal notranslate"><span class="pre">&quot;affine32&quot;</span></code>, which fixes a similarity over-estimation bias on large
-sets (<a class="reference external" href="https://github.com/ekzhu/datasketch/issues/212">issue #212</a>),
-halves sketch memory, and speeds up updates by roughly 4x. A 64-bit
-<code class="docutils literal notranslate"><span class="pre">&quot;affine64&quot;</span></code> scheme is available for billion-scale sets. Hash values
-differ from earlier versions: rebuild persisted sketches and LSH
-indexes, or pass <code class="docutils literal notranslate"><span class="pre">MinHash(...,</span> <span class="pre">scheme=&quot;legacy&quot;)</span></code> to interoperate with
-existing data. See the <a class="reference external" href="https://ekzhu.github.io/datasketch/minhash.html">MinHash documentation</a> for details.</p>
+<h1><a class="reference internal" href="https://raw.githubusercontent.com/ekzhu/datasketch/ca54793372451fe54d715abe01ae167a8daa57f1/docs/_static/datasketch.svg"><img alt="datasketch: Big Data Looks Small" src="https://raw.githubusercontent.com/ekzhu/datasketch/ca54793372451fe54d715abe01ae167a8daa57f1/docs/_static/datasketch.svg" style="width: 100%;" /></a><a class="headerlink" href="#datasketch-big-data-looks-small" title="Link to this heading"></a></h1>
+<p><a class="reference internal" href="https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg?raw=true"><img alt="" src="https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg?raw=true" style="width: 13%;" /></a><a class="reference external" href="https://pepy.tech/project/datasketch"><img alt="Monthly downloads" src="https://static.pepy.tech/badge/datasketch/month" style="width: 22%;" /></a><a class="reference external" href="https://zenodo.org/doi/10.5281/zenodo.598238"><img alt="DOI 10.5281/zenodo.598238" src="https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg?raw=true" style="width: 30%;" /></a><a class="reference external" href="https://codecov.io/gh/ekzhu/datasketch"><img alt="Test coverage" src="https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg?raw=true" style="width: 22%;" /></a><a class="reference internal" href="https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg?raw=true"><img alt="" src="https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg?raw=true" style="width: 13%;" /></a></p>
+<p><strong>datasketch</strong> is a Python library for finding near duplicates, comparing
+sets and counting distinct values. It stores a compact summary called a
+<em>sketch</em>. You can compare two MinHash sketches without reading the
+original sets again.</p>
+<p><a class="reference external" href="https://ekzhu.github.io/datasketch/">Documentation</a> ·
+<a class="reference external" href="https://github.com/ekzhu/datasketch/tree/master/examples">Examples</a> ·
+<a class="reference external" href="https://ekzhu.github.io/datasketch/documentation.html">API reference</a></p>
+<section id="install">
+<h2>Install<a class="headerlink" href="#install" title="Link to this heading"></a></h2>
+<p>Use Python 3.11 or later. The command below also installs NumPy and SciPy.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>datasketch
+</pre></div>
 </div>
-<p>This package contains the following data sketches:</p>
+</section>
+<section id="compare-two-sets">
+<h2>Compare two sets<a class="headerlink" href="#compare-two-sets" title="Link to this heading"></a></h2>
+<p>Two articles share the tags <code class="docutils literal notranslate"><span class="pre">python</span></code> and <code class="docutils literal notranslate"><span class="pre">data</span></code>. Together they have four
+distinct tags, so their exact Jaccard similarity is 2/4, or 0.5.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">datasketch</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHash</span>
+
+<span class="n">first</span> <span class="o">=</span> <span class="n">MinHash</span><span class="p">()</span>
+<span class="n">first</span><span class="o">.</span><span class="n">update_batch</span><span class="p">([</span><span class="sa">b</span><span class="s2">"python"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"data"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"search"</span><span class="p">])</span>
+
+<span class="n">second</span> <span class="o">=</span> <span class="n">MinHash</span><span class="p">()</span>
+<span class="n">second</span><span class="o">.</span><span class="n">update_batch</span><span class="p">([</span><span class="sa">b</span><span class="s2">"python"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"data"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"science"</span><span class="p">])</span>
+
+<span class="nb">print</span><span class="p">(</span><span class="n">first</span><span class="o">.</span><span class="n">jaccard</span><span class="p">(</span><span class="n">second</span><span class="p">))</span>  <span class="c1"># About 0.55 with the 2.0 defaults</span>
+</pre></div>
+</div>
+<p>MinHash estimates this ratio from a sample. Increasing <code class="docutils literal notranslate"><span class="pre">num_perm</span></code> reduces
+sampling error and uses more memory. Use the same <code class="docutils literal notranslate"><span class="pre">num_perm</span></code>, seed,
+hash function and permutation scheme for both sketches.</p>
+</section>
+<section id="choose-a-sketch">
+<h2>Choose a sketch<a class="headerlink" href="#choose-a-sketch" title="Link to this heading"></a></h2>
 <table class="docutils align-default">
 <thead>
-<tr class="row-odd"><th class="head"><p>Data Sketch</p></th>
-<th class="head"><p>Usage</p></th>
+<tr class="row-odd"><th class="head"><p>Sketch</p></th>
+<th class="head"><p>Use it to</p></th>
 </tr>
 </thead>
 <tbody>
 <tr class="row-even"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/minhash.html">MinHash</a></p></td>
-<td><p>estimate Jaccard similarity and cardinality</p></td>
+<td><p>Estimate Jaccard similarity or count distinct values</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/weightedminhash.html">Weighted MinHash</a></p></td>
-<td><p>estimate weighted Jaccard similarity</p></td>
+<td><p>Compare vectors of counts using weighted Jaccard</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/hyperloglog.html">HyperLogLog</a></p></td>
-<td><p>estimate cardinality</p></td>
+<td><p>Estimate the number of distinct values in a stream</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/hyperloglog.html#hyperloglog-plusplus">HyperLogLog++</a></p></td>
-<td><p>estimate cardinality</p></td>
+<td><p>Count distinct values with better small-set accuracy</p></td>
 </tr>
 </tbody>
 </table>
-<p>The following indexes for data sketches are provided to support
-sub-linear query time:</p>
+</section>
+<section id="choose-an-index">
+<h2>Choose an index<a class="headerlink" href="#choose-an-index" title="Link to this heading"></a></h2>
+<p>For a large collection, use an index to narrow the search. If you need
+exact Jaccard scores, compare each candidate with the query using the
+original sets.</p>
 <table class="docutils align-default">
 <thead>
 <tr class="row-odd"><th class="head"><p>Index</p></th>
-<th class="head"><p>For Data Sketch</p></th>
-<th class="head"><p>Supported Query Type</p></th>
+<th class="head"><p>Input</p></th>
+<th class="head"><p>Query</p></th>
 </tr>
 </thead>
 <tbody>
 <tr class="row-even"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/lsh.html">MinHash LSH</a></p></td>
 <td><p>MinHash, Weighted MinHash</p></td>
-<td><p>Jaccard Threshold</p></td>
+<td><p>Find sets by Jaccard threshold</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/lshbloom.html">LSHBloom</a></p></td>
 <td><p>MinHash, Weighted MinHash</p></td>
-<td><p>Jaccard Threshold</p></td>
+<td><p>Check for a likely duplicate</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/lshforest.html">MinHash LSH Forest</a></p></td>
 <td><p>MinHash, Weighted MinHash</p></td>
-<td><p>Jaccard Top-K</p></td>
+<td><p>Find the k most similar sets</p></td>
 </tr>
 <tr class="row-odd"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/lshensemble.html">MinHash LSH Ensemble</a></p></td>
 <td><p>MinHash</p></td>
-<td><p>Containment Threshold</p></td>
+<td><p>Find sets by containment</p></td>
 </tr>
 <tr class="row-even"><td><p><a class="reference external" href="https://ekzhu.github.io/datasketch/documentation.html#hnsw">HNSW</a></p></td>
 <td><p>Any</p></td>
-<td><p>Custom Metric Top-K</p></td>
+<td><p>Find neighbors by custom distance</p></td>
 </tr>
 </tbody>
 </table>
-<p>datasketch requires Python 3.11 or later, NumPy 1.11 or later, and SciPy.</p>
-<p>Note that <a class="reference external" href="https://ekzhu.github.io/datasketch/lsh.html">MinHash LSH</a> and <a class="reference external" href="https://ekzhu.github.io/datasketch/lshensemble.html">MinHash LSH Ensemble</a> also support Redis and Cassandra
-storage layer (see <a class="reference external" href="http://ekzhu.github.io/datasketch/lsh.html#minhash-lsh-at-scale">MinHash LSH at Scale</a>).</p>
-<section id="install">
-<h2>Install<a class="headerlink" href="#install" title="Link to this heading"></a></h2>
-<p>To install datasketch using <code class="docutils literal notranslate"><span class="pre">pip</span></code>:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>datasketch
+<p>MinHash LSH and MinHash LSH Ensemble support <a class="reference external" href="https://ekzhu.github.io/datasketch/lsh.html#minhash-lsh-at-scale">Redis and Cassandra</a>.
+Install the extra for the backend you use, or the Bloom filter extra
+for LSHBloom.</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"datasketch[redis]"</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"datasketch[cassandra]"</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"datasketch[bloom]"</span>
 </pre></div>
 </div>
-<p>This will also install NumPy as dependency.</p>
-<p>To install with Redis dependency:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>datasketch<span class="o">[</span>redis<span class="o">]</span>
-</pre></div>
-</div>
-<p>To install with Cassandra dependency:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>datasketch<span class="o">[</span>cassandra<span class="o">]</span>
-</pre></div>
-</div>
-<p>To install with Bloom filter dependency:</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span>datasketch<span class="o">[</span>bloom<span class="o">]</span>
-</pre></div>
-</div>
+</section>
+<section id="upgrading-to-2-0">
+<h2>Upgrading to 2.0<a class="headerlink" href="#upgrading-to-2-0" title="Link to this heading"></a></h2>
+<p><strong>Rebuild saved sketches and LSH indexes</strong> to use the new default
+<code class="docutils literal notranslate"><span class="pre">affine32</span></code> scheme. To keep using sketches from earlier versions, create
+new ones with <code class="docutils literal notranslate"><span class="pre">MinHash(scheme=&quot;legacy&quot;)</span></code>. The schemes produce different
+hash values.</p>
+<p>The new default reduces the large-set similarity bias described in
+<a class="reference external" href="https://github.com/ekzhu/datasketch/issues/212">issue #212</a> and
+halves signature memory. In the x86-64 benchmark with <code class="docutils literal notranslate"><span class="pre">num_perm=256</span></code>,
+<code class="docutils literal notranslate"><span class="pre">update_batch</span></code> ran about four times as fast as the legacy scheme.
+For sets with billions of elements, consider <code class="docutils literal notranslate"><span class="pre">affine64</span></code>. See
+<a class="reference external" href="https://ekzhu.github.io/datasketch/minhash.html#permutation-schemes">permutation schemes</a>
+for the trade-offs.</p>
 </section>
 <section id="contributing">
 <h2>Contributing<a class="headerlink" href="#contributing" title="Link to this heading"></a></h2>
