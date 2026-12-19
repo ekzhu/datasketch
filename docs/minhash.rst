@@ -41,6 +41,11 @@ functions used in MinHash.
     # This will give better accuracy than the default setting (128).
     m = MinHash(num_perm=256)
 
+The standard error of the estimate is at most ``1 / (2 * sqrt(num_perm))``
+-- about 0.044 for the default and 0.031 for ``num_perm=256`` -- so
+halving the error takes four times the permutations. `How MinHash Works`_
+derives this.
+
 Better accuracy costs memory more than it costs update speed. A MinHash
 keeps one hash value per permutation function, so memory, serialized
 size, and the work of whole-signature operations such as
@@ -81,8 +86,121 @@ If you are handling billions of MinHash objects, consider using
 sketches that need no further updates, :ref:`b_bit_minhash` cuts storage
 further by keeping only the lowest bits of each hash value.
 
+How MinHash Works
+-----------------
+
+For simplicity, we first analyze MinHash under an idealized model in
+which all possible elements can be sorted in a uniformly random order.
+This model is the foundation of MinHash and does not change across
+implementations.
+`Permutation Schemes`_ then describes how the library approximates
+this ordering and what the approximation does to the estimate.
+
+**Model.** Take two sets :math:`A` and :math:`B` with Jaccard similarity
+
+.. math::
+
+   J = \frac{|A \cap B|}{|A \cup B|}
+
+Let :math:`\pi` be a uniformly random ordering of all possible elements:
+every element gets a distinct rank, and every ordering is equally
+likely. Record, for each set, its lowest-ranked element.
+
+**One ordering gives one sample.** The lowest-ranked element of
+:math:`A \cup B` is equally likely to be any element of the union. The
+two sets share their lowest-ranked element exactly when that element
+lies in both of them, which happens with probability
+:math:`|A \cap B| / |A \cup B|`, so
+
+.. math::
+
+   \Pr\left[\min \pi(A) = \min \pi(B)\right] = J
+
+**The estimator.** Use :math:`K` independent random orderings
+:math:`\pi_1, \dots, \pi_K`, where :math:`K` is ``num_perm``. The
+signature of a set is its :math:`K` minimums. Let :math:`X_k = 1` if the
+two signatures agree in slot :math:`k` and :math:`0` otherwise. The
+estimate returned by :py:meth:`datasketch.MinHash.jaccard` is the
+fraction of agreeing slots:
+
+.. math::
+
+   \hat{J} = \frac{1}{K} \sum_{k=1}^{K} X_k
+
+The :math:`X_k` are independent Bernoulli(:math:`J`) trials, so
+:math:`K\hat{J} \sim \mathrm{Binomial}(K, J)`. Everything else follows
+from that.
+
+**Expectation and bias.** The ideal estimator is unbiased for every
+pair of sets and every :math:`K`:
+
+.. math::
+
+   \mathbb{E}[\hat{J}] &= J \\
+   \mathrm{Bias}[\hat{J}] &= \mathbb{E}[\hat{J}] - J = 0
+
+**Variance and error.**
+
+.. math::
+
+   \mathrm{Var}[\hat{J}] &= \frac{J(1-J)}{K} \\
+   \mathrm{SE}[\hat{J}] &= \sqrt{\frac{J(1-J)}{K}} \le \frac{1}{2\sqrt{K}}
+
+Because the bias is zero, the mean squared error equals the variance:
+
+.. math::
+
+   \mathrm{MSE}[\hat{J}] = \mathbb{E}\left[(\hat{J}-J)^2\right]
+   = \frac{J(1-J)}{K}
+
+Three consequences:
+
+- The error shrinks as :math:`1/\sqrt{K}`. Halving it costs four times
+  the slots.
+- The absolute error is largest at :math:`J = 0.5` and vanishes as
+  :math:`J` approaches 0 or 1.
+- The relative error, :math:`\mathrm{SE}/J = \sqrt{(1-J)/(KJ)}`, grows
+  as :math:`J` gets small. Low similarities are estimated poorly in
+  relative terms.
+
+============  ==========================
+``num_perm``  Worst-case standard error
+============  ==========================
+64            0.063
+128           0.044
+256           0.031
+512           0.022
+1024          0.016
+============  ==========================
+
+**Tail bound.** Hoeffding's inequality gives a guarantee that does not
+depend on :math:`J`:
+
+.. math::
+
+   \Pr\left[\,|\hat{J} - J| \ge \varepsilon\,\right]
+   \le 2 e^{-2K\varepsilon^2}
+
+so :math:`K \ge \ln(2/\delta) / (2\varepsilon^2)` slots keep the error
+below :math:`\varepsilon` with probability at least :math:`1-\delta`.
+For example, :math:`\varepsilon = 0.05` and :math:`\delta = 0.05` need
+:math:`K \ge 738`.
+
+**Union.** For any ordering,
+:math:`\min(\min \pi(A), \min \pi(B)) = \min \pi(A \cup B)`. The
+slot-wise minimum of two signatures is therefore exactly the signature
+of :math:`A \cup B`, which is what :py:meth:`datasketch.MinHash.merge`
+computes.
+
 Permutation Schemes
 -------------------
+
+The analysis in the previous section assumes that every slot orders the
+elements uniformly at random. A truly random ordering of all possible
+elements is impractical to implement, so the datasketch library
+approximates it with a computed permutation function that maps an input
+element to an approximately random order. This approximation introduces
+new error.
 
 Since version 2.0.0, :py:class:`datasketch.MinHash` supports three
 permutation schemes, selected with the ``scheme`` constructor argument:
@@ -114,11 +232,55 @@ Every value passed to :meth:`datasketch.MinHash.update` or
 4. Each slot of the signature keeps the minimum value its permutation has
    seen: ``hashvalues[k] = min(hashvalues[k], a_k * h' + b_k)``.
 
-Two sets place the same value in slot ``k`` with probability equal to
-their Jaccard similarity, so the fraction of matching slots estimates it.
-Because every permutation is a bijection, the permutation step adds no
-collisions of its own; the only sources of error are the sampling noise
-of ``num_perm`` slots and collisions in the input hash itself.
+Under ideal random orderings, two sets place the same value in slot
+``k`` with probability equal to their Jaccard similarity :math:`J`, so
+the fraction of matching slots estimates it (see `How MinHash Works`_).
+The affine scheme keeps most of that analysis. The coefficients of
+different slots are drawn independently, so the slots are still
+independent trials and the number of matching slots is still binomial.
+What changes is the per-slot match probability: it is some :math:`q`
+that need not equal :math:`J`. With :math:`K` = ``num_perm``:
+
+.. math::
+
+   \mathbb{E}[\hat{J}] &= q \\
+   \mathrm{Bias}[\hat{J}] &= q - J \\
+   \mathrm{Var}[\hat{J}] &= \frac{q(1-q)}{K}
+
+.. math::
+
+   \mathrm{MSE}[\hat{J}]
+   = \underbrace{\frac{q(1-q)}{K}}_{\text{sampling noise}}
+   + \underbrace{(q - J)^2}_{\text{bias}}
+
+Because ``fmix`` and every permutation are bijections, neither step adds
+collisions of its own. The only way two different elements can become
+indistinguishable is a collision in the input hash. Write :math:`J_h`
+for the Jaccard similarity of the sets *after input hashing*. Then
+:math:`q \approx J_h`, and the bias is approximately :math:`J_h - J`.
+The two terms of the error respond to different parameters:
+
+- Sampling noise is random, is present at every set size, and shrinks
+  with ``num_perm``.
+- Bias is systematic and does not depend on ``num_perm`` at all. The
+  part that comes from input-hash collisions, :math:`J_h - J`, grows
+  with set size, and only a wider hash reduces it.
+
+Two caveats apply to this analysis:
+
+- A family of affine maps is far smaller than the set of all orderings,
+  so :math:`q \approx J_h` is an approximation rather than an identity.
+  For particular sets :math:`q` can differ from :math:`J_h` even when
+  no hash values collide, and that part of the bias depends on the sets
+  rather than on their size or the hash width. The ``fmix`` step exists
+  to keep it small, and the experiment below shows ``affine32`` tracking
+  the predicted value.
+- The expectations are taken over the random choice of coefficients,
+  which the seed fixes. All sketches built with the same seed share the
+  same coefficients. That is what makes them comparable, but it also
+  means errors of different pairs can be correlated. Positive
+  correlations can make averaging estimates across pairs less effective
+  than averaging independent estimates.
 
 **Choosing between affine32 and affine64.** The scheme width ``w`` is
 the width of the input hash space, and that space is the scheme's one
@@ -133,9 +295,54 @@ baseline is the *saturation floor*: the similarity that input-hash
 collisions alone create, and the level below which no permutation
 scheme can reach.
 
-The experiment below makes the floor visible. Two *disjoint* sets (true
-Jaccard similarity 0) of up to 10 billion simulated hash values each
-are sketched with ``num_perm=128``; the dashed curve is the analytic
+We can compute the floor. Recall that :math:`J_h` is the Jaccard
+similarity of the two sets *after input hashing*, that is, the
+similarity of their fingerprint sets :math:`h(A)` and :math:`h(B)`.
+The sketch only ever sees fingerprints, so we are estimating
+:math:`J_h` rather than the true similarity :math:`J`. We therefore
+want the gap :math:`J_h - J`, which is the bias that collisions add. For
+disjoint sets :math:`J = 0`, and the gap is the floor itself.
+
+To find :math:`J_h`, let :math:`M = 2^w` be the number of possible input
+hash values, that is, the size of the space that we hash elements into.
+When we hash :math:`n` distinct elements, we get about
+:math:`D(n) = M\,(1 - e^{-n/M})` distinct fingerprints, fewer than
+:math:`n` because some elements collide. We count the fingerprints the
+two sets share as
+:math:`|h(A) \cap h(B)| = |h(A)| + |h(B)| - |h(A \cup B)|`, so the
+similarity after hashing is
+
+.. math::
+
+   J_h \approx
+   \frac{D(|A|) + D(|B|) - D(|A \cup B|)}{D(|A \cup B|)}
+
+Here we treat fingerprints as uniform random draws and use the expected
+number of distinct fingerprints. The :math:`J_h` we predict this way is
+never below :math:`J`: on average, collisions make sets look more
+similar.
+
+We subtract :math:`J` to get the bias. Let :math:`a` and :math:`b` be
+the number of elements found only in :math:`A` and only in :math:`B`,
+and :math:`i` the number found in both. For sets that are small relative
+to :math:`M`, we predict a bias of
+
+.. math::
+
+   J_h - J \approx \frac{ab + i\,(a+b)/2}{M\,(a + b + i)}
+
+For two disjoint sets of :math:`n` elements each, :math:`J = 0` and we
+can simplify the formula for :math:`J_h` to the floor:
+
+.. math::
+
+   J_h &\approx \frac{p}{2 - p} = \tanh\!\left(\frac{n}{2M}\right)
+   \approx \frac{n}{2M} \\
+   p &= 1 - e^{-n/M}
+
+We can see the floor in the experiment below. We sketch two *disjoint*
+sets (true Jaccard similarity 0) of up to 10 billion simulated hash
+values each with ``num_perm=128``; the dashed curve is the analytic
 32-bit floor. ``affine32`` sits on the floor at every size -- its
 permutations add no collisions of their own -- while ``affine64``,
 whose 64-bit fingerprints effectively never collide, reads zero
@@ -193,6 +400,25 @@ input-hash collisions that set the saturation floor
 red curve in the figure above shows the consequence: at a billion
 elements two disjoint sets measure about 0.23 -- nearly twice the floor
 -- and the excess bias persists at every scale.
+
+The excess can be predicted in the same way as the floor. Each legacy
+slot behaves like an independent random function onto 32 bits, so two
+slot minimums that come from different fingerprints can coincide.
+Let :math:`M = 2^{32}` again be the number of possible input hash
+values, and take :math:`J_h` and :math:`p` as defined for the saturation
+floor above. For two disjoint sets of :math:`n` elements each, the
+per-slot match probability becomes
+
+.. math::
+
+   q_{\text{legacy}} &\approx J_h + (1 - J_h)\,\tanh\!\left(\frac{p}{2}\right) \\
+   &\approx \frac{n}{M} \quad \text{for } n \ll M
+
+which is twice the floor for small sets and about 0.21 at a billion
+elements, close to the measured 0.23. Unlike
+input-hash collisions, these extra matches are drawn independently in
+each slot, but they inflate every slot's match probability equally, so
+increasing ``num_perm`` does not remove them.
 
 The affine schemes remove the bias and are also cheaper: end-to-end
 ``update_batch`` measures about 4x (``affine32``) and 2x (``affine64``)

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 60">
+  <title>datasketch</title>
+  <rect width="60" height="60" rx="10" fill="#fff"/>
+  <defs>
+    <rect id="block" width="13" height="9" rx="2.5"/>
+  </defs>
+  <g transform="translate(5.5 6)" fill="#2279b4">
+    <use href="#block" y="39"/>
+    <use href="#block" x="18" y="39"/>
+    <use href="#block" x="36" y="39"/>
+    <use href="#block" x="18" y="26"/>
+    <use href="#block" x="36" y="26"/>
+    <use href="#block" x="36" y="13"/>
+    <g fill="#19a492">
+      <use href="#block" y="26"/>
+      <use href="#block" x="18" y="13"/>
+      <use href="#block" x="36"/>
+    </g>
+  </g>
+</svg>
