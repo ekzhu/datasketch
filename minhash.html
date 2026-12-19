@@ -16,6 +16,7 @@
       <script src="_static/documentation_options.js?v=51b770b3"></script>
       <script src="_static/doctools.js?v=fd6eb6e6"></script>
       <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+      <script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>
     <script src="_static/js/theme.js"></script>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
@@ -52,6 +53,7 @@
 <li class="toctree-l1"><a class="reference internal" href="lshensemble.html">MinHash LSH Ensemble</a></li>
 <li class="toctree-l1"><a class="reference internal" href="lshforest.html">MinHash LSH Forest</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">MinHash</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#how-minhash-works">How MinHash Works</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#permutation-schemes">Permutation Schemes</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#the-affine-permutation-scheme">The Affine Permutation Scheme</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#why-the-legacy-scheme-was-replaced">Why the legacy scheme was replaced</a></li>
@@ -126,6 +128,10 @@ functions used in MinHash.</p>
 <span class="n">m</span> <span class="o">=</span> <span class="n">MinHash</span><span class="p">(</span><span class="n">num_perm</span><span class="o">=</span><span class="mi">256</span><span class="p">)</span>
 </pre></div>
 </div>
+<p>The standard error of the estimate is at most <code class="docutils literal notranslate"><span class="pre">1</span> <span class="pre">/</span> <span class="pre">(2</span> <span class="pre">*</span> <span class="pre">sqrt(num_perm))</span></code>
+– about 0.044 for the default and 0.031 for <code class="docutils literal notranslate"><span class="pre">num_perm=256</span></code> – so
+halving the error takes four times the permutations. <a class="reference internal" href="#how-minhash-works">How MinHash Works</a>
+derives this.</p>
 <p>Better accuracy costs memory more than it costs update speed. A MinHash
 keeps one hash value per permutation function, so memory, serialized
 size, and the work of whole-signature operations such as
@@ -159,8 +165,108 @@ cardinality. The analysis is presented in <a class="reference external" href="ht
 <a class="reference internal" href="documentation.html#datasketch.LeanMinHash" title="datasketch.LeanMinHash"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.LeanMinHash</span></code></a> to reduce your memory footprint. For
 sketches that need no further updates, <a class="reference internal" href="b-bit-minhash.html#b-bit-minhash"><span class="std std-ref">b-bit MinHash</span></a> cuts storage
 further by keeping only the lowest bits of each hash value.</p>
+<section id="how-minhash-works">
+<h2>How MinHash Works<a class="headerlink" href="#how-minhash-works" title="Link to this heading"></a></h2>
+<p>For simplicity, we first analyze MinHash under an idealized model in
+which all possible elements can be sorted in a uniformly random order.
+This model is the foundation of MinHash and does not change across
+implementations.
+<a class="reference internal" href="#permutation-schemes">Permutation Schemes</a> then describes how the library approximates
+this ordering and what the approximation does to the estimate.</p>
+<p><strong>Model.</strong> Take two sets <span class="math notranslate nohighlight">\(A\)</span> and <span class="math notranslate nohighlight">\(B\)</span> with Jaccard similarity</p>
+<div class="math notranslate nohighlight">
+\[J = \frac{|A \cap B|}{|A \cup B|}\]</div>
+<p>Let <span class="math notranslate nohighlight">\(\pi\)</span> be a uniformly random ordering of all possible elements:
+every element gets a distinct rank, and every ordering is equally
+likely. Record, for each set, its lowest-ranked element.</p>
+<p><strong>One ordering gives one sample.</strong> The lowest-ranked element of
+<span class="math notranslate nohighlight">\(A \cup B\)</span> is equally likely to be any element of the union. The
+two sets share their lowest-ranked element exactly when that element
+lies in both of them, which happens with probability
+<span class="math notranslate nohighlight">\(|A \cap B| / |A \cup B|\)</span>, so</p>
+<div class="math notranslate nohighlight">
+\[\Pr\left[\min \pi(A) = \min \pi(B)\right] = J\]</div>
+<p><strong>The estimator.</strong> Use <span class="math notranslate nohighlight">\(K\)</span> independent random orderings
+<span class="math notranslate nohighlight">\(\pi_1, \dots, \pi_K\)</span>, where <span class="math notranslate nohighlight">\(K\)</span> is <code class="docutils literal notranslate"><span class="pre">num_perm</span></code>. The
+signature of a set is its <span class="math notranslate nohighlight">\(K\)</span> minimums. Let <span class="math notranslate nohighlight">\(X_k = 1\)</span> if the
+two signatures agree in slot <span class="math notranslate nohighlight">\(k\)</span> and <span class="math notranslate nohighlight">\(0\)</span> otherwise. The
+estimate returned by <a class="reference internal" href="documentation.html#datasketch.MinHash.jaccard" title="datasketch.MinHash.jaccard"><code class="xref py py-meth docutils literal notranslate"><span class="pre">datasketch.MinHash.jaccard()</span></code></a> is the
+fraction of agreeing slots:</p>
+<div class="math notranslate nohighlight">
+\[\hat{J} = \frac{1}{K} \sum_{k=1}^{K} X_k\]</div>
+<p>The <span class="math notranslate nohighlight">\(X_k\)</span> are independent Bernoulli(<span class="math notranslate nohighlight">\(J\)</span>) trials, so
+<span class="math notranslate nohighlight">\(K\hat{J} \sim \mathrm{Binomial}(K, J)\)</span>. Everything else follows
+from that.</p>
+<p><strong>Expectation and bias.</strong> The ideal estimator is unbiased for every
+pair of sets and every <span class="math notranslate nohighlight">\(K\)</span>:</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}\mathbb{E}[\hat{J}] &amp;= J \\
+\mathrm{Bias}[\hat{J}] &amp;= \mathbb{E}[\hat{J}] - J = 0\end{split}\]</div>
+<p><strong>Variance and error.</strong></p>
+<div class="math notranslate nohighlight">
+\[\begin{split}\mathrm{Var}[\hat{J}] &amp;= \frac{J(1-J)}{K} \\
+\mathrm{SE}[\hat{J}] &amp;= \sqrt{\frac{J(1-J)}{K}} \le \frac{1}{2\sqrt{K}}\end{split}\]</div>
+<p>Because the bias is zero, the mean squared error equals the variance:</p>
+<div class="math notranslate nohighlight">
+\[\mathrm{MSE}[\hat{J}] = \mathbb{E}\left[(\hat{J}-J)^2\right]
+= \frac{J(1-J)}{K}\]</div>
+<p>Three consequences:</p>
+<ul class="simple">
+<li><p>The error shrinks as <span class="math notranslate nohighlight">\(1/\sqrt{K}\)</span>. Halving it costs four times
+the slots.</p></li>
+<li><p>The absolute error is largest at <span class="math notranslate nohighlight">\(J = 0.5\)</span> and vanishes as
+<span class="math notranslate nohighlight">\(J\)</span> approaches 0 or 1.</p></li>
+<li><p>The relative error, <span class="math notranslate nohighlight">\(\mathrm{SE}/J = \sqrt{(1-J)/(KJ)}\)</span>, grows
+as <span class="math notranslate nohighlight">\(J\)</span> gets small. Low similarities are estimated poorly in
+relative terms.</p></li>
+</ul>
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p><code class="docutils literal notranslate"><span class="pre">num_perm</span></code></p></th>
+<th class="head"><p>Worst-case standard error</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>64</p></td>
+<td><p>0.063</p></td>
+</tr>
+<tr class="row-odd"><td><p>128</p></td>
+<td><p>0.044</p></td>
+</tr>
+<tr class="row-even"><td><p>256</p></td>
+<td><p>0.031</p></td>
+</tr>
+<tr class="row-odd"><td><p>512</p></td>
+<td><p>0.022</p></td>
+</tr>
+<tr class="row-even"><td><p>1024</p></td>
+<td><p>0.016</p></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Tail bound.</strong> Hoeffding’s inequality gives a guarantee that does not
+depend on <span class="math notranslate nohighlight">\(J\)</span>:</p>
+<div class="math notranslate nohighlight">
+\[\Pr\left[\,|\hat{J} - J| \ge \varepsilon\,\right]
+\le 2 e^{-2K\varepsilon^2}\]</div>
+<p>so <span class="math notranslate nohighlight">\(K \ge \ln(2/\delta) / (2\varepsilon^2)\)</span> slots keep the error
+below <span class="math notranslate nohighlight">\(\varepsilon\)</span> with probability at least <span class="math notranslate nohighlight">\(1-\delta\)</span>.
+For example, <span class="math notranslate nohighlight">\(\varepsilon = 0.05\)</span> and <span class="math notranslate nohighlight">\(\delta = 0.05\)</span> need
+<span class="math notranslate nohighlight">\(K \ge 738\)</span>.</p>
+<p><strong>Union.</strong> For any ordering,
+<span class="math notranslate nohighlight">\(\min(\min \pi(A), \min \pi(B)) = \min \pi(A \cup B)\)</span>. The
+slot-wise minimum of two signatures is therefore exactly the signature
+of <span class="math notranslate nohighlight">\(A \cup B\)</span>, which is what <a class="reference internal" href="documentation.html#datasketch.MinHash.merge" title="datasketch.MinHash.merge"><code class="xref py py-meth docutils literal notranslate"><span class="pre">datasketch.MinHash.merge()</span></code></a>
+computes.</p>
+</section>
 <section id="permutation-schemes">
 <h2>Permutation Schemes<a class="headerlink" href="#permutation-schemes" title="Link to this heading"></a></h2>
+<p>The analysis in the previous section assumes that every slot orders the
+elements uniformly at random. A truly random ordering of all possible
+elements is impractical to implement, so the datasketch library
+approximates it with a computed permutation function that maps an input
+element to an approximately random order. This approximation introduces
+new error.</p>
 <p>Since version 2.0.0, <a class="reference internal" href="documentation.html#datasketch.MinHash" title="datasketch.MinHash"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHash</span></code></a> supports three
 permutation schemes, selected with the <code class="docutils literal notranslate"><span class="pre">scheme</span></code> constructor argument:
 <code class="docutils literal notranslate"><span class="pre">&quot;affine32&quot;</span></code> (the default), <code class="docutils literal notranslate"><span class="pre">&quot;affine64&quot;</span></code>, and <code class="docutils literal notranslate"><span class="pre">&quot;legacy&quot;</span></code>.</p>
@@ -187,11 +293,51 @@ collide after permutation.</p></li>
 <li><p>Each slot of the signature keeps the minimum value its permutation has
 seen: <code class="docutils literal notranslate"><span class="pre">hashvalues[k]</span> <span class="pre">=</span> <span class="pre">min(hashvalues[k],</span> <span class="pre">a_k</span> <span class="pre">*</span> <span class="pre">h'</span> <span class="pre">+</span> <span class="pre">b_k)</span></code>.</p></li>
 </ol>
-<p>Two sets place the same value in slot <code class="docutils literal notranslate"><span class="pre">k</span></code> with probability equal to
-their Jaccard similarity, so the fraction of matching slots estimates it.
-Because every permutation is a bijection, the permutation step adds no
-collisions of its own; the only sources of error are the sampling noise
-of <code class="docutils literal notranslate"><span class="pre">num_perm</span></code> slots and collisions in the input hash itself.</p>
+<p>Under ideal random orderings, two sets place the same value in slot
+<code class="docutils literal notranslate"><span class="pre">k</span></code> with probability equal to their Jaccard similarity <span class="math notranslate nohighlight">\(J\)</span>, so
+the fraction of matching slots estimates it (see <a class="reference internal" href="#how-minhash-works">How MinHash Works</a>).
+The affine scheme keeps most of that analysis. The coefficients of
+different slots are drawn independently, so the slots are still
+independent trials and the number of matching slots is still binomial.
+What changes is the per-slot match probability: it is some <span class="math notranslate nohighlight">\(q\)</span>
+that need not equal <span class="math notranslate nohighlight">\(J\)</span>. With <span class="math notranslate nohighlight">\(K\)</span> = <code class="docutils literal notranslate"><span class="pre">num_perm</span></code>:</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}\mathbb{E}[\hat{J}] &amp;= q \\
+\mathrm{Bias}[\hat{J}] &amp;= q - J \\
+\mathrm{Var}[\hat{J}] &amp;= \frac{q(1-q)}{K}\end{split}\]</div>
+<div class="math notranslate nohighlight">
+\[\mathrm{MSE}[\hat{J}]
+= \underbrace{\frac{q(1-q)}{K}}_{\text{sampling noise}}
++ \underbrace{(q - J)^2}_{\text{bias}}\]</div>
+<p>Because <code class="docutils literal notranslate"><span class="pre">fmix</span></code> and every permutation are bijections, neither step adds
+collisions of its own. The only way two different elements can become
+indistinguishable is a collision in the input hash. Write <span class="math notranslate nohighlight">\(J_h\)</span>
+for the Jaccard similarity of the sets <em>after input hashing</em>. Then
+<span class="math notranslate nohighlight">\(q \approx J_h\)</span>, and the bias is approximately <span class="math notranslate nohighlight">\(J_h - J\)</span>.
+The two terms of the error respond to different parameters:</p>
+<ul class="simple">
+<li><p>Sampling noise is random, is present at every set size, and shrinks
+with <code class="docutils literal notranslate"><span class="pre">num_perm</span></code>.</p></li>
+<li><p>Bias is systematic and does not depend on <code class="docutils literal notranslate"><span class="pre">num_perm</span></code> at all. The
+part that comes from input-hash collisions, <span class="math notranslate nohighlight">\(J_h - J\)</span>, grows
+with set size, and only a wider hash reduces it.</p></li>
+</ul>
+<p>Two caveats apply to this analysis:</p>
+<ul class="simple">
+<li><p>A family of affine maps is far smaller than the set of all orderings,
+so <span class="math notranslate nohighlight">\(q \approx J_h\)</span> is an approximation rather than an identity.
+For particular sets <span class="math notranslate nohighlight">\(q\)</span> can differ from <span class="math notranslate nohighlight">\(J_h\)</span> even when
+no hash values collide, and that part of the bias depends on the sets
+rather than on their size or the hash width. The <code class="docutils literal notranslate"><span class="pre">fmix</span></code> step exists
+to keep it small, and the experiment below shows <code class="docutils literal notranslate"><span class="pre">affine32</span></code> tracking
+the predicted value.</p></li>
+<li><p>The expectations are taken over the random choice of coefficients,
+which the seed fixes. All sketches built with the same seed share the
+same coefficients. That is what makes them comparable, but it also
+means errors of different pairs can be correlated. Positive
+correlations can make averaging estimates across pairs less effective
+than averaging independent estimates.</p></li>
+</ul>
 <p><strong>Choosing between affine32 and affine64.</strong> The scheme width <code class="docutils literal notranslate"><span class="pre">w</span></code> is
 the width of the input hash space, and that space is the scheme’s one
 capacity limit. The hash function gives every element a <code class="docutils literal notranslate"><span class="pre">w</span></code>-bit
@@ -204,9 +350,43 @@ rises above zero through no fault of the permutations. This unavoidable
 baseline is the <em>saturation floor</em>: the similarity that input-hash
 collisions alone create, and the level below which no permutation
 scheme can reach.</p>
-<p>The experiment below makes the floor visible. Two <em>disjoint</em> sets (true
-Jaccard similarity 0) of up to 10 billion simulated hash values each
-are sketched with <code class="docutils literal notranslate"><span class="pre">num_perm=128</span></code>; the dashed curve is the analytic
+<p>We can compute the floor. Recall that <span class="math notranslate nohighlight">\(J_h\)</span> is the Jaccard
+similarity of the two sets <em>after input hashing</em>, that is, the
+similarity of their fingerprint sets <span class="math notranslate nohighlight">\(h(A)\)</span> and <span class="math notranslate nohighlight">\(h(B)\)</span>.
+The sketch only ever sees fingerprints, so we are estimating
+<span class="math notranslate nohighlight">\(J_h\)</span> rather than the true similarity <span class="math notranslate nohighlight">\(J\)</span>. We therefore
+want the gap <span class="math notranslate nohighlight">\(J_h - J\)</span>, which is the bias that collisions add. For
+disjoint sets <span class="math notranslate nohighlight">\(J = 0\)</span>, and the gap is the floor itself.</p>
+<p>To find <span class="math notranslate nohighlight">\(J_h\)</span>, let <span class="math notranslate nohighlight">\(M = 2^w\)</span> be the number of possible input
+hash values, that is, the size of the space that we hash elements into.
+When we hash <span class="math notranslate nohighlight">\(n\)</span> distinct elements, we get about
+<span class="math notranslate nohighlight">\(D(n) = M\,(1 - e^{-n/M})\)</span> distinct fingerprints, fewer than
+<span class="math notranslate nohighlight">\(n\)</span> because some elements collide. We count the fingerprints the
+two sets share as
+<span class="math notranslate nohighlight">\(|h(A) \cap h(B)| = |h(A)| + |h(B)| - |h(A \cup B)|\)</span>, so the
+similarity after hashing is</p>
+<div class="math notranslate nohighlight">
+\[J_h \approx
+\frac{D(|A|) + D(|B|) - D(|A \cup B|)}{D(|A \cup B|)}\]</div>
+<p>Here we treat fingerprints as uniform random draws and use the expected
+number of distinct fingerprints. The <span class="math notranslate nohighlight">\(J_h\)</span> we predict this way is
+never below <span class="math notranslate nohighlight">\(J\)</span>: on average, collisions make sets look more
+similar.</p>
+<p>We subtract <span class="math notranslate nohighlight">\(J\)</span> to get the bias. Let <span class="math notranslate nohighlight">\(a\)</span> and <span class="math notranslate nohighlight">\(b\)</span> be
+the number of elements found only in <span class="math notranslate nohighlight">\(A\)</span> and only in <span class="math notranslate nohighlight">\(B\)</span>,
+and <span class="math notranslate nohighlight">\(i\)</span> the number found in both. For sets that are small relative
+to <span class="math notranslate nohighlight">\(M\)</span>, we predict a bias of</p>
+<div class="math notranslate nohighlight">
+\[J_h - J \approx \frac{ab + i\,(a+b)/2}{M\,(a + b + i)}\]</div>
+<p>For two disjoint sets of <span class="math notranslate nohighlight">\(n\)</span> elements each, <span class="math notranslate nohighlight">\(J = 0\)</span> and we
+can simplify the formula for <span class="math notranslate nohighlight">\(J_h\)</span> to the floor:</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}J_h &amp;\approx \frac{p}{2 - p} = \tanh\!\left(\frac{n}{2M}\right)
+\approx \frac{n}{2M} \\
+p &amp;= 1 - e^{-n/M}\end{split}\]</div>
+<p>We can see the floor in the experiment below. We sketch two <em>disjoint</em>
+sets (true Jaccard similarity 0) of up to 10 billion simulated hash
+values each with <code class="docutils literal notranslate"><span class="pre">num_perm=128</span></code>; the dashed curve is the analytic
 32-bit floor. <code class="docutils literal notranslate"><span class="pre">affine32</span></code> sits on the floor at every size – its
 permutations add no collisions of their own – while <code class="docutils literal notranslate"><span class="pre">affine64</span></code>,
 whose 64-bit fingerprints effectively never collide, reads zero
@@ -261,6 +441,21 @@ input-hash collisions that set the saturation floor
 red curve in the figure above shows the consequence: at a billion
 elements two disjoint sets measure about 0.23 – nearly twice the floor
 – and the excess bias persists at every scale.</p>
+<p>The excess can be predicted in the same way as the floor. Each legacy
+slot behaves like an independent random function onto 32 bits, so two
+slot minimums that come from different fingerprints can coincide.
+Let <span class="math notranslate nohighlight">\(M = 2^{32}\)</span> again be the number of possible input hash
+values, and take <span class="math notranslate nohighlight">\(J_h\)</span> and <span class="math notranslate nohighlight">\(p\)</span> as defined for the saturation
+floor above. For two disjoint sets of <span class="math notranslate nohighlight">\(n\)</span> elements each, the
+per-slot match probability becomes</p>
+<div class="math notranslate nohighlight">
+\[\begin{split}q_{\text{legacy}} &amp;\approx J_h + (1 - J_h)\,\tanh\!\left(\frac{p}{2}\right) \\
+&amp;\approx \frac{n}{M} \quad \text{for } n \ll M\end{split}\]</div>
+<p>which is twice the floor for small sets and about 0.21 at a billion
+elements, close to the measured 0.23. Unlike
+input-hash collisions, these extra matches are drawn independently in
+each slot, but they inflate every slot’s match probability equally, so
+increasing <code class="docutils literal notranslate"><span class="pre">num_perm</span></code> does not remove them.</p>
 <p>The affine schemes remove the bias and are also cheaper: end-to-end
 <code class="docutils literal notranslate"><span class="pre">update_batch</span></code> measures about 4x (<code class="docutils literal notranslate"><span class="pre">affine32</span></code>) and 2x (<code class="docutils literal notranslate"><span class="pre">affine64</span></code>)
 faster than legacy on x86-64 servers at <code class="docutils literal notranslate"><span class="pre">num_perm=256</span></code> – about 2x and
