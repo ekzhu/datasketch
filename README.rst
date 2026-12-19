@@ -7,11 +7,16 @@
    :alt: datasketch: Big Data Looks Small
    :width: 100%
 
-|rule|\ |downloads| |doi| |coverage|\ |rule|
+|rule|\ |pypi| |downloads| |doi| |coverage|\ |rule|
 
 .. |rule| image:: https://raw.githubusercontent.com/ekzhu/datasketch/7a4186e7e3465d9f0f90c0ba93845bce9dbc4f7c/docs/_static/badge-rule.svg?raw=true
    :alt:
-   :width: 23.4%
+   :width: 17.5%
+
+.. |pypi| image:: https://img.shields.io/pypi/v/datasketch?style=flat-square&color=2279b4&label=PyPI
+   :alt: PyPI version
+   :width: 9.8%
+   :target: https://pypi.org/project/datasketch/
 
 .. |downloads| image:: https://img.shields.io/pypi/dm/datasketch?style=flat-square&color=2279b4
    :alt: Monthly downloads
