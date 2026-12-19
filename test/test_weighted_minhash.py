@@ -390,11 +390,21 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         np.testing.assert_array_equal(arr.indices, orig_indices)
         np.testing.assert_array_equal(arr.indptr, orig_indptr)
 
-        # Narrow integer duplicate counts must not overflow before conversion to CSR.
-        coo_i8 = sp.sparse.coo_array((np.array([100, 100], dtype=np.int8), ([0, 0], [2, 2])), shape=(2, 3))
-        self.assertEqual(mg.minhash_many(coo_i8), mg.minhash_many(np.array([[0, 0, 200], [0, 0, 0]], dtype=np.float32)))
-        self.assertEqual(coo_i8.dtype, np.int8)
-        np.testing.assert_array_equal(coo_i8.data, [100, 100])
+        # Narrow integer duplicate counts must not overflow or mutate input (including on older SciPy
+        # where sparse.astype() sums duplicates in place before casting).
+        for dtype, count in ((np.uint8, 128), (np.int8, 100)):
+            weights = np.array([count, count], dtype=dtype)
+            expected_narrow = mg.minhash_many(np.array([[0, 0, 2 * count], [0, 0, 0]], dtype=np.float32))
+            for sparse_arr in (
+                sp.sparse.coo_array((weights.copy(), ([0, 0], [2, 2])), shape=(2, 3)),
+                sp.sparse.csr_array((weights.copy(), [2, 2], [0, 2, 2]), shape=(2, 3)),
+            ):
+                with self.subTest(dtype=dtype, kind=type(sparse_arr).__name__):
+                    self.assertFalse(sparse_arr.has_canonical_format)
+                    self.assertEqual(mg.minhash_many(sparse_arr), expected_narrow)
+                    self.assertEqual(sparse_arr.dtype, dtype)
+                    self.assertFalse(sparse_arr.has_canonical_format)
+                    np.testing.assert_array_equal(sparse_arr.data, [count, count])
 
         # Empty sparse arrays (0 rows or all zeros).
         for shape in ((0, 3), (2, 3)):
@@ -417,8 +427,11 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
             mg.minhash_many(sp.sparse.csr_array(np.array([[1.0, np.nan, 2.0]], dtype=np.float64)))
 
         # Invalid rank, column count, and unsupported container types.
-        with self.assertRaisesRegex(ValueError, "two dimensions"):
-            mg.minhash_many(sp.sparse.csr_array(np.array([1.0, 0.0, 2.0], dtype=np.float32)))
+        # SciPy < 1.13 promotes 1D input in csr_array(...) to shape (1, n), so guard the 1D check.
+        arr_1d = sp.sparse.csr_array(np.array([1.0, 0.0, 2.0], dtype=np.float32))
+        if arr_1d.ndim == 1:
+            with self.assertRaisesRegex(ValueError, "two dimensions"):
+                mg.minhash_many(arr_1d)
         with self.assertRaisesRegex(ValueError, "Input dimension mismatch"):
             mg.minhash_many(sp.sparse.csr_array((1, 4), dtype=np.float32))
         with self.assertRaises(TypeError):

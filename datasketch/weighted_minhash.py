@@ -256,17 +256,18 @@ class WeightedMinHashGenerator:
         if X.shape[1] != self.dim:
             raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
 
-        # COO to CSR sums duplicate entries in the input dtype. Cast first
-        # so narrow integer counts cannot overflow during conversion.
+        # Cast a copied COO buffer's data array before converting to CSR: on
+        # older SciPy (e.g. 1.10.1), X.astype() sums duplicates in place in the
+        # input dtype first, overflowing narrow integers and mutating X.
         if is_sparse:
-            if _narrows_to_float32(X):
-                source = X if X.format in ("coo", "csr", "csc") else X.tocoo(copy=False)
-                if np.any(source.data < 0):
-                    # Check logical weights before rounding away a negative sum.
-                    source = source.copy()
-                    source.sum_duplicates()
-                    _validate_nonnegative_weights(source.data)
-            X = X.astype(np.float32, copy=True).tocsr()
+            coo = X.tocoo(copy=True)
+            if _narrows_to_float32(coo) and np.any(coo.data < 0):
+                # Check logical weights before rounding away a negative sum.
+                source = coo.copy()
+                source.sum_duplicates()
+                _validate_nonnegative_weights(source.data)
+            coo.data = coo.data.astype(np.float32, copy=False)
+            X = coo.tocsr()
         else:
             if _narrows_to_float32(X):
                 _validate_nonnegative_weights(X)
