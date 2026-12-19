@@ -295,10 +295,20 @@ baseline is the *saturation floor*: the similarity that input-hash
 collisions alone create, and the level below which no permutation
 scheme can reach.
 
-The floor can be computed. Let :math:`M = 2^w` be the number of
-possible input hash values, that is, the size of the space that elements
-are hashed into. Hashing :math:`n` distinct elements produces about
-:math:`D(n) = M\,(1 - e^{-n/M})` distinct fingerprints, and
+We can compute the floor. Recall that :math:`J_h` is the Jaccard
+similarity of the two sets *after input hashing*, that is, the
+similarity of their fingerprint sets :math:`h(A)` and :math:`h(B)`.
+The sketch only ever sees fingerprints, so we are estimating
+:math:`J_h` rather than the true similarity :math:`J`. We therefore
+want the gap :math:`J_h - J`, which is the bias that collisions add. For
+disjoint sets :math:`J = 0`, and the gap is the floor itself.
+
+To find :math:`J_h`, let :math:`M = 2^w` be the number of possible input
+hash values, that is, the size of the space that we hash elements into.
+When we hash :math:`n` distinct elements, we get about
+:math:`D(n) = M\,(1 - e^{-n/M})` distinct fingerprints, fewer than
+:math:`n` because some elements collide. We count the fingerprints the
+two sets share as
 :math:`|h(A) \cap h(B)| = |h(A)| + |h(B)| - |h(A \cup B)|`, so the
 similarity after hashing is
 
@@ -307,25 +317,22 @@ similarity after hashing is
    J_h \approx
    \frac{D(|A|) + D(|B|) - D(|A \cup B|)}{D(|A \cup B|)}
 
-This is a prediction of the model, which treats fingerprints as uniform
-random draws and replaces each count with its expected value. The
-predicted :math:`J_h` is never below :math:`J`: on average, collisions
-make sets look more similar. A particular pair of sets can go the other
-way, because a collision between two shared elements shrinks the
-intersection. For example, ``sha1_hash32`` maps ``b'35097'`` and
-``b'40686'`` to the same value. If both sets contain those two elements
-and one set has one more, :math:`J = 2/3` but :math:`J_h = 1/2`.
+Here we treat fingerprints as uniform random draws and use the expected
+number of distinct fingerprints. The :math:`J_h` we predict this way is
+never below :math:`J`: on average, collisions make sets look more
+similar.
 
-For sets that are small relative to :math:`M`, with
-:math:`a = |A \setminus B|`, :math:`b = |B \setminus A|` and
-:math:`i = |A \cap B|`, the predicted shift is
+We subtract :math:`J` to get the bias. Let :math:`a` and :math:`b` be
+the number of elements found only in :math:`A` and only in :math:`B`,
+and :math:`i` the number found in both. For sets that are small relative
+to :math:`M`, we predict a bias of
 
 .. math::
 
    J_h - J \approx \frac{ab + i\,(a+b)/2}{M\,(a + b + i)}
 
-For two disjoint sets of :math:`n` elements each, the general formula
-simplifies to
+For two disjoint sets of :math:`n` elements each, :math:`J = 0` and we
+can simplify the formula for :math:`J_h` to the floor:
 
 .. math::
 
@@ -333,9 +340,9 @@ simplifies to
    \approx \frac{n}{2M} \\
    p &= 1 - e^{-n/M}
 
-The experiment below makes the floor visible. Two *disjoint* sets (true
-Jaccard similarity 0) of up to 10 billion simulated hash values each
-are sketched with ``num_perm=128``; the dashed curve is the analytic
+We can see the floor in the experiment below. We sketch two *disjoint*
+sets (true Jaccard similarity 0) of up to 10 billion simulated hash
+values each with ``num_perm=128``; the dashed curve is the analytic
 32-bit floor. ``affine32`` sits on the floor at every size -- its
 permutations add no collisions of their own -- while ``affine64``,
 whose 64-bit fingerprints effectively never collide, reads zero
