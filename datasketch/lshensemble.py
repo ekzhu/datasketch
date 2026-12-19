@@ -84,9 +84,9 @@ class MinHashLSHEnsemble:
             `basename` is an optional property whose value will be used as the prefix to
             stored keys. If this is not set, a random string will be generated instead. If you
             set this, you will be responsible for ensuring there are no key collisions.
-        prepickle (Optional[bool]): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+        prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle
+            them on query. Use only with trusted storage. Defaults to False, which
+            requires bytes keys for external storage.
 
     Note:
         Using more partitions (`num_part`) leads to better accuracy, at the

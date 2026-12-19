@@ -35,9 +35,9 @@ class AsyncMinHashLSH:
     :param dict storage_config: New type of storage service - aiomongo - to use for storing
                                 hashtables and keys are implemented.
                                 If storage_config is None aiomongo storage will be used.
-    :param prepickle (bool, optional): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+    :param prepickle (bool, optional): If True, pickle keys on insertion and unpickle
+            them on query. Use only with trusted storage. Defaults to False, which
+            requires bytes keys.
     For example usage see :ref:`minhash_lsh_async`.
 
     Example of supported storage configuration:
@@ -70,7 +70,7 @@ class AsyncMinHashLSH:
         self._num_perm = num_perm
         self._weights = weights
         self._params = params
-        self.prepickle = storage_config["type"] == "aioredis" if prepickle is None else prepickle
+        self.prepickle = False if prepickle is None else prepickle
         self._require_bytes_keys = not self.prepickle
 
         if self._threshold > 1.0 or self._threshold < 0.0:

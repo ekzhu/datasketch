@@ -209,13 +209,25 @@ environment. The Redis storage option can be configured using:
         }
     )
 
+New Redis clients use byte keys by default, including AsyncMinHashLSH and
+MinHashLSHEnsemble. Opening an index that used pickled keys with this default
+returns the serialized bytes. Passing the original key to a lookup or
+deletion can then miss its entry. Existing pickled index objects retain
+their original ``prepickle`` setting.
+
+To migrate, rebuild from the original records with byte keys under a new
+``basename``. Verify queries, membership and deletion before switching all
+readers and writers together. Use ``prepickle=True`` only with trusted storage
+and supported key types. Keep the same setting across clients sharing an
+index.
+
 To insert a large number of MinHashes in sequence, it is advisable to use
 an insertion session. This reduces the number of network calls during
 bulk insertion.
 
 .. code:: python
 
-      data_list = [("m1", m1), ("m2", m2), ("m3", m3)]
+      data_list = [(b"m1", m1), (b"m2", m2), (b"m3", m3)]
 
       with lsh.insertion_session() as session:
          for key, minhash in data_list:
@@ -422,11 +434,11 @@ The Asynchronous MongoDB storage option can be configured using:
             m1.update('a'.encode('utf8'))
             m2 = MinHash(16)
             m2.update('b'.encode('utf8'))
-            await lsh.insert('a', m1)
-            await lsh.insert('b', m2)
+            await lsh.insert(b'a', m1)
+            await lsh.insert(b'b', m2)
             print(await lsh.query(m1))
             print(await lsh.query(m2))
-            lsh.close()
+            await lsh.close()
 
 * Context Manager style:
 
@@ -443,8 +455,8 @@ The Asynchronous MongoDB storage option can be configured using:
                 m1.update('a'.encode('utf8'))
                 m2 = MinHash(16)
                 m2.update('b'.encode('utf8'))
-                await lsh.insert('a', m1)
-                await lsh.insert('b', m2)
+                await lsh.insert(b'a', m1)
+                await lsh.insert(b'b', m2)
                 print(await lsh.query(m1))
                 print(await lsh.query(m2))
 
@@ -480,62 +492,30 @@ If you want to pass additional params to the `Mongo client <https://pymongo.read
             }
     }
 
-To build an index over a large number of MinHashes with an asynchronous
-insertion session:
+Use the same byte keys for insertion and deletion. Await the operations
+inside each session so its buffer flushes on exit:
 
 .. code:: python
 
-    from datasketch.aio import AsyncMinHashLSH
+    import asyncio
     from datasketch import MinHash
-
-    def chunk(it, size):
-        it = iter(it)
-        return iter(lambda: tuple(islice(it, size)), ())
-
-    _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
-    seq = frozenset(chain((''.join(s) for s in _chunked_str), ('aahhb', 'aahh', 'aahhc', 'aac', 'kld', 'bhg', 'kkd', 'yow', 'ppi', 'eer')))
-    objs = [MinHash(16) for _ in range(len(seq))]
-    for e, obj in zip(seq, objs):
-        for i in e:
-            obj.update(i.encode('utf-8'))
-    data = [(e, m) for e, m in zip(seq, objs)]
-
-    _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
-    async def func():
-        async with AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16) as lsh:
-            async with lsh.insertion_session(batch_size=1000) as session:
-                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
-            await asyncio.gather(*fs)
-
-To bulk-remove keys with an asynchronous delete session:
-
-.. code:: python
-
     from datasketch.aio import AsyncMinHashLSH
-    from datasketch import MinHash
 
-    def chunk(it, size):
-        it = iter(it)
-        return iter(lambda: tuple(islice(it, size)), ())
-
-    _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
-    seq = frozenset(chain((''.join(s) for s in _chunked_str), ('aahhb', 'aahh', 'aahhc', 'aac', 'kld', 'bhg', 'kkd', 'yow', 'ppi', 'eer')))
-    objs = [MinHash(16) for _ in range(len(seq))]
-    for e, obj in zip(seq, objs):
-        for i in e:
-            obj.update(i.encode('utf-8'))
-    data = [(e, m) for e, m in zip(seq, objs)]
-
-    _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
-    async def func():
-        async with AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16) as lsh:
+    async def main():
+        storage = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+        records = {b"doc-1": b"red apple", b"doc-2": b"green apple"}
+        async with AsyncMinHashLSH(storage_config=storage, threshold=0.5, num_perm=16) as lsh:
             async with lsh.insertion_session(batch_size=1000) as session:
-                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
-            await asyncio.gather(*fs)
+                for key, text in records.items():
+                    sketch = MinHash(num_perm=16)
+                    sketch.update_batch(text.split())
+                    await session.insert(key, sketch)
 
-            async with lsh.delete_session(batch_size=3) as session:
-                fs = (session.remove(key) for key in keys_to_remove)
-                await asyncio.gather(*fs)
+            async with lsh.delete_session(batch_size=1000) as session:
+                for key in records:
+                    await session.remove(key)
+
+    asyncio.run(main())
 
 For `AsyncMinHashLSH` with redis, put your redis configurations in the storage config under the key `redis`.
 
