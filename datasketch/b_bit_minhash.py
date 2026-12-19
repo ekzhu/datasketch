@@ -9,14 +9,50 @@ import struct
 
 import numpy as np
 
-from datasketch.minhash import _SCHEME_CODES, _SCHEME_CODES_INV, _SCHEME_LEGACY, _VALID_SCHEMES
+from datasketch.minhash import (
+    _SCHEME_AFFINE32,
+    _SCHEME_CODES,
+    _SCHEME_CODES_INV,
+    _SCHEME_LEGACY,
+    _VALID_SCHEMES,
+)
+
+# Odd multipliers (golden ratio) used to spread every bit of an affine min
+# hash value into the top bits before the b bits are taken.
+_MIX32 = np.uint64(0x9E3779B1)
+_MIX64 = np.uint64(0x9E3779B97F4A7C15)
+
+
+def _b_bits(hashvalues, b, scheme):
+    """Return b bits of each min hash value as uint32.
+
+    Under the legacy scheme, ``(a * h + c) % p`` with a prime ``p``, the
+    lowest bits are as random as any. Under the affine schemes, ``(a * h + c)
+    mod 2**w`` with an odd ``a``, the lowest b bits depend only on the lowest
+    b bits of ``h``, so for small sets two different minima would agree on
+    every permutation or on none. Multiply by a fixed odd constant and keep
+    the top b bits instead, which depend on all the bits of the value.
+    """
+    if scheme == _SCHEME_LEGACY:
+        return np.bitwise_and(hashvalues, (1 << b) - 1).astype(np.uint32)
+    if b == 0:
+        return np.zeros(len(hashvalues), dtype=np.uint32)
+    hv = np.asarray(hashvalues, dtype=np.uint64)
+    if scheme == _SCHEME_AFFINE32:
+        mixed = (hv * _MIX32) & np.uint64(0xFFFFFFFF)
+        return (mixed >> np.uint64(32 - b)).astype(np.uint32)
+    # uint64 multiplication wraps modulo 2**64, as intended.
+    mixed = hv * _MIX64
+    return (mixed >> np.uint64(64 - b)).astype(np.uint32)
 
 
 class bBitMinHash:
     """b-bit MinHash of an existing :class:`datasketch.MinHash`.
 
     b-bit MinHash reduces storage by keeping only the lowest `b` bits of
-    each minimum hash value, at some loss of accuracy. It supports
+    each minimum hash value, at some loss of accuracy. (Under the affine
+    permutation schemes, whose lowest bits are weak, it keeps `b` bits of a
+    mixed copy of each value instead.) It supports
     :meth:`jaccard` and pickle serialization, but cannot be updated with
     new values and cannot be used with the LSH indexes. See `b-Bit Minwise
     Hashing <http://research.microsoft.com/pubs/120078/wfc0398-liPS.pdf>`_
@@ -55,14 +91,13 @@ class bBitMinHash:
             raise ValueError("b must be an integer in [0, 32]")
         if r > 1.0:
             raise ValueError("r must be a float in [0.0, 1.0]")
-        bmask = (1 << b) - 1
-        self.hashvalues = np.bitwise_and(minhash.hashvalues, bmask).astype(np.uint32)
         self.seed = minhash.seed
         # Requiring the attribute (rather than assuming a default) keeps a
         # sketch type without a scheme from being silently mislabeled.
         self.scheme = minhash.scheme
         if self.scheme not in _VALID_SCHEMES:
             raise ValueError("scheme must be one of %s, got %r" % (", ".join(_VALID_SCHEMES), self.scheme))
+        self.hashvalues = _b_bits(minhash.hashvalues, b, self.scheme)
         self.b = b
         self.r = r
 
