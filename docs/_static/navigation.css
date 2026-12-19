@@ -1,0 +1,11 @@
+/* Keep the theme's project name and home link on desktop and mobile. */
+.wy-side-nav-search > a.icon-home::before,
+.wy-nav-top > a::before {
+  content: "";
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-right: .5rem;
+  vertical-align: middle;
+  background: url("datasketch-mark.svg") center / contain no-repeat;
+}

@@ -3,29 +3,34 @@
 |datasketch: Big Data Looks Small|
 ==================================
 
-.. |datasketch: Big Data Looks Small| image:: https://raw.githubusercontent.com/ekzhu/datasketch/ca54793372451fe54d715abe01ae167a8daa57f1/docs/_static/datasketch.svg
+.. |datasketch: Big Data Looks Small| image:: https://raw.githubusercontent.com/ekzhu/datasketch/7a4186e7e3465d9f0f90c0ba93845bce9dbc4f7c/docs/_static/datasketch.svg
    :alt: datasketch: Big Data Looks Small
    :width: 100%
 
-|rule|\ |downloads|\ |doi|\ |coverage|\ |rule|
+|rule|\ |pypi| |downloads| |doi| |coverage|\ |rule|
 
-.. |rule| image:: https://raw.githubusercontent.com/ekzhu/datasketch/748017ae56aced81aab51987656425128116ab10/docs/_static/badge-rule.svg?raw=true
+.. |rule| image:: https://raw.githubusercontent.com/ekzhu/datasketch/7a4186e7e3465d9f0f90c0ba93845bce9dbc4f7c/docs/_static/badge-rule.svg?raw=true
    :alt:
-   :width: 13%
+   :width: 17.5%
 
-.. |downloads| image:: https://static.pepy.tech/badge/datasketch/month
+.. |pypi| image:: https://img.shields.io/pypi/v/datasketch?style=flat-square&color=2279b4&label=PyPI
+   :alt: PyPI version
+   :width: 9.8%
+   :target: https://pypi.org/project/datasketch/
+
+.. |downloads| image:: https://img.shields.io/pypi/dm/datasketch?style=flat-square&color=2279b4
    :alt: Monthly downloads
-   :width: 22%
+   :width: 16.6%
    :target: https://pepy.tech/project/datasketch
 
-.. |doi| image:: https://zenodo.org/badge/DOI/10.5281/zenodo.598238.svg?raw=true
+.. |doi| image:: https://img.shields.io/badge/DOI-10.5281%2Fzenodo.598238-2279b4?style=flat-square
    :alt: DOI 10.5281/zenodo.598238
-   :width: 30%
+   :width: 21.7%
    :target: https://zenodo.org/doi/10.5281/zenodo.598238
 
-.. |coverage| image:: https://codecov.io/gh/ekzhu/datasketch/branch/master/graph/badge.svg?raw=true
+.. |coverage| image:: https://img.shields.io/codecov/c/github/ekzhu/datasketch/master?style=flat-square&color=2279b4&label=coverage
    :alt: Test coverage
-   :width: 22%
+   :width: 11.7%
    :target: https://codecov.io/gh/ekzhu/datasketch
 
 **datasketch** is a Python library for finding near duplicates, comparing
