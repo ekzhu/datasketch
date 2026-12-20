@@ -2,24 +2,13 @@ name: PR label trigger
 
 on:
   pull_request:
-    types: [opened, edited, reopened, ready_for_review]
+    types: [opened, edited, reopened, ready_for_review, synchronize]
 
 permissions: {}
 
 jobs:
-  metadata:
-    if: github.event.action != 'edited' || github.event.changes.title != null
+  notify:
     runs-on: ubuntu-latest
     steps:
-      - name: Write PR number metadata
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          printf '{"number":%s}\n' "$PR_NUMBER" > pr-metadata.json
-      - name: Upload PR metadata
-        uses: actions/upload-artifact@v7
-        with:
-          name: pr-metadata
-          path: pr-metadata.json
-          retention-days: 1
-          if-no-files-found: error
+      # The default-branch workflow reads the PR metadata from the API.
+      - run: echo "PR metadata available"
