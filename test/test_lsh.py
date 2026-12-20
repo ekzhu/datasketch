@@ -30,6 +30,24 @@ def second_band_hash(data):
 
 
 class TestMinHashLSH(unittest.TestCase):
+    def test_redis_rejects_empty_raw_key_before_insert(self):
+        config = {"type": "redis", "redis": {}}
+        sketch = MinHash(num_perm=8)
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config, prepickle=False)
+            with self.assertRaisesRegex(ValueError, "nonempty"):
+                lsh.insert(b"", sketch)
+            with self.assertRaisesRegex(ValueError, "nonempty"):
+                lsh._insert(b"", sketch, check_duplication=False, buffer=True)
+            self.assertNotIn(b"", lsh)
+            self.assertEqual(lsh.query(sketch), [])
+            lsh.insert(b"\x00", sketch)
+            self.assertEqual(lsh.query(sketch), [b"\x00"])
+
+            pickled = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config, prepickle=True)
+            pickled.insert(b"", sketch)
+            self.assertEqual(pickled.query(sketch), [b""])
+
     def test_init_rejects_nonpositive_rows(self):
         for params in [(2, 0), (2, -1), (8, -1)]:
             with self.subTest(params=params), self.assertRaisesRegex(ValueError, "rows"):

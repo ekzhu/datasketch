@@ -281,12 +281,12 @@ class AsyncMinHashLSH:
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
                 "Either pass bytes keys or use prepickle=True for automatic serialization."
             )
-        if self.prepickle:
-            key = pickle.dumps(key)
-        elif self._storage_config["type"] == "aioredis" and not key:
+        if self._require_bytes_keys and self._storage_config["type"] == "aioredis" and not key:
             # The Redis list name is the lookup hash name plus the raw key.
             raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
         self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
+        if self.prepickle:
+            key = pickle.dumps(key)
 
         # `key` is already pickled at this point under prepickle=True; call the
         # storage primitive directly so we don't re-pickle through has_key().
