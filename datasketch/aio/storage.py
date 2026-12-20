@@ -327,6 +327,7 @@ if redis is not None and RedisStorage is not None:
     class AsyncRedisBuffer(redis.client.Pipeline):
         def __init__(self, connection_pool, response_callbacks, transaction, buffer_size, shard_hint=None):
             self._buffer_size = buffer_size
+            self._flush_lock = asyncio.Lock()
             super(AsyncRedisBuffer, self).__init__(
                 connection_pool, response_callbacks, transaction, shard_hint=shard_hint
             )
@@ -340,9 +341,12 @@ if redis is not None and RedisStorage is not None:
             self._buffer_size = value
 
         async def execute_command(self, *args, **kwargs):
-            if len(self.command_stack) >= self._buffer_size:
-                await self.execute()
-            await super(AsyncRedisBuffer, self).execute_command(*args, **kwargs)
+            # execute() clears the command stack when it finishes, so commands
+            # queued by concurrent inserts while it runs would be dropped.
+            async with self._flush_lock:
+                if len(self.command_stack) >= self._buffer_size:
+                    await self.execute()
+                await super(AsyncRedisBuffer, self).execute_command(*args, **kwargs)
 
     class AsyncRedisStorage(RedisStorage):
         def __init__(self, config, name=None):
@@ -362,6 +366,16 @@ if redis is not None and RedisStorage is not None:
 
         async def close(self):
             await self._redis.aclose()
+
+        @property
+        def batch_size(self):
+            return self._buffer_size
+
+        @batch_size.setter
+        def batch_size(self, value):
+            # Sessions set batch_size, but the Redis pipeline flushes on buffer_size.
+            self._buffer_size = value
+            self._buffer.buffer_size = value
 
         @property
         def initialized(self):
@@ -452,7 +466,10 @@ if redis is not None and RedisStorage is not None:
             # To avoid broken pipes, recreate the connection
             # objects upon emptying the buffer
             await self._redis.aclose()
+            buffer_size = self._buffer_size
             self.__init__(self.config, name=self._name)
+            # __init__ resets the buffer size, so keep the session's batch size.
+            self.batch_size = buffer_size
 
     class AsyncRedisSetStorage(UnorderedStorage, AsyncRedisListStorage):
         @staticmethod
