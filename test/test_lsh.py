@@ -30,6 +30,11 @@ def second_band_hash(data):
 
 
 class TestMinHashLSH(unittest.TestCase):
+    def test_init_rejects_nonpositive_rows(self):
+        for params in [(2, 0), (2, -1), (8, -1)]:
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "rows"):
+                MinHashLSH(num_perm=16, params=params)
+
     def test_init(self):
         lsh = MinHashLSH(threshold=0.8)
         self.assertTrue(lsh.is_empty())
