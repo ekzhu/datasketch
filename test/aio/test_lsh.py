@@ -752,9 +752,15 @@ async def test_redis_list_storage_remove_val(buffer):
         await remove_val(b"a")
         await remove_val(b"b")
         assert await storage.get(b"k") == []
-        if not buffer:
-            # Removing the final entry also drops the key.
-            assert b"k" not in await storage.keys()
+        assert b"k" not in await storage.keys()
+        assert not await storage.has_key(b"k")
+        if buffer:
+            await storage.insert(b"k", b"old", buffer=True)
+            await storage.remove_val(b"k", b"old", buffer=True)
+            await storage.insert(b"k", b"new", buffer=True)
+            await storage.empty_buffer()
+            assert await storage.has_key(b"k")
+            assert await storage.get(b"k") == [b"new"]
     finally:
         await storage.close()
         await _clear_redis()

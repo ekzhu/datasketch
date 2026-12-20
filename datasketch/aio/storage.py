@@ -402,7 +402,7 @@ if redis is not None and RedisStorage is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                await self._buffer.lrem(redis_key, 1, val)
+                await self._buffer.eval(self._REMOVE_LIST_VALUE, 2, redis_key, self._name, val, key)
             else:
                 await self._redis.lrem(redis_key, 1, val)
                 if not await self._redis.exists(redis_key):  # type: ignore

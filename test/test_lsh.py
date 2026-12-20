@@ -530,9 +530,8 @@ class TestRedisListStorageRemoveVal(unittest.TestCase):
         remove_val(b"a")
         remove_val(b"b")
         self.assertEqual(storage.get(b"k"), [])
-        if not buffer:
-            # Removing the final entry also drops the key.
-            self.assertNotIn(b"k", storage.keys())
+        self.assertNotIn(b"k", storage.keys())
+        self.assertFalse(storage.has_key(b"k"))
 
     def test_remove_val(self):
         self._check_remove_val(buffer=False)

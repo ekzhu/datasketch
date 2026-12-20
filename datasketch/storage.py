@@ -975,6 +975,15 @@ if redis is not None:
             self._buffer_size = value
             self._buffer.buffer_size = value
 
+        # In a pipeline the client cannot inspect the list until after the
+        # flush. Remove its directory entry in the same Redis operation.
+        _REMOVE_LIST_VALUE = """
+            redis.call('LREM', KEYS[1], 1, ARGV[1])
+            if redis.call('EXISTS', KEYS[1]) == 0 then
+                redis.call('HDEL', KEYS[2], ARGV[2])
+            end
+        """
+
         def redis_key(self, key):
             if isinstance(key, str):
                 key = key.encode("utf8")
@@ -1077,7 +1086,7 @@ if redis is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                self._buffer.lrem(redis_key, 1, val)
+                self._buffer.eval(self._REMOVE_LIST_VALUE, 2, redis_key, self._name, val, key)
             else:
                 self._redis.lrem(redis_key, 1, val)
                 if not self._redis.exists(redis_key):
