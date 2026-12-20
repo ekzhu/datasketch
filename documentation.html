@@ -151,6 +151,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.insertion_session"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.insertion_session()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.delete_session"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.delete_session()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.query"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.query()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.query_many"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.query_many()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.has_key"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.has_key()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.remove"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.remove()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.clear"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.clear()</span></code></a></li>
@@ -1755,6 +1756,14 @@ from index.</p>
 <dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH.query">
 <span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">query</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">minhash</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH.query"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH.query" title="Link to this definition"></a></dt>
 <dd><p>See <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch.MinHashLSH"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHashLSH</span></code></a>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH.query_many">
+<span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">query_many</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">minhashes</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">batch_size</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">100</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH.query_many"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH.query_many" title="Link to this definition"></a></dt>
+<dd><p>Return one candidate list per input sketch, in input order.</p>
+<p>At most batch_size queries run concurrently. Each query can issue
+one request per band. On failure, stop before starting another batch.</p>
 </dd></dl>
 
 <dl class="py method">

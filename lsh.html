@@ -441,6 +441,9 @@ in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
 for clustering tasks,
 and maximize the throughput of your service.</p>
 <p>We currently provide asynchronous MongoDB storage (<em>python motor package</em>) and Redis storage.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">await</span> <span class="pre">lsh.query_many(sketches,</span> <span class="pre">batch_size=10)</span></code> to retrieve one candidate
+list per sketch in input order. This limits concurrent queries to ten.
+Each query still reads its bands concurrently.</p>
 <p>For sharing across different Python
 processes see <a class="reference internal" href="#minhash-lsh-at-scale"><span class="std std-ref">MinHash LSH at scale</span></a>.</p>
 <p>Use <code class="docutils literal notranslate"><span class="pre">await</span> <span class="pre">lsh.clear()</span></code> to empty a named index before rebuilding it.
