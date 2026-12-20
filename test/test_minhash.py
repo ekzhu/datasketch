@@ -137,6 +137,57 @@ class TestMinHash(unittest.TestCase):
         self.assertTrue(np.array_equal(m1.hashvalues, m3.hashvalues))
 
 
+def test_update_batch_limits_cpu_blocks(monkeypatch):
+    m = minhash.MinHash(num_perm=16)
+    block_bytes = 2 * m.hashvalues.nbytes
+    monkeypatch.setattr(minhash, "_CPU_BLOCK_BYTES", block_bytes)
+    convert = m._hash_input_array
+    sizes = []
+
+    def record_block(values):
+        sizes.append(len(values))
+        return convert(values)
+
+    monkeypatch.setattr(m, "_hash_input_array", record_block)
+    m.update_batch(str(i).encode() for i in range(5))
+    assert sizes == [2, 2, 1]
+
+
+@pytest.mark.parametrize("scheme", ["legacy", "affine32", "affine64"])
+@pytest.mark.parametrize("count", [0, 1, 3, 4, 5, 9])
+def test_update_batch_block_boundaries(monkeypatch, scheme, count):
+    m = minhash.MinHash(num_perm=16, scheme=scheme)
+    m.update(b"prior")
+    expected = m.copy()
+    monkeypatch.setattr(minhash, "_CPU_BLOCK_BYTES", 4 * m.hashvalues.nbytes)
+    tokens = [str(i).encode() for i in range(count)]
+    for token in tokens:
+        expected.update(token)
+    m.update_batch(iter(tokens))
+    np.testing.assert_array_equal(m.hashvalues, expected.hashvalues)
+
+
+def test_update_batch_late_failure(monkeypatch):
+    m = minhash.MinHash(num_perm=16, hashfunc=int)
+    m.update(42)
+    before = m.hashvalues.copy()
+    monkeypatch.setattr(minhash, "_CPU_BLOCK_BYTES", 1)
+
+    def broken_input():
+        yield 1
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        m.update_batch(broken_input())
+    np.testing.assert_array_equal(m.hashvalues, before)
+    with pytest.raises(ValueError, match="out of range"):
+        m.update_batch([1, 2**32])
+    np.testing.assert_array_equal(m.hashvalues, before)
+    with pytest.raises(ValueError, match="invalid literal"):
+        m.update_batch([1, "bad"])
+    np.testing.assert_array_equal(m.hashvalues, before)
+
+
 @pytest.mark.parametrize("scheme", ["legacy", "affine32", "affine64"])
 @pytest.mark.parametrize("lengths", [(1, 128), (4, 8)])
 def test_bbit_jaccard_requires_equal_lengths(scheme, lengths):

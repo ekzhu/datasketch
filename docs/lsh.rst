@@ -405,6 +405,12 @@ We currently provide asynchronous MongoDB storage (*python motor package*) and R
 For sharing across different Python
 processes see :ref:`minhash_lsh_at_scale`.
 
+Use ``await lsh.clear()`` to empty a named index before rebuilding it.
+Finish all sessions and stop other clients using the same basename first.
+Clearing is not atomic. Retry an interrupted clear before resuming use.
+Use dedicated MongoDB collections for each table. A fixed ``collection_name``
+cannot isolate indexes and is rejected by this operation.
+
 The Asynchronous MongoDB storage option can be configured using:
 
 * Usual way:
@@ -479,6 +485,10 @@ If you want to pass additional params to the `Mongo client <https://pymongo.read
                 }
             }
     }
+
+Use ``await lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered writes before checking the count.
 
 To build an index over a large number of MinHashes with an asynchronous
 insertion session:

@@ -241,7 +241,8 @@ class AsyncMinHashLSH:
         Redis delete sessions use ``EVAL`` to remove empty buckets when the
         buffer flushes. Finish the session before querying the index.
 
-        :param int batch_size: the size of chunks to use in delete_session mode (default=10000).
+        :param int batch_size: Buffer limit per table. Redis counts pipeline
+            commands and MongoDB counts documents (default 10000).
 
         :return: datasketch.aio.lsh.AsyncMinHashLSHDeleteSession
 
@@ -336,6 +337,17 @@ class AsyncMinHashLSH:
 
         await self.keys.remove(key, buffer=buffer)
 
+    async def clear(self) -> None:
+        """Remove this index's buckets and keys so it can be reused.
+
+        Finish write sessions and stop concurrent access first. This operation
+        is not atomic. Retry after a failure before using the index again.
+        """
+        for table in self.hashtables:
+            await table._clear()
+        await self.keys._clear()
+        self._minhash_scheme = None
+
     async def is_empty(self):
         """See :class:`datasketch.MinHashLSH`."""
         for t in self.hashtables:
@@ -362,6 +374,10 @@ class AsyncMinHashLSH:
         if self.prepickle:
             return {pickle.loads(key) for key in candidates}
         return candidates
+
+    async def count(self) -> int:
+        """Return the number of stored key records, excluding pending writes."""
+        return await self.keys.size()
 
     async def get_counts(self):
         """See :class:`datasketch.MinHashLSH`."""
