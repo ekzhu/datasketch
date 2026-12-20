@@ -205,7 +205,10 @@ class AsyncMinHashLSH:
         await self._insert(key, minhash, check_duplication=check_duplication, buffer=False)
 
     def insertion_session(self, batch_size=10000):
-        """Create a asynchronous context manager for fast insertion in index.
+        """Create an asynchronous context manager for batch insertion.
+
+        Duplicate checks include keys submitted in this session. The session
+        keeps their serialized keys in memory until it flushes on close.
 
         :param int batch_size: the size of chunks to use in insert_session mode (default=10000).
 
@@ -267,7 +270,7 @@ class AsyncMinHashLSH:
         """
         return AsyncMinHashLSHDeleteSession(self, batch_size=batch_size)
 
-    async def _insert(self, key, minhash, check_duplication=True, buffer=False):
+    async def _insert(self, key, minhash, check_duplication=True, buffer=False, pending_keys=None):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
         self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
@@ -284,6 +287,13 @@ class AsyncMinHashLSH:
         if check_duplication and await self.keys.has_key(key):
             raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
+
+        # Check and reserve together after the storage lookup, before yielding
+        # to concurrent inserts. Unchecked writes still count for later checks.
+        if pending_keys is not None:
+            if check_duplication and key in pending_keys:
+                raise ValueError("The given key already exists")
+            pending_keys.add(key)
 
         fs = chain(
             (self.keys.insert(key, *Hs, buffer=buffer),),
@@ -385,6 +395,7 @@ class AsyncMinHashLSHInsertionSession:
     def __init__(self, lsh: AsyncMinHashLSH, batch_size: int):
         self.lsh = lsh
         self.lsh.batch_size = batch_size
+        self._pending_keys = set()
 
     async def __aenter__(self):
         return self
@@ -395,10 +406,13 @@ class AsyncMinHashLSHInsertionSession:
     async def close(self):
         fs = chain((self.lsh.keys.empty_buffer(),), (hashtable.empty_buffer() for hashtable in self.lsh.hashtables))
         await asyncio.gather(*fs)
+        self._pending_keys.clear()
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""
-        await self.lsh._insert(key, minhash, check_duplication=check_duplication, buffer=True)
+        await self.lsh._insert(
+            key, minhash, check_duplication=check_duplication, buffer=True, pending_keys=self._pending_keys
+        )
 
 
 class AsyncMinHashLSHDeleteSession:
