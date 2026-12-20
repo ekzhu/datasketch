@@ -4,6 +4,7 @@ import pickle
 import random
 import string
 from itertools import chain, islice
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
@@ -68,6 +69,18 @@ def storage_config(request):
     return request.param
 
 
+async def test_mongo_flush_error_closes_client(monkeypatch):
+    from datasketch.aio.storage import AsyncMongoListStorage
+
+    client = Mock()
+    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", Mock(return_value=client))
+    storage = AsyncMongoListStorage({"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}})
+    storage._buffer.execute = AsyncMock(side_effect=OSError("flush"))
+    with pytest.raises(OSError, match="flush"):
+        await storage.close()
+    client.close.assert_called_once()
+
+
 class TestAsyncMinHashLSH:
     @pytest.fixture(autouse=True)
     async def cleanup(self, storage_config):
@@ -91,6 +104,20 @@ class TestAsyncMinHashLSH:
             b2, r2 = lsh.b, lsh.r
         assert b1 < b2
         assert r1 > r2
+
+    async def test_reopen(self, storage_config):
+        lsh = AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16)
+        sketch = MinHash(num_perm=16)
+        sketch.update(b"data")
+        async with lsh:
+            original_keys = lsh.keys
+            await lsh.insert(b"key", sketch)
+
+        async with lsh:
+            assert lsh.keys is not original_keys
+            assert await lsh.query(sketch) == [b"key"]
+            await lsh.remove(b"key")
+            assert not await lsh.has_key(b"key")
 
     async def test__H(self, storage_config):
         for _l in range(2, 128 + 1, 16):
