@@ -1077,11 +1077,11 @@ if redis is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                self._buffer.lrem(redis_key, val)
+                self._buffer.lrem(redis_key, 1, val)
             else:
-                self._redis.lrem(redis_key, val)
+                self._redis.lrem(redis_key, 1, val)
                 if not self._redis.exists(redis_key):
-                    self._redis.hdel(self._name, redis_key)
+                    self._redis.hdel(self._name, key)
 
         def insert(self, key, *vals, **kwargs):
             # Using buffer=True outside of an `insertion_session`

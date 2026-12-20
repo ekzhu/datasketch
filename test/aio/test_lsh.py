@@ -726,3 +726,35 @@ class TestAsyncMinHashLSHWithPrepickle:
 
             # Bypass still works with string keys.
             await lsh.insert("k", m, check_duplication=False)
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+@pytest.mark.parametrize("buffer", [False, True], ids=["direct", "buffered"])
+async def test_redis_list_storage_remove_val(buffer):
+    from datasketch.aio.storage import async_ordered_storage
+
+    await _clear_redis()
+    storage = await async_ordered_storage(STORAGE_CONFIG_REDIS, name=b"async_lsh_test_remove_val")
+    try:
+        await storage.insert(b"k", b"a", b"v", b"v", b"b")
+
+        async def remove_val(val):
+            await storage.remove_val(b"k", val, buffer=buffer)
+            if buffer:
+                await storage.empty_buffer()
+
+        # Only one occurrence of a repeated value is removed per call.
+        await remove_val(b"v")
+        assert await storage.get(b"k") == [b"a", b"v", b"b"]
+        await remove_val(b"v")
+        assert await storage.get(b"k") == [b"a", b"b"]
+
+        await remove_val(b"a")
+        await remove_val(b"b")
+        assert await storage.get(b"k") == []
+        if not buffer:
+            # Removing the final entry also drops the key.
+            assert b"k" not in await storage.keys()
+    finally:
+        await storage.close()
+        await _clear_redis()

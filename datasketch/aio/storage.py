@@ -402,11 +402,11 @@ if redis is not None and RedisStorage is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                await self._buffer.lrem(redis_key, val)
+                await self._buffer.lrem(redis_key, 1, val)
             else:
-                await self._redis.lrem(redis_key, val)
+                await self._redis.lrem(redis_key, 1, val)
                 if not await self._redis.exists(redis_key):  # type: ignore
-                    await self._redis.hdel(self._name, redis_key)  # type: ignore
+                    await self._redis.hdel(self._name, key)  # type: ignore
 
         async def insert(self, key, *vals, **kwargs):
             # Using buffer=True outside of an `insertion_session`
