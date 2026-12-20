@@ -114,7 +114,7 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">LeanMinHash</span><span class="p">(</span><span class="n">MinHash</span><span class="p">):</span>
 <span class="w">    </span><span class="sd">"""Lean MinHash is MinHash with a smaller memory footprint</span>
 <span class="sd">    and faster deserialization, but with its internal state frozen</span>
-<span class="sd">    -- no `update()`.</span>
+<span class="sd">    -- no `update()` or `update_batch()`.</span>
 
 <span class="sd">    Lean MinHash inherits all methods from :class:`datasketch.MinHash`.</span>
 <span class="sd">    It does not store the `permutations` and the `hashfunc` needed for updating.</span>
@@ -245,6 +245,15 @@
 <div class="viewcode-block" id="LeanMinHash.update">
 <a class="viewcode-back" href="../../documentation.html#datasketch.LeanMinHash.update">[docs]</a>
     <span class="k">def</span><span class="w"> </span><span class="nf">update</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Not available on a LeanMinHash.</span>
+<span class="sd">        Calling it raises a TypeError.</span>
+<span class="sd">        """</span>
+        <span class="k">raise</span> <span class="ne">TypeError</span><span class="p">(</span><span class="s2">"Cannot update a LeanMinHash"</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="LeanMinHash.update_batch">
+<a class="viewcode-back" href="../../documentation.html#datasketch.LeanMinHash.update_batch">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">update_batch</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">b</span><span class="p">:</span> <span class="n">Iterable</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Not available on a LeanMinHash.</span>
 <span class="sd">        Calling it raises a TypeError.</span>
 <span class="sd">        """</span>
