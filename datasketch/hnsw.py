@@ -484,6 +484,8 @@ class HNSW(MutableMapping):
         Args:
             key (Hashable): The key of the new point. If the key already exists in the
                 index, the point will be updated and the index will be repaired.
+                The key cannot be None, which the index uses to mark that it has
+                no entry point.
             new_point (np.ndarray): The new point to add to the index.
             ef (Optional[int]): The number of neighbors to consider during insertion.
                 If None, use the construction ef.
@@ -491,6 +493,8 @@ class HNSW(MutableMapping):
                 If None, the level will be chosen automatically.
 
         """
+        if key is None:
+            raise ValueError("The key cannot be None.")
         if ef is None:
             ef = self._ef_construction
         if key in self._nodes:
