@@ -124,8 +124,6 @@
 <span class="sd">            It takes the input passed to the `update` method and</span>
 <span class="sd">            returns an integer that can be encoded with 32 bits.</span>
 <span class="sd">            The default hash function is based on SHA1 from hashlib_.</span>
-<span class="sd">            Pickling keeps a custom hash function, so it must be picklable</span>
-<span class="sd">            itself, for example a module-level function rather than a lambda.</span>
 <span class="sd">        hashobj (**deprecated**): This argument is deprecated since version</span>
 <span class="sd">            1.4.0. It is a no-op and has been replaced by `hashfunc`.</span>
 
@@ -136,7 +134,6 @@
     <span class="c1"># The range of the hash values used for HyperLogLog</span>
     <span class="n">_hash_range_bit</span> <span class="o">=</span> <span class="mi">32</span>
     <span class="n">_hash_range_byte</span> <span class="o">=</span> <span class="mi">4</span>
-    <span class="n">_default_hashfunc</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">sha1_hash32</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_alpha</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">p</span><span class="p">):</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="mi">4</span> <span class="o">&lt;=</span> <span class="n">p</span> <span class="o">&lt;=</span> <span class="mi">16</span><span class="p">):</span>
@@ -428,26 +425,16 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">__getstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="n">buf</span> <span class="o">=</span> <span class="nb">bytearray</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">bytesize</span><span class="p">())</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">serialize</span><span class="p">(</span><span class="n">buf</span><span class="p">)</span>
-        <span class="c1"># A sketch with the default hash function keeps the buffer-only</span>
-        <span class="c1"># state, so earlier versions can still read it.</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashfunc</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">_default_hashfunc</span><span class="p">:</span>
-            <span class="k">return</span> <span class="n">buf</span>
-        <span class="k">return</span> <span class="p">(</span><span class="n">buf</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashfunc</span><span class="p">)</span></div>
+        <span class="k">return</span> <span class="n">buf</span></div>
 
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">):</span>
-        <span class="c1"># State written by earlier versions, or for the default hash</span>
-        <span class="c1"># function, is the buffer alone.</span>
-        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">state</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">):</span>
-            <span class="n">buf</span><span class="p">,</span> <span class="n">hashfunc</span> <span class="o">=</span> <span class="n">state</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">buf</span><span class="p">,</span> <span class="n">hashfunc</span> <span class="o">=</span> <span class="n">state</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_default_hashfunc</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">buf</span><span class="p">):</span>
         <span class="n">size</span> <span class="o">=</span> <span class="n">struct</span><span class="o">.</span><span class="n">calcsize</span><span class="p">(</span><span class="s2">"B"</span><span class="p">)</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="n">p</span> <span class="o">=</span> <span class="n">struct</span><span class="o">.</span><span class="n">unpack_from</span><span class="p">(</span><span class="s2">"B"</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
         <span class="k">except</span> <span class="ne">TypeError</span><span class="p">:</span>
             <span class="n">p</span> <span class="o">=</span> <span class="n">struct</span><span class="o">.</span><span class="n">unpack_from</span><span class="p">(</span><span class="s2">"B"</span><span class="p">,</span> <span class="nb">memoryview</span><span class="p">(</span><span class="n">buf</span><span class="p">),</span> <span class="mi">0</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
-        <span class="bp">self</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">p</span><span class="o">=</span><span class="n">p</span><span class="p">,</span> <span class="n">hashfunc</span><span class="o">=</span><span class="n">hashfunc</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="n">p</span><span class="o">=</span><span class="n">p</span><span class="p">)</span>
         <span class="n">offset</span> <span class="o">=</span> <span class="n">size</span>
         <span class="k">try</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">reg</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">struct</span><span class="o">.</span><span class="n">unpack_from</span><span class="p">(</span><span class="s2">"</span><span class="si">%d</span><span class="s2">B"</span> <span class="o">%</span> <span class="bp">self</span><span class="o">.</span><span class="n">m</span><span class="p">,</span> <span class="n">buf</span><span class="p">,</span> <span class="n">offset</span><span class="p">),</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int8</span><span class="p">)</span>
@@ -478,8 +465,6 @@
 <span class="sd">            It takes the input passed to the `update` method and</span>
 <span class="sd">            returns an integer that can be encoded with 64 bits.</span>
 <span class="sd">            The default hash function is based on SHA1 from hashlib_.</span>
-<span class="sd">            Pickling keeps a custom hash function, so it must be picklable</span>
-<span class="sd">            itself, for example a module-level function rather than a lambda.</span>
 <span class="sd">        hashobj (**deprecated**): This argument is deprecated since version</span>
 <span class="sd">            1.4.0. It is a no-op and has been replaced by `hashfunc`.</span>
 
@@ -487,7 +472,6 @@
 
     <span class="n">_hash_range_bit</span> <span class="o">=</span> <span class="mi">64</span>
     <span class="n">_hash_range_byte</span> <span class="o">=</span> <span class="mi">8</span>
-    <span class="n">_default_hashfunc</span> <span class="o">=</span> <span class="nb">staticmethod</span><span class="p">(</span><span class="n">sha1_hash64</span><span class="p">)</span>
 
 <div class="viewcode-block" id="HyperLogLogPlusPlus.__init__">
 <a class="viewcode-back" href="../../documentation.html#datasketch.HyperLogLogPlusPlus.__init__">[docs]</a>
