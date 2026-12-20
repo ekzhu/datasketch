@@ -281,7 +281,7 @@ class HyperLogLog:
         return p_size + reg_val_size * self.m
 
     def serialize(self, buf):
-        if len(buf) < self.bytesize():
+        if memoryview(buf).nbytes < self.bytesize():
             raise ValueError(
                 "The buffer does not have enough space\
                     for holding this HyperLogLog."
