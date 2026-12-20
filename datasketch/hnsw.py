@@ -490,11 +490,14 @@ class HNSW(MutableMapping):
             ef (Optional[int]): The number of neighbors to consider during insertion.
                 If None, use the construction ef.
             level (Optional[int]): The level at which to insert the new point.
-                If None, the level will be chosen automatically.
+                If None, the level will be chosen automatically. It cannot be
+                negative.
 
         """
         if key is None:
             raise ValueError("The key cannot be None.")
+        if level is not None and level < 0:
+            raise ValueError("The level cannot be negative.")
         if ef is None:
             ef = self._ef_construction
         if key in self._nodes:
