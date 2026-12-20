@@ -242,7 +242,13 @@ class MinHashLSHEnsemble:
         Returns:
             Generator[Hashable, None, None]: an iterator of keys.
 
+        Raises:
+            ValueError: If ``size`` is not positive. As with other generator
+                errors, this is raised when the result is first iterated.
+
         """
+        if size <= 0:
+            raise ValueError("Query size must be positive")
         for i, index in enumerate(self.indexes):
             u = self.uppers[i]
             if u is None:
