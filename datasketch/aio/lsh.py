@@ -201,7 +201,11 @@ class AsyncMinHashLSH:
                     cleanup.push_async_callback(table.close)
 
     async def insert(self, key, minhash, check_duplication=True):
-        """See :class:`datasketch.MinHashLSH`."""
+        """See :class:`datasketch.MinHashLSH`.
+
+        Redis keys must be nonempty bytes when ``prepickle=False``.
+        This also applies to insertion sessions.
+        """
         await self._insert(key, minhash, check_duplication=check_duplication, buffer=False)
 
     def insertion_session(self, batch_size=10000):
@@ -270,7 +274,6 @@ class AsyncMinHashLSH:
     async def _insert(self, key, minhash, check_duplication=True, buffer=False):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self._require_bytes_keys and not isinstance(key, bytes):
             raise TypeError(
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
@@ -278,6 +281,10 @@ class AsyncMinHashLSH:
             )
         if self.prepickle:
             key = pickle.dumps(key)
+        elif self._storage_config["type"] == "aioredis" and not key:
+            # The Redis list name is the lookup hash name plus the raw key.
+            raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
+        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
 
         # `key` is already pickled at this point under prepickle=True; call the
         # storage primitive directly so we don't re-pickle through has_key().
