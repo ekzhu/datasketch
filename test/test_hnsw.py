@@ -14,6 +14,16 @@ def l2_distance(x, y):
     return np.linalg.norm(x - y)
 
 
+def test_reversed_skips_deleted_keys():
+    index = HNSW(l2_distance, seed=1)
+    assert list(reversed(index)) == []
+    for i, key in enumerate(("a", "b", "c", "d")):
+        index.insert(key, np.array([i]), level=0)
+    index.remove("b")
+    index.remove("d", hard=True)
+    assert list(reversed(index)) == list(index.reversed()) == ["c", "a"]
+
+
 def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
 

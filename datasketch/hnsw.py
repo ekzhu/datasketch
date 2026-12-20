@@ -279,6 +279,10 @@ class HNSW(MutableMapping):
         """
         return (key for key in self._nodes if not self._nodes[key].is_deleted)
 
+    def __reversed__(self) -> Iterator[Hashable]:
+        """Iterate over live keys in reverse insertion order."""
+        return self.reversed()
+
     def reversed(self) -> Iterator[Hashable]:
         """Return a reverse iterator over the keys of the index that were not
         soft-removed.
