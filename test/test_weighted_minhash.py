@@ -40,6 +40,17 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         self.assertEqual(mg.seed, 1)
         self.assertEqual(mg.sample_size, 4)
 
+    def test_init_rejects_nonpositive_sample_size(self):
+        for sample_size in (0, -1):
+            with self.subTest(sample_size=sample_size), self.assertRaises(ValueError):
+                WeightedMinHashGenerator(2, sample_size)
+
+    def test_init_accepts_sample_size_one(self):
+        mg = WeightedMinHashGenerator(2, 1)
+        m = mg.minhash([1, 1])
+        self.assertEqual(len(m), 1)
+        self.assertEqual(m.jaccard(m), 1.0)
+
     def test_minhash(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
         m = mg.minhash([1, 3])

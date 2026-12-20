@@ -33,12 +33,11 @@ class AsyncMinHashLSH:
     :param weights: see :class:`datasketch.MinHashLSH`.
     :type weights: tuple(float, float)
     :param tuple params: see :class:`datasketch.MinHashLSH`.
-    :param dict storage_config: New type of storage service - aiomongo - to use for storing
-                                hashtables and keys are implemented.
-                                If storage_config is None aiomongo storage will be used.
-    :param prepickle (bool, optional): If True, pickle keys on insertion and unpickle
-            them on query. Use only with trusted storage. Defaults to False, which
-            requires bytes keys.
+    :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
+        connection settings. Defaults to MongoDB on localhost.
+    :param bool prepickle: Set to False to use raw byte keys. Enable pickling
+        only when you trust all writers to the backend.
+
     For example usage see :ref:`minhash_lsh_async`.
 
     Example of supported storage configuration:
@@ -334,6 +333,17 @@ class AsyncMinHashLSH:
 
         await self.keys.remove(key, buffer=buffer)
 
+    async def clear(self) -> None:
+        """Remove this index's buckets and keys so it can be reused.
+
+        Finish write sessions and stop concurrent access first. This operation
+        is not atomic. Retry after a failure before using the index again.
+        """
+        for table in self.hashtables:
+            await table._clear()
+        await self.keys._clear()
+        self._minhash_scheme = None
+
     async def is_empty(self):
         """See :class:`datasketch.MinHashLSH`."""
         for t in self.hashtables:
@@ -360,6 +370,10 @@ class AsyncMinHashLSH:
         if self.prepickle:
             return {pickle.loads(key) for key in candidates}
         return candidates
+
+    async def count(self) -> int:
+        """Return the number of stored key records, excluding pending writes."""
+        return await self.keys.size()
 
     async def get_counts(self):
         """See :class:`datasketch.MinHashLSH`."""

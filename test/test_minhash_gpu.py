@@ -1,6 +1,7 @@
 import pickle
 import types
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -127,6 +128,24 @@ class TestGPUPathOnCPU(unittest.TestCase):
             return results
         finally:
             _mh.cp, _mh._GPU_OK_CACHE = saved
+
+    def test_detect_skips_empty_iterator_before_probing(self):
+        expected = MinHash()
+        expected.update(b"first")
+        for available in (False, True):
+            with (
+                self.subTest(available=available),
+                patch.object(_mh, "cp", self._shim()),
+                patch.object(_mh, "_gpu_available", return_value=available) as probe,
+            ):
+                m = MinHash(gpu_mode="detect")
+                m.update_batch(iter(()))
+                probe.assert_not_called()
+                self.assertTrue(m.is_empty())
+
+                m.update_batch(iter([b"first"]))
+                probe.assert_called_once_with()
+                np.testing.assert_array_equal(m.hashvalues, expected.hashvalues)
 
     def test_gpu_branch_matches_cpu_all_schemes(self):
         gpu = self._run_with_shim(self._shim(), True)

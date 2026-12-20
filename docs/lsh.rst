@@ -422,6 +422,12 @@ We currently provide asynchronous MongoDB storage (*python motor package*) and R
 For sharing across different Python
 processes see :ref:`minhash_lsh_at_scale`.
 
+Use ``await lsh.clear()`` to empty a named index before rebuilding it.
+Finish all sessions and stop other clients using the same basename first.
+Clearing is not atomic. Retry an interrupted clear before resuming use.
+Use dedicated MongoDB collections for each table. A fixed ``collection_name``
+cannot isolate indexes and is rejected by this operation.
+
 The Asynchronous MongoDB storage option can be configured using:
 
 * Usual way:
@@ -439,11 +445,11 @@ The Asynchronous MongoDB storage option can be configured using:
             m1.update('a'.encode('utf8'))
             m2 = MinHash(16)
             m2.update('b'.encode('utf8'))
-            await lsh.insert(b'a', m1)
-            await lsh.insert(b'b', m2)
+            await lsh.insert('a', m1)
+            await lsh.insert('b', m2)
             print(await lsh.query(m1))
             print(await lsh.query(m2))
-            await lsh.close()
+            lsh.close()
 
 * Context Manager style:
 
@@ -460,8 +466,8 @@ The Asynchronous MongoDB storage option can be configured using:
                 m1.update('a'.encode('utf8'))
                 m2 = MinHash(16)
                 m2.update('b'.encode('utf8'))
-                await lsh.insert(b'a', m1)
-                await lsh.insert(b'b', m2)
+                await lsh.insert('a', m1)
+                await lsh.insert('b', m2)
                 print(await lsh.query(m1))
                 print(await lsh.query(m2))
 
@@ -497,30 +503,66 @@ If you want to pass additional params to the `Mongo client <https://pymongo.read
             }
     }
 
-Use the same byte keys for insertion and deletion. Await the operations
-inside each session so its buffer flushes on exit:
+Use ``await lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered writes before checking the count.
+
+To build an index over a large number of MinHashes with an asynchronous
+insertion session:
 
 .. code:: python
 
-    import asyncio
-    from datasketch import MinHash
     from datasketch.aio import AsyncMinHashLSH
+    from datasketch import MinHash
 
-    async def main():
-        storage = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
-        records = {b"doc-1": b"red apple", b"doc-2": b"green apple"}
-        async with AsyncMinHashLSH(storage_config=storage, threshold=0.5, num_perm=16) as lsh:
+    def chunk(it, size):
+        it = iter(it)
+        return iter(lambda: tuple(islice(it, size)), ())
+
+    _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
+    seq = frozenset(chain((''.join(s) for s in _chunked_str), ('aahhb', 'aahh', 'aahhc', 'aac', 'kld', 'bhg', 'kkd', 'yow', 'ppi', 'eer')))
+    objs = [MinHash(16) for _ in range(len(seq))]
+    for e, obj in zip(seq, objs):
+        for i in e:
+            obj.update(i.encode('utf-8'))
+    data = [(e, m) for e, m in zip(seq, objs)]
+
+    _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
+    async def func():
+        async with AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16) as lsh:
             async with lsh.insertion_session(batch_size=1000) as session:
-                for key, text in records.items():
-                    sketch = MinHash(num_perm=16)
-                    sketch.update_batch(text.split())
-                    await session.insert(key, sketch)
+                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
+            await asyncio.gather(*fs)
 
-            async with lsh.delete_session(batch_size=1000) as session:
-                for key in records:
-                    await session.remove(key)
+To bulk-remove keys with an asynchronous delete session:
 
-    asyncio.run(main())
+.. code:: python
+
+    from datasketch.aio import AsyncMinHashLSH
+    from datasketch import MinHash
+
+    def chunk(it, size):
+        it = iter(it)
+        return iter(lambda: tuple(islice(it, size)), ())
+
+    _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
+    seq = frozenset(chain((''.join(s) for s in _chunked_str), ('aahhb', 'aahh', 'aahhc', 'aac', 'kld', 'bhg', 'kkd', 'yow', 'ppi', 'eer')))
+    objs = [MinHash(16) for _ in range(len(seq))]
+    for e, obj in zip(seq, objs):
+        for i in e:
+            obj.update(i.encode('utf-8'))
+    data = [(e, m) for e, m in zip(seq, objs)]
+
+    _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
+    async def func():
+        async with AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16) as lsh:
+            async with lsh.insertion_session(batch_size=1000) as session:
+                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
+            await asyncio.gather(*fs)
+
+            async with lsh.delete_session(batch_size=3) as session:
+                fs = (session.remove(key) for key in keys_to_remove)
+                await asyncio.gather(*fs)
 
 For `AsyncMinHashLSH` with redis, put your redis configurations in the storage config under the key `redis`.
 

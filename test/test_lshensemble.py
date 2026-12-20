@@ -119,6 +119,24 @@ def test_index_rejects_nonpositive_sizes_without_mutating_index(container, size,
 
 
 @pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
+@pytest.mark.parametrize("sizes", [(1, 10), (1, 1)], ids=["different-partitions", "same-partition"])
+def test_index_rejects_duplicate_keys_without_mutating_index(container, sizes):
+    minhash = MinHash(num_perm=16)
+    minhash.update(b"apple")
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    entries = [("b", minhash, 5), ("a", minhash, sizes[0]), ("a", minhash, sizes[1])]
+
+    with pytest.raises(ValueError, match="already exists"):
+        lsh.index(container(entries))
+
+    assert lsh.is_empty()
+    assert "a" not in lsh
+    assert "b" not in lsh
+    lsh.index([("a", minhash, 1), ("b", minhash, 10)])
+    assert sorted(lsh.query(minhash, 1)) == ["a", "b"]
+
+
+@pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
 def test_index_accepts_positive_sizes_for_each_container(container):
     minhash = MinHash(num_perm=16)
     minhash.update(b"token")
@@ -129,6 +147,19 @@ def test_index_accepts_positive_sizes_for_each_container(container):
     assert not lsh.is_empty()
     assert "document" in lsh
     assert list(lsh.query(minhash, 1)) == ["document"]
+
+
+@pytest.mark.parametrize("size", [0, -1])
+@pytest.mark.parametrize("populated", [True, False], ids=["populated", "empty"])
+def test_query_rejects_nonpositive_sizes(size, populated):
+    minhash = MinHash(num_perm=16)
+    minhash.update(b"token")
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    if populated:
+        lsh.index([("document", minhash, 1)])
+
+    with pytest.raises(ValueError, match="Query size must be positive"):
+        list(lsh.query(minhash, size))
 
 
 if __name__ == "__main__":

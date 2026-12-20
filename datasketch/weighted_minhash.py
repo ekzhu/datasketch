@@ -134,6 +134,8 @@ class WeightedMinHashGenerator:
     """
 
     def __init__(self, dim: int, sample_size: int = 128, seed: int = 1) -> None:
+        if sample_size < 1:
+            raise ValueError("sample_size must be positive")
         self.dim = dim
         self.sample_size = sample_size
         self.seed = seed
