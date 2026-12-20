@@ -6,6 +6,7 @@ like MongoDB (via motor) and Redis (via redis.asyncio).
 
 import asyncio
 import pickle
+from contextlib import AsyncExitStack
 from itertools import chain
 from typing import Optional
 
@@ -101,13 +102,9 @@ class AsyncMinHashLSH:
         self._minhash_scheme: Optional[str] = None
 
         self._lock = asyncio.Lock()
-        self._initialized = False
 
     async def __async_init(self):
-        async with self._lock:
-            if not self._initialized:
-                await self.init_storages()
-            self._initialized = True
+        await self.init_storages()
         return self
 
     def __await__(self):
@@ -121,7 +118,6 @@ class AsyncMinHashLSH:
 
     def __getstate__(self):
         state = self.__dict__.copy()
-        state["_initialized"] = False
         state.pop("_lock")
         state.pop("hashranges")
         state.pop("hashtables")
@@ -153,42 +149,46 @@ class AsyncMinHashLSH:
 
     async def _create_storages(self):
         if self._storage_config["type"] == "aioredis":
-            name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
-            fs = (
-                async_unordered_storage(
-                    config=self._storage_config,
-                    name=b"".join([self._basename, _BUCKET_NAME_SUFFIX, bytes([i])]),
-                )
-                for i in range(self.b)
-            )
+            name_ordered = self._basename + _KEYS_NAME_SUFFIX
+            names = (self._basename + _BUCKET_NAME_SUFFIX + bytes([i]) for i in range(self.b))
         else:
-            name_ordered = "".join([self._basename.decode("utf-8"), _KEYS_NAME_SUFFIX.decode("utf-8")])
-            fs = (
-                async_unordered_storage(
-                    config=self._storage_config,
-                    name="".join([self._basename.decode("utf-8"), _BUCKET_NAME_SUFFIX.decode("utf-8"), str(i)]),
-                )
-                for i in range(self.b)
-            )
+            name_ordered = (self._basename + _KEYS_NAME_SUFFIX).decode("utf-8")
+            prefix = (self._basename + _BUCKET_NAME_SUFFIX).decode("utf-8")
+            names = (prefix + str(i) for i in range(self.b))
 
-        fs = chain(fs, (async_ordered_storage(self._storage_config, name=name_ordered),))
-        storages = await asyncio.gather(*fs)
-        *self.hashtables, self.keys = storages
+        # Roll back partial opens, including cancellation, before allowing a retry.
+        async with AsyncExitStack() as cleanup:
+            tables = []
+            for name in names:
+                table = await async_unordered_storage(self._storage_config, name=name)
+                cleanup.push_async_callback(table.close)
+                table.batch_size = self._batch_size
+                tables.append(table)
+            keys = await async_ordered_storage(self._storage_config, name=name_ordered)
+            cleanup.push_async_callback(keys.close)
+            keys.batch_size = self._batch_size
+            self.hashtables, self.keys = tables, keys
+            cleanup.pop_all()
 
     async def init_storages(self):
-        if self.keys is None:
-            await self._create_storages()
+        async with self._lock:
+            if self.keys is None:
+                await self._create_storages()
 
     async def close(self):
-        """Cleanup client resources and disconnect from AsyncMinHashLSH storage."""
+        """Release the storage handles. Finish pending operations before closing.
+
+        Safe to call before initialization or repeatedly. Await the index
+        again to reconnect to the same storage.
+        """
         async with self._lock:
-            for t in self.hashtables:
-                await t.close()
-
-            if self.keys is not None:
-                await self.keys.close()
-
-            self._initialized = False
+            if self.keys is None:
+                return
+            async with AsyncExitStack() as cleanup:
+                cleanup.push_async_callback(self.keys.close)
+                for table in reversed(self.hashtables):
+                    cleanup.push_async_callback(table.close)
+                self.hashtables = self.keys = None
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""

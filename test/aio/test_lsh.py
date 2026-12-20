@@ -92,6 +92,20 @@ class TestAsyncMinHashLSH:
         assert b1 < b2
         assert r1 > r2
 
+    async def test_reopen(self, storage_config):
+        lsh = AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16)
+        sketch = MinHash(num_perm=16)
+        sketch.update(b"data")
+        async with lsh:
+            original_keys = lsh.keys
+            await lsh.insert(b"key", sketch)
+
+        async with lsh:
+            assert lsh.keys is not original_keys
+            assert await lsh.query(sketch) == [b"key"]
+            await lsh.remove(b"key")
+            assert not await lsh.has_key(b"key")
+
     async def test__H(self, storage_config):
         for _l in range(2, 128 + 1, 16):
             m = MinHash()
