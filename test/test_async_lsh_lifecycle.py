@@ -1,0 +1,90 @@
+import unittest
+from unittest.mock import patch
+
+from datasketch.aio import AsyncMinHashLSH
+
+
+class _FakeAsyncStorage:
+    def __init__(self, name):
+        self.name = name
+        self.closed = False
+        self.close_calls = 0
+
+    async def close(self):
+        self.closed = True
+        self.close_calls += 1
+
+
+class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
+    async def test_close_before_init_is_safe(self):
+        lsh = AsyncMinHashLSH(
+            threshold=0.5,
+            num_perm=16,
+            storage_config={"type": "aioredis", "basename": b"test_close_uninit"},
+        )
+        await lsh.close()
+        await lsh.close()
+        self.assertIsNone(lsh.hashtables)
+        self.assertIsNone(lsh.keys)
+        self.assertFalse(lsh._initialized)
+
+    async def test_reenter_after_close_creates_fresh_handles_for_same_index(self):
+        created_unordered = []
+        created_ordered = []
+
+        async def fake_unordered(config, name=None):
+            handle = _FakeAsyncStorage(name)
+            created_unordered.append(handle)
+            return handle
+
+        async def fake_ordered(config, name=None):
+            handle = _FakeAsyncStorage(name)
+            created_ordered.append(handle)
+            return handle
+
+        lsh = AsyncMinHashLSH(
+            threshold=0.5,
+            num_perm=16,
+            storage_config={"type": "aioredis", "basename": b"test_reopen_idx"},
+        )
+
+        with (
+            patch("datasketch.aio.lsh.async_unordered_storage", side_effect=fake_unordered),
+            patch("datasketch.aio.lsh.async_ordered_storage", side_effect=fake_ordered),
+        ):
+            async with lsh:
+                first_hashtables = list(lsh.hashtables)
+                first_keys = lsh.keys
+                self.assertTrue(lsh._initialized)
+                self.assertFalse(first_keys.closed)
+                self.assertTrue(all(not h.closed for h in first_hashtables))
+
+            # Exiting closes every handle and clears references so repeat close is a no-op.
+            self.assertTrue(first_keys.closed)
+            self.assertTrue(all(h.closed for h in first_hashtables))
+            self.assertIsNone(lsh.hashtables)
+            self.assertIsNone(lsh.keys)
+            self.assertFalse(lsh._initialized)
+
+            await lsh.close()
+            self.assertEqual(first_keys.close_calls, 1)
+            self.assertTrue(all(h.close_calls == 1 for h in first_hashtables))
+
+            # Re-entering creates fresh handles for the same index names.
+            async with lsh:
+                second_hashtables = list(lsh.hashtables)
+                second_keys = lsh.keys
+                self.assertTrue(lsh._initialized)
+                self.assertIsNot(second_keys, first_keys)
+                self.assertEqual(second_keys.name, first_keys.name)
+                self.assertFalse(second_keys.closed)
+                self.assertEqual(len(second_hashtables), len(first_hashtables))
+                for old, new in zip(first_hashtables, second_hashtables):
+                    self.assertIsNot(new, old)
+                    self.assertEqual(new.name, old.name)
+                    self.assertFalse(new.closed)
+
+            self.assertTrue(second_keys.closed)
+            self.assertTrue(all(h.closed for h in second_hashtables))
+            self.assertEqual(len(created_ordered), 2)
+            self.assertEqual(len(created_unordered), 2 * lsh.b)

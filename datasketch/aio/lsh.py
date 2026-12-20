@@ -182,13 +182,18 @@ class AsyncMinHashLSH:
     async def close(self):
         """Cleanup client resources and disconnect from AsyncMinHashLSH storage."""
         async with self._lock:
-            for t in self.hashtables:
-                await t.close()
-
-            if self.keys is not None:
-                await self.keys.close()
-
+            hashtables = self.hashtables
+            keys = self.keys
+            self.hashtables = None
+            self.keys = None
             self._initialized = False
+
+            if hashtables is not None:
+                for t in hashtables:
+                    await t.close()
+
+            if keys is not None:
+                await keys.close()
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""
