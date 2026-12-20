@@ -395,156 +395,132 @@ physical key prefixes do not overlap.
 Asynchronous MinHash LSH at scale
 ---------------------------------
 
-This module may be useful if you want to process millions of text documents
-in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
-for clustering tasks,
-and maximize the throughput of your service.
+Use :class:`datasketch.aio.AsyncMinHashLSH` with MongoDB or Redis in an
+async application. For sharing an index across processes, see
+:ref:`minhash_lsh_at_scale`.
 
-We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
+MongoDB
+~~~~~~~
 
-For sharing across different Python
-processes see :ref:`minhash_lsh_at_scale`.
-
-The Asynchronous MongoDB storage option can be configured using:
-
-* Usual way:
+Install ``datasketch[aio]`` and start MongoDB on localhost. The MongoDB
+backend expects byte keys by default. Use ``async with`` to close the
+index even if a query raises an exception.
 
 .. code:: python
 
-        from datasketch.aio import AsyncMinHashLSH
-        from datasketch import MinHash
+    import asyncio
 
-        _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
+    from datasketch import MinHash
+    from datasketch.aio import AsyncMinHashLSH
 
-        async def func():
-            lsh = await AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16)
-            m1 = MinHash(16)
-            m1.update('a'.encode('utf8'))
-            m2 = MinHash(16)
-            m2.update('b'.encode('utf8'))
-            await lsh.insert('a', m1)
-            await lsh.insert('b', m2)
-            print(await lsh.query(m1))
-            print(await lsh.query(m2))
-            lsh.close()
+    async def main():
+        config = {
+            "type": "aiomongo",
+            "mongo": {"host": "localhost", "port": 27017, "db": "lsh_test"},
+        }
+        sketch = MinHash(num_perm=16)
+        sketch.update(b"apple")
+        async with AsyncMinHashLSH(storage_config=config, threshold=0.5, num_perm=16) as lsh:
+            await lsh.insert(b"a", sketch)
+            print(await lsh.query(sketch))  # [b'a']
 
-* Context Manager style:
+    asyncio.run(main())
 
-.. code:: python
-
-        from datasketch.aio import AsyncMinHashLSH
-        from datasketch import MinHash
-
-        _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
-
-        async def func():
-            async with AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16) as lsh:
-                m1 = MinHash(16)
-                m1.update('a'.encode('utf8'))
-                m2 = MinHash(16)
-                m2.update('b'.encode('utf8'))
-                await lsh.insert('a', m1)
-                await lsh.insert('b', m2)
-                print(await lsh.query(m1))
-                print(await lsh.query(m2))
-
-To configure Asynchronous MongoDB storage that will connect to a `replica set <https://www.mongodb.com/docs/languages/python/pymongo-driver/current/connect/connection-targets/#replica-sets>`__ of three nodes, use:
+If you manage the lifetime of the index yourself, await both initialization
+and cleanup. The default configuration connects to MongoDB on localhost.
 
 .. code:: python
 
-    _storage = {'type': 'aiomongo', 'mongo': {'replica_set': 'rs0', 'replica_set_nodes': 'node1:port1,node2:port2,node3:port3'}}
+    import asyncio
 
-To connect to a cloud Mongo Atlas cluster (or any other arbitrary ``mongodb`` URI):
+    from datasketch.aio import AsyncMinHashLSH
+
+    async def main():
+        lsh = await AsyncMinHashLSH()
+        try:
+            print(await lsh.is_empty())
+        finally:
+            await lsh.close()
+
+    asyncio.run(main())
+
+For a `replica set <https://www.mongodb.com/docs/languages/python/pymongo-driver/current/connect/connection-targets/#replica-sets>`__,
+replace ``config`` in the first example with the following settings.
 
 .. code:: python
 
-    _storage = {'type': 'aiomongo', 'mongo': {'url': 'mongodb+srv://<username>:<password>@<cluster>.example.com/<db>'}}
-
-If you want to pass additional params to the `Mongo client <https://pymongo.readthedocs.io/en/stable/api/pymongo/mongo_client.html>` constructor, just put them in the ``mongo.args`` object in the storage config (example usage to configure X509 authentication):
-
-.. code:: python
-
-    _storage = {
-        'type': 'aiomongo',
-        'mongo':
-            {
-                ...,
-                'args': {
-                    'ssl': True,
-                    'ssl_ca_certs': 'root-ca.pem',
-                    'ssl_pem_passphrase': 'password',
-                    'ssl_certfile': 'certfile.pem',
-                    'authMechanism': "MONGODB-X509",
-                    'username': "username"
-                }
-            }
+    config = {
+        "type": "aiomongo",
+        "mongo": {
+            "replica_set": "rs0",
+            "replica_set_nodes": "node1:27017,node2:27017,node3:27017",
+        },
     }
 
-To build an index over a large number of MinHashes with an asynchronous
-insertion session:
+For MongoDB Atlas or another MongoDB URI, set the ``MONGODB_URI``
+environment variable and use it as the connection URL.
 
 .. code:: python
 
-    from datasketch.aio import AsyncMinHashLSH
+    import os
+
+    config = {"type": "aiomongo", "mongo": {"url": os.environ["MONGODB_URI"]}}
+
+Pass additional `client options <https://pymongo.readthedocs.io/en/stable/api/pymongo/mongo_client.html>`__
+in ``mongo.args``. For example, to use X.509 authentication with your
+own certificates, add these options to the URI configuration.
+
+.. code:: python
+
+    config["mongo"]["args"] = {
+        "tls": True,
+        "tlsCAFile": "root-ca.pem",
+        "tlsCertificateKeyFile": "certfile.pem",
+        "authMechanism": "MONGODB-X509",
+    }
+
+Bulk inserts and deletes
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Await each write inside its session. Exiting the session flushes the
+buffer, so query the index after the session ends.
+
+.. code:: python
+
+    import asyncio
+
     from datasketch import MinHash
-
-    def chunk(it, size):
-        it = iter(it)
-        return iter(lambda: tuple(islice(it, size)), ())
-
-    _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
-    seq = frozenset(chain((''.join(s) for s in _chunked_str), ('aahhb', 'aahh', 'aahhc', 'aac', 'kld', 'bhg', 'kkd', 'yow', 'ppi', 'eer')))
-    objs = [MinHash(16) for _ in range(len(seq))]
-    for e, obj in zip(seq, objs):
-        for i in e:
-            obj.update(i.encode('utf-8'))
-    data = [(e, m) for e, m in zip(seq, objs)]
-
-    _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
-    async def func():
-        async with AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16) as lsh:
-            async with lsh.insertion_session(batch_size=1000) as session:
-                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
-            await asyncio.gather(*fs)
-
-To bulk-remove keys with an asynchronous delete session:
-
-.. code:: python
-
     from datasketch.aio import AsyncMinHashLSH
-    from datasketch import MinHash
 
-    def chunk(it, size):
-        it = iter(it)
-        return iter(lambda: tuple(islice(it, size)), ())
-
-    _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
-    seq = frozenset(chain((''.join(s) for s in _chunked_str), ('aahhb', 'aahh', 'aahhc', 'aac', 'kld', 'bhg', 'kkd', 'yow', 'ppi', 'eer')))
-    objs = [MinHash(16) for _ in range(len(seq))]
-    for e, obj in zip(seq, objs):
-        for i in e:
-            obj.update(i.encode('utf-8'))
-    data = [(e, m) for e, m in zip(seq, objs)]
-
-    _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
-    async def func():
-        async with AsyncMinHashLSH(storage_config=_storage, threshold=0.5, num_perm=16) as lsh:
+    async def main():
+        keys = [b"apple", b"pear", b"plum"]
+        async with AsyncMinHashLSH(threshold=0.5, num_perm=16) as lsh:
             async with lsh.insertion_session(batch_size=1000) as session:
-                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
-            await asyncio.gather(*fs)
+                for key in keys:
+                    sketch = MinHash(num_perm=16)
+                    sketch.update(key)
+                    await session.insert(key, sketch)
 
-            async with lsh.delete_session(batch_size=3) as session:
-                fs = (session.remove(key) for key in keys_to_remove)
-                await asyncio.gather(*fs)
+            print(await lsh.has_key(b"apple"))  # True
 
-For `AsyncMinHashLSH` with redis, put your redis configurations in the storage config under the key `redis`.
+            async with lsh.delete_session(batch_size=1000) as session:
+                for key in keys:
+                    await session.remove(key)
+
+            print(await lsh.has_key(b"apple"))  # False
+
+    asyncio.run(main())
+
+Redis
+~~~~~
+
+For Redis, install ``datasketch[redis]`` with ``redis>=5`` and replace
+``config`` in the first example with the following settings. The
+``redis`` options are passed to ``redis.asyncio.Redis``.
 
 .. code:: python
 
-    _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': '6379'}}
-
-The `redis` key in `_storage` is passed to `redis.Redis` directly, which
-means you can pass custom Redis arguments yourself.
+    config = {"type": "aioredis", "redis": {"host": "127.0.0.1", "port": 6379}}
 
 Common Issues with MinHash LSH
 ------------------------------
