@@ -76,6 +76,22 @@ class TestHyperLogLog(unittest.TestCase):
         h.serialize(buf)
         self.assertEqual(h.p, struct.unpack_from("B", bytes(buf), 0)[0])
 
+    def test_serialize_multibyte_buffer(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(123)
+        h.update(0xFFFFFFF1)
+        size = h.bytesize()
+        expected = bytearray(size)
+        h.serialize(expected)
+        # 17 bytes for p=4 fit in five 4-byte items, which is fewer than 17 items.
+        buf = np.zeros((size + 3) // 4, dtype=np.uint32)
+        h.serialize(buf)
+        self.assertEqual(memoryview(buf).cast("B")[:size], expected)
+        hd = self._class.deserialize(buf)
+        self.assertEqual(hd, h)
+        with self.assertRaises(ValueError):
+            h.serialize(np.zeros(size // 4, dtype=np.uint32))
+
     def test_deserialize(self):
         h = self._class(4, hashfunc=fake_hash_func)
         h.update(123)
