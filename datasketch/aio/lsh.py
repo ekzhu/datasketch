@@ -85,6 +85,8 @@ class AsyncMinHashLSH:
         self.h = self._num_perm
         if self._params is not None:
             self.b, self.r = self._params
+            if self.b < 1 or self.r < 1:
+                raise ValueError("The number of bands and rows in params must be positive")
             if self.b * self.r > self._num_perm:
                 raise ValueError("The product of b and r must be less than num_perm")
         else:
