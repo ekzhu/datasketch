@@ -80,57 +80,24 @@ documentation.
 Finding dissimilar sets
 -----------------------
 
-``MinHashLSH.query()`` favors similar sets. Because it can return false
-positives and miss similar sets (false negatives), taking the complement
-of its results can both omit dissimilar sets and include similar ones.
-Keep the MinHash sketches separately from the index so you can compare
-all of them with ``MinHash.jaccard()``.
-
-For a single query, use ``min()`` to find the indexed sketch with the
-lowest estimated Jaccard similarity.
-
-.. code:: python
-
-    from datasketch import MinHash, MinHashLSH
-
-    A = MinHash.bulk([[b"red", b"blue"], [b"cat", b"dog"]], num_perm=128)
-    B = MinHash.bulk([[b"red", b"blue"], [b"oak", b"pine"]], num_perm=128)
-    lsh = MinHashLSH(threshold=0.5, num_perm=128)
-    for key, sketch in enumerate(A):
-        lsh.insert(key, sketch)
-
-    query = B[0]
-    least_similar = min(A, key=query.jaccard)
-    assert least_similar is A[1]
-
-To find a document in B that is dissimilar to *every* document in A,
-score each document in B by its highest estimated similarity to any
-member of A. Choose the document with the lowest such score.
+``MinHashLSH`` does not support searching for dissimilar sets directly:
+it only returns candidates likely to be *similar* to the query, so
+taking the complement of its results gives neither a complete nor a
+correct answer. To test whether a set has no similar match in the
+index, query it and verify the candidates with ``MinHash.jaccard()``;
+keep the set if no candidate reaches the threshold. Because LSH can
+miss similar sets (false negatives), a similar match may still exist.
 
 .. code:: python
 
-    def closest_match_score(b):
-        return max(b.jaccard(a) for a in A)
+    def has_no_similar_match(lsh, sketches, query, threshold):
+        # sketches maps each key inserted into lsh to its MinHash.
+        return all(sketches[key].jaccard(query) < threshold
+                   for key in lsh.query(query))
 
-    best = min(B, key=closest_match_score)
-    assert best is B[1]
-
-If you only need the documents whose scores are strictly below a
-threshold, ``all()`` stops as soon as a comparison reaches or exceeds it.
-
-.. code:: python
-
-    def below_threshold(threshold):
-        return [b for b in B if all(b.jaccard(a) < threshold for a in A)]
-
-    assert below_threshold(0.5) == [B[1]]
-    assert below_threshold(1.0) == [B[1]]  # The identical copy scores exactly 1.
-
-Comparing the collections costs ``O(|A| × |B| × num_perm)`` in the worst
-case. For a fast approximate screen, look for sketches in B for which
-``lsh.query(b)`` returns no matches. False negatives can still hide a
-similar document in A. For exact Jaccard similarities, retain and compare
-the original sets.
+Finding the single *least* similar set needs a linear scan over all
+sketches, and in practice the answer is usually one of many sets tied
+at a similarity near zero.
 
 Benchmarks
 ----------
