@@ -151,6 +151,22 @@ def test_hnsw_pruning_hashable_keys_at_equal_distance(hashable_keys, reversed_ed
     assert [distance for distance, _ in selected] == [2.0, 2.0]
 
 
+def test_insert_rejects_none_key():
+    index = HNSW(l2_distance, seed=1)
+    for insert in (
+        lambda: index.insert(None, np.zeros(2), level=0),
+        lambda: index.__setitem__(None, np.zeros(2)),
+        lambda: index.update({None: np.zeros(2)}),
+        lambda: index.setdefault(None, np.zeros(2)),
+    ):
+        with pytest.raises(ValueError, match="None"):
+            insert()
+    assert len(index) == 0
+    assert list(index) == []
+    index.insert(0, np.zeros(2), level=0)
+    assert index.query(np.zeros(2), k=1)[0][0] == 0
+
+
 class TestHNSW(unittest.TestCase):
     def test_pop_explicit_defaults_for_absent_points(self):
         points = self._create_random_points(n=3)
