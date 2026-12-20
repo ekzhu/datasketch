@@ -242,6 +242,17 @@ class TestAsyncMinHashLSH:
             await lsh.remove(b"a")
             assert await lsh.is_empty()
 
+    async def test_query_many(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, num_perm=16) as lsh:
+            a, b = MinHash(16), MinHash(16)
+            a.update(b"a")
+            b.update(b"b")
+            await lsh.insert(b"a", a)
+            sketches = [b, a, b]
+            expected = [set(await lsh.query(m)) for m in sketches]
+            actual = await lsh.query_many(iter(sketches), batch_size=2)
+            assert list(map(set, actual)) == expected
+
     async def test_query(self, storage_config):
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
             m1 = MinHash(16)

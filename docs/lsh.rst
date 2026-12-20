@@ -402,6 +402,10 @@ and maximize the throughput of your service.
 
 We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
 
+Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
+list per sketch in input order. This limits concurrent queries to ten.
+Each query still reads its bands concurrently.
+
 For sharing across different Python
 processes see :ref:`minhash_lsh_at_scale`.
 

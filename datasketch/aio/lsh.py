@@ -7,7 +7,7 @@ like MongoDB (via motor) and Redis (via redis.asyncio).
 import asyncio
 import pickle
 from contextlib import AsyncExitStack
-from itertools import chain
+from itertools import chain, islice
 from typing import Optional
 
 from datasketch.aio.storage import (
@@ -307,6 +307,27 @@ class AsyncMinHashLSH:
         if self.prepickle:
             return [pickle.loads(key) for key in candidates]
         return list(candidates)
+
+    async def query_many(self, minhashes, batch_size: int = 100):
+        """Return one candidate list per input sketch, in input order.
+
+        At most batch_size queries run concurrently. Each query can issue
+        one request per band. On failure, stop before starting another batch.
+        """
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        results = []
+        sketches = iter(minhashes)
+        while batch := list(islice(sketches, batch_size)):
+            tasks = [asyncio.create_task(self.query(m)) for m in batch]
+            try:
+                results.extend(await asyncio.gather(*tasks))
+            except BaseException:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+        return results
 
     async def has_key(self, key):
         """See :class:`datasketch.MinHashLSH`."""
