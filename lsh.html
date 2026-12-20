@@ -443,6 +443,11 @@ and maximize the throughput of your service.</p>
 <p>We currently provide asynchronous MongoDB storage (<em>python motor package</em>) and Redis storage.</p>
 <p>For sharing across different Python
 processes see <a class="reference internal" href="#minhash-lsh-at-scale"><span class="std std-ref">MinHash LSH at scale</span></a>.</p>
+<p>Use <code class="docutils literal notranslate"><span class="pre">await</span> <span class="pre">lsh.clear()</span></code> to empty a named index before rebuilding it.
+Finish all sessions and stop other clients using the same basename first.
+Clearing is not atomic. Retry an interrupted clear before resuming use.
+Use dedicated MongoDB collections for each table. A fixed <code class="docutils literal notranslate"><span class="pre">collection_name</span></code>
+cannot isolate indexes and is rejected by this operation.</p>
 <p>The Asynchronous MongoDB storage option can be configured using:</p>
 <ul class="simple">
 <li><p>Usual way:</p></li>

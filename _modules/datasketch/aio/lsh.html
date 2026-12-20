@@ -444,6 +444,20 @@
 
         <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">buffer</span><span class="o">=</span><span class="n">buffer</span><span class="p">)</span>
 
+<div class="viewcode-block" id="AsyncMinHashLSH.clear">
+<a class="viewcode-back" href="../../../documentation.html#datasketch.aio.AsyncMinHashLSH.clear">[docs]</a>
+    <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">clear</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+<span class="w">        </span><span class="sd">"""Remove this index's buckets and keys so it can be reused.</span>
+
+<span class="sd">        Finish write sessions and stop concurrent access first. This operation</span>
+<span class="sd">        is not atomic. Retry after a failure before using the index again.</span>
+<span class="sd">        """</span>
+        <span class="k">for</span> <span class="n">table</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashtables</span><span class="p">:</span>
+            <span class="k">await</span> <span class="n">table</span><span class="o">.</span><span class="n">_clear</span><span class="p">()</span>
+        <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="o">.</span><span class="n">_clear</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_minhash_scheme</span> <span class="o">=</span> <span class="kc">None</span></div>
+
+
 <div class="viewcode-block" id="AsyncMinHashLSH.is_empty">
 <a class="viewcode-back" href="../../../documentation.html#datasketch.aio.AsyncMinHashLSH.is_empty">[docs]</a>
     <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">is_empty</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>

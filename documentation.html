@@ -153,6 +153,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.query"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.query()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.has_key"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.has_key()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.remove"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.remove()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.clear"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.clear()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.is_empty"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.is_empty()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.get_counts"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.get_counts()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.get_subset_counts"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.get_subset_counts()</span></code></a></li>
@@ -1764,6 +1765,14 @@ from index.</p>
 <dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH.remove">
 <span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">remove</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">key</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH.remove"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH.remove" title="Link to this definition"></a></dt>
 <dd><p>See <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch.MinHashLSH"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHashLSH</span></code></a>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH.clear">
+<span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">clear</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">None</span></span></span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH.clear"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH.clear" title="Link to this definition"></a></dt>
+<dd><p>Remove this index’s buckets and keys so it can be reused.</p>
+<p>Finish write sessions and stop concurrent access first. This operation
+is not atomic. Retry after a failure before using the index again.</p>
 </dd></dl>
 
 <dl class="py method">
