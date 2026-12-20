@@ -2292,7 +2292,9 @@ an existing one.</p></li>
 <li><p><strong>hashfunc</strong> (<em>Callable</em>) – The hash function used by this MinHash.
 It takes the input passed to the <cite>update</cite> method and
 returns an integer that can be encoded with 32 bits.
-The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.</p></li>
+The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.
+Pickling keeps a custom hash function, so it must be picklable
+itself, for example a module-level function rather than a lambda.</p></li>
 <li><p><strong>hashobj</strong> (<strong>deprecated</strong>) – This argument is deprecated since version
 1.4.0. It is a no-op and has been replaced by <cite>hashfunc</cite>.</p></li>
 </ul>
@@ -2467,7 +2469,9 @@ an existing one.</p></li>
 <li><p><strong>hashfunc</strong> (<em>Callable</em>) – The hash function used by this MinHash.
 It takes the input passed to the <cite>update</cite> method and
 returns an integer that can be encoded with 64 bits.
-The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.</p></li>
+The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.
+Pickling keeps a custom hash function, so it must be picklable
+itself, for example a module-level function rather than a lambda.</p></li>
 <li><p><strong>hashobj</strong> (<strong>deprecated</strong>) – This argument is deprecated since version
 1.4.0. It is a no-op and has been replaced by <cite>hashfunc</cite>.</p></li>
 </ul>
@@ -2742,7 +2746,9 @@ key with a value of default and return default. default cannot be None.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>key</strong> (<em>Hashable</em>) – The key of the new point. If the key already exists in the
-index, the point will be updated and the index will be repaired.</p></li>
+index, the point will be updated and the index will be repaired.
+The key cannot be None, which the index uses to mark that it has
+no entry point.</p></li>
 <li><p><strong>new_point</strong> (<em>np.ndarray</em>) – The new point to add to the index.</p></li>
 <li><p><strong>ef</strong> (<em>Optional</em><em>[</em><em>int</em><em>]</em>) – The number of neighbors to consider during insertion.
 If None, use the construction ef.</p></li>

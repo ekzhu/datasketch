@@ -124,6 +124,11 @@ HyperLogLog.</p>
 <span class="n">h1</span><span class="o">.</span><span class="n">count</span><span class="p">()</span>
 </pre></div>
 </div>
+<p>A pickled HyperLogLog keeps its hash function, so a restored sketch
+keeps counting the same way. A custom hash function must therefore be
+picklable, for example a module-level function rather than a lambda.
+<code class="docutils literal notranslate"><span class="pre">serialize</span></code> and <code class="docutils literal notranslate"><span class="pre">deserialize</span></code> store only the registers: a
+deserialized sketch uses the default hash function.</p>
 </section>
 <section id="hyperloglog-plusplus">
 <span id="id2"></span><h1>HyperLogLog++<a class="headerlink" href="#hyperloglog-plusplus" title="Link to this heading"></a></h1>

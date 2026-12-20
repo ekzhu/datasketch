@@ -626,6 +626,8 @@
 <span class="sd">        Args:</span>
 <span class="sd">            key (Hashable): The key of the new point. If the key already exists in the</span>
 <span class="sd">                index, the point will be updated and the index will be repaired.</span>
+<span class="sd">                The key cannot be None, which the index uses to mark that it has</span>
+<span class="sd">                no entry point.</span>
 <span class="sd">            new_point (np.ndarray): The new point to add to the index.</span>
 <span class="sd">            ef (Optional[int]): The number of neighbors to consider during insertion.</span>
 <span class="sd">                If None, use the construction ef.</span>
@@ -633,6 +635,8 @@
 <span class="sd">                If None, the level will be chosen automatically.</span>
 
 <span class="sd">        """</span>
+        <span class="k">if</span> <span class="n">key</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"The key cannot be None."</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">ef</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">ef</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span>
         <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">:</span>
