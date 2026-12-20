@@ -81,6 +81,27 @@ async def test_mongo_flush_error_closes_client(monkeypatch):
     client.close.assert_called_once()
 
 
+@pytest.mark.parametrize("params", [(0, 4), (2, 0), (-1, 4), (2, -1), (0, 0)])
+def test_init_rejects_nonpositive_params(params):
+    # Storage is only opened on await, so this needs no Mongo or Redis.
+    with pytest.raises(ValueError, match="positive"):
+        AsyncMinHashLSH(num_perm=8, params=params)
+
+
+@pytest.mark.parametrize("params", [(2, 4), (1, 4), (8, 1)])
+def test_init_accepts_positive_params(params):
+    lsh = AsyncMinHashLSH(num_perm=8, params=params)
+    assert (lsh.b, lsh.r) == params
+    assert len(lsh.hashranges) == params[0]
+
+
+def test_init_optimal_params():
+    lsh = AsyncMinHashLSH(threshold=0.5, num_perm=8)
+    assert lsh.b >= 1
+    assert lsh.r >= 1
+    assert lsh.b * lsh.r <= 8
+
+
 class TestAsyncMinHashLSH:
     @pytest.fixture(autouse=True)
     async def cleanup(self, storage_config):
