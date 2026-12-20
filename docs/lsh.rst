@@ -399,6 +399,17 @@ Use :class:`datasketch.aio.AsyncMinHashLSH` with MongoDB or Redis in an
 async application. For sharing an index across processes, see
 :ref:`minhash_lsh_at_scale`.
 
+Use ``await lsh.count()`` to count stored key records. Two keys with
+identical sketches count separately. Use ``await lsh.get_counts()`` for
+the number of entries in each bucket.
+
+To rebuild a named index, finish all write sessions and stop other clients
+using that index before calling ``await lsh.clear()``. Clearing is not
+atomic. If it fails, retry before using the index again. Use separate
+MongoDB collections for each table, or non-overlapping Redis key prefixes.
+Clearing rejects a fixed MongoDB ``collection_name`` and Redis connections
+with ``decode_responses=True``.
+
 MongoDB
 ~~~~~~~
 
@@ -482,8 +493,10 @@ own certificates, add these options to the URI configuration.
 Bulk inserts and deletes
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
-Await each write inside its session. Exiting the session flushes the
-buffer, so query the index after the session ends.
+Await each write inside its session. A buffer can flush before the
+session ends, so wait until the session exits to query or count the
+finished batch. On Redis, ``batch_size`` limits the number of commands
+queued in each pipeline. One insert can queue multiple commands.
 
 .. code:: python
 
@@ -501,13 +514,13 @@ buffer, so query the index after the session ends.
                     sketch.update(key)
                     await session.insert(key, sketch)
 
-            print(await lsh.has_key(b"apple"))  # True
+            print(await lsh.count())  # 3
 
             async with lsh.delete_session(batch_size=1000) as session:
                 for key in keys:
                     await session.remove(key)
 
-            print(await lsh.has_key(b"apple"))  # False
+            print(await lsh.count())  # 0
 
     asyncio.run(main())
 

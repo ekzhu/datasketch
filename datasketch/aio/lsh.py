@@ -6,6 +6,7 @@ like MongoDB (via motor) and Redis (via redis.asyncio).
 
 import asyncio
 import pickle
+from contextlib import AsyncExitStack
 from itertools import chain
 from typing import Optional
 
@@ -34,8 +35,8 @@ class AsyncMinHashLSH:
     :param tuple params: see :class:`datasketch.MinHashLSH`.
     :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
         connection settings. Defaults to MongoDB on localhost.
-    :param bool prepickle: Pickle keys before insertion. Defaults to True for
-        Redis and False for MongoDB. When False, keys must be bytes.
+    :param bool prepickle: Set to False to use raw byte keys. Enable pickling
+        only when you trust all writers to the backend.
 
     For example usage see :ref:`minhash_lsh_async`.
 
@@ -83,6 +84,8 @@ class AsyncMinHashLSH:
         self.h = self._num_perm
         if self._params is not None:
             self.b, self.r = self._params
+            if self.b < 1 or self.r < 1:
+                raise ValueError("The number of bands and rows in params must be positive")
             if self.b * self.r > self._num_perm:
                 raise ValueError("The product of b and r must be less than num_perm")
         else:
@@ -179,15 +182,24 @@ class AsyncMinHashLSH:
             await self._create_storages()
 
     async def close(self):
-        """Cleanup client resources and disconnect from AsyncMinHashLSH storage."""
+        """Release the storage handles. Finish pending operations before closing.
+
+        Safe to call before initialization or repeatedly. Await the index
+        again to reconnect to the same storage.
+        """
         async with self._lock:
-            for t in self.hashtables:
-                await t.close()
-
-            if self.keys is not None:
-                await self.keys.close()
-
+            hashtables = self.hashtables
+            keys = self.keys
+            self.hashtables = None
+            self.keys = None
             self._initialized = False
+
+            # Try every handle even when one fails or is cancelled.
+            async with AsyncExitStack() as cleanup:
+                if keys is not None:
+                    cleanup.push_async_callback(keys.close)
+                for table in reversed(hashtables or []):
+                    cleanup.push_async_callback(table.close)
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""
@@ -196,7 +208,8 @@ class AsyncMinHashLSH:
     def insertion_session(self, batch_size=10000):
         """Create a asynchronous context manager for fast insertion in index.
 
-        :param int batch_size: the size of chunks to use in insert_session mode (default=10000).
+        :param int batch_size: Buffer limit per table. Redis counts pipeline
+            commands and MongoDB counts documents (default 10000).
 
         :return: datasketch.aio.lsh.AsyncMinHashLSHInsertionSession
 
@@ -321,6 +334,20 @@ class AsyncMinHashLSH:
 
         await self.keys.remove(key, buffer=buffer)
 
+    async def clear(self) -> None:
+        """Remove this index's buckets and keys so it can be reused.
+
+        Finish write sessions and stop concurrent access first. This operation
+        is not atomic. Retry after a failure before using the index again.
+
+        :raises ValueError: If MongoDB uses a fixed ``collection_name`` or
+            Redis uses ``decode_responses=True``.
+        """
+        for table in self.hashtables:
+            await table._clear()
+        await self.keys._clear()
+        self._minhash_scheme = None
+
     async def is_empty(self):
         """See :class:`datasketch.MinHashLSH`."""
         for t in self.hashtables:
@@ -347,6 +374,14 @@ class AsyncMinHashLSH:
         if self.prepickle:
             return {pickle.loads(key) for key in candidates}
         return candidates
+
+    async def count(self) -> int:
+        """Return the number of stored key records.
+
+        A session can flush some writes early. Wait for it to finish before
+        counting the entire batch.
+        """
+        return await self.keys.size()
 
     async def get_counts(self):
         """See :class:`datasketch.MinHashLSH`."""
