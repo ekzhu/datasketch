@@ -102,6 +102,7 @@ class AsyncMinHashLSH:
         self._minhash_scheme: Optional[str] = None
 
         self._lock = asyncio.Lock()
+        self._initialized = False
 
     async def __async_init(self):
         await self.init_storages()
@@ -118,6 +119,7 @@ class AsyncMinHashLSH:
 
     def __getstate__(self):
         state = self.__dict__.copy()
+        state["_initialized"] = False
         state.pop("_lock")
         state.pop("hashranges")
         state.pop("hashtables")
@@ -174,21 +176,18 @@ class AsyncMinHashLSH:
         async with self._lock:
             if self.keys is None:
                 await self._create_storages()
+            self._initialized = True
 
     async def close(self):
-        """Release the storage handles. Finish pending operations before closing.
-
-        Safe to call before initialization or repeatedly. Await the index
-        again to reconnect to the same storage.
-        """
+        """Cleanup client resources and disconnect from AsyncMinHashLSH storage."""
         async with self._lock:
-            if self.keys is None:
-                return
-            async with AsyncExitStack() as cleanup:
-                cleanup.push_async_callback(self.keys.close)
-                for table in reversed(self.hashtables):
-                    cleanup.push_async_callback(table.close)
-                self.hashtables = self.keys = None
+            for t in self.hashtables:
+                await t.close()
+
+            if self.keys is not None:
+                await self.keys.close()
+
+            self._initialized = False
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""

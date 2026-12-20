@@ -191,13 +191,8 @@ if motor is not None and ReturnDocument is not None:
 
         async def close(self):
             fs = (self._buffer.execute(command) for command in ("insert", "delete_by_key", "delete_by_val"))
-            try:
-                results = await asyncio.gather(*fs, return_exceptions=True)
-                for result in results:
-                    if isinstance(result, BaseException):
-                        raise result
-            finally:
-                self._mongo_client.close()
+            await asyncio.gather(*fs)
+            self._mongo_client.close()
 
         @property
         def batch_size(self):
