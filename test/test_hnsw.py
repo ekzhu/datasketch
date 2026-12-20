@@ -167,6 +167,20 @@ def test_insert_rejects_none_key():
     assert index.query(np.zeros(2), k=1)[0][0] == 0
 
 
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_insert_rejects_negative_level(reversed_edges):
+    index = HNSW(l2_distance, seed=1, reversed_edges=reversed_edges)
+    index.insert("a", np.ones(2), level=0)
+    with pytest.raises(ValueError, match="negative"):
+        index.insert("b", np.zeros(2), level=-1)
+    assert list(index) == ["a"]
+    assert "b" not in index
+
+    index.insert("b", np.zeros(2), level=0)
+    index.insert("c", np.full(2, 2.0))
+    assert {key for key, _ in index.query(np.zeros(2), k=3)} == {"a", "b", "c"}
+
+
 class TestHNSW(unittest.TestCase):
     def test_pop_explicit_defaults_for_absent_points(self):
         points = self._create_random_points(n=3)
