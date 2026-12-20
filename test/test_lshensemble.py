@@ -120,5 +120,18 @@ def test_index_accepts_positive_sizes_for_each_container(container):
     assert list(lsh.query(minhash, 1)) == ["document"]
 
 
+@pytest.mark.parametrize("size", [0, -1])
+@pytest.mark.parametrize("populated", [True, False], ids=["populated", "empty"])
+def test_query_rejects_nonpositive_sizes(size, populated):
+    minhash = MinHash(num_perm=16)
+    minhash.update(b"token")
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    if populated:
+        lsh.index([("document", minhash, 1)])
+
+    with pytest.raises(ValueError, match="Query size must be positive"):
+        list(lsh.query(minhash, size))
+
+
 if __name__ == "__main__":
     unittest.main()
