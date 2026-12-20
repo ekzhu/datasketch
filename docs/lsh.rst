@@ -403,6 +403,11 @@ Use ``await lsh.count()`` to count stored key records. Two keys with
 identical sketches count separately. Use ``await lsh.get_counts()`` for
 the number of entries in each bucket.
 
+Use ``await lsh.query_many(sketches, batch_size=10)`` to get one candidate
+list per sketch in input order. This runs up to ten queries at a time.
+Each query reads its bands concurrently. If a read fails, the method
+cancels outstanding reads and raises the error before starting another batch.
+
 To rebuild a named index, finish all write sessions and stop other clients
 using that index before calling ``await lsh.clear()``. Clearing is not
 atomic. If it fails, retry before using the index again. Use separate
