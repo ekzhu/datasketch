@@ -102,6 +102,31 @@ def test_init_optimal_params():
     assert lsh.b * lsh.r <= 8
 
 
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+async def test_redis_sessions_use_batch_size():
+    m1, m2 = MinHash(16), MinHash(16)
+    m1.update(b"a")
+    m2.update(b"b")
+    try:
+        async with AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, threshold=0.5, num_perm=16) as lsh:
+            async with lsh.insertion_session(batch_size=1) as session:
+                assert lsh.keys._buffer.buffer_size == 1
+                assert all(t._buffer.buffer_size == 1 for t in lsh.hashtables)
+                await session.insert(b"a", m1)
+                await session.insert(b"b", m2)
+                # With a batch size of 1 the first key is written before the session closes.
+                assert await lsh.has_key(b"a")
+
+            async with lsh.delete_session(batch_size=3) as session:
+                assert lsh.keys._buffer.buffer_size == 3
+                assert all(t._buffer.buffer_size == 3 for t in lsh.hashtables)
+                await session.remove(b"a")
+            assert not await lsh.has_key(b"a")
+            assert await lsh.has_key(b"b")
+    finally:
+        await _clear_redis()
+
+
 class TestAsyncMinHashLSH:
     @pytest.fixture(autouse=True)
     async def cleanup(self, storage_config):
