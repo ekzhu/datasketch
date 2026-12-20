@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import warnings
 from collections.abc import Generator, Iterable
-from itertools import islice
+from itertools import chain, islice
 from typing import TYPE_CHECKING, Callable, Optional, Union
 
 try:
@@ -494,6 +494,15 @@ class MinHash:
                 m.update_batch([b"token1", b"token2"])
 
         """
+        if self._gpu_mode == "detect":
+            # An empty batch must not populate the CUDA availability cache.
+            values = iter(b)
+            try:
+                first = next(values)
+            except StopIteration:
+                return
+            b = chain((first,), values)
+
         if self._gpu_mode == "always" or (self._gpu_mode == "detect" and _gpu_available()):
             hv_list = [self.hashfunc(value) for value in b]
             if not hv_list:
