@@ -1,4 +1,5 @@
 import pickle
+import typing
 import unittest
 import warnings
 
@@ -6,7 +7,7 @@ import numpy as np
 import scipy as sp
 import scipy.sparse
 
-from datasketch.weighted_minhash import WeightedMinHash, WeightedMinHashGenerator
+from datasketch.weighted_minhash import WeightedMinHash, WeightedMinHashGenerator, _narrows_to_float32
 
 
 class TestWeightedMinHash(unittest.TestCase):
@@ -349,6 +350,118 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         single = [mg.minhash(row) for row in X]
         self.assertEqual(mg.minhash_many(X), single)
         self.assertEqual(mg.minhash_many(sp.sparse.csr_matrix(X)), single)
+        self.assertEqual(mg.minhash_many(sp.sparse.csr_array(X)), single)
+
+    def test_minhash_many_sparse_array_formats(self):
+        mg = WeightedMinHashGenerator(4, 32, 17)
+        dense = np.array([[1.0, 0.0, 3.5, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 2.0, 0.0, 4.0]], dtype=np.float32)
+        expected = mg.minhash_many(dense)
+        constructors = (
+            sp.sparse.csr_array,
+            sp.sparse.csc_array,
+            sp.sparse.coo_array,
+            sp.sparse.lil_array,
+            sp.sparse.dok_array,
+            sp.sparse.bsr_array,
+            sp.sparse.dia_array,
+        )
+        for cls in constructors:
+            with self.subTest(kind=cls.__name__):
+                arr = cls(dense)
+                actual = mg.minhash_many(arr)
+                self.assertEqual(actual, expected)
+                self.assertIsNone(actual[1])
+
+    def test_minhash_many_sparse_array_validation_and_nonmutation(self):
+        mg = WeightedMinHashGenerator(3, 32, 17)
+        # Non-canonical duplicate coordinates, cancellation, and explicit zero must not mutate input.
+        arr = sp.sparse.csr_array(
+            ([2, 3, 1, 4, -4, 0, 2], [2, 0, 2, 1, 1, 0, 1], [0, 3, 5, 6, 7]), shape=(4, 3), dtype=np.float32
+        )
+        orig_data = arr.data.copy()
+        orig_indices = arr.indices.copy()
+        orig_indptr = arr.indptr.copy()
+        expected = mg.minhash_many(arr.toarray())
+        with np.errstate(divide="raise", invalid="raise"):
+            actual = mg.minhash_many(arr)
+        self.assertEqual(actual, expected)
+        self.assertIsNone(actual[1])
+        self.assertIsNone(actual[2])
+        np.testing.assert_array_equal(arr.data, orig_data)
+        np.testing.assert_array_equal(arr.indices, orig_indices)
+        np.testing.assert_array_equal(arr.indptr, orig_indptr)
+
+        # Narrow integer duplicate counts must not overflow or mutate input (including on older SciPy
+        # where sparse.astype() sums duplicates in place before casting).
+        for dtype, count in ((np.uint8, 128), (np.int8, 100)):
+            weights = np.array([count, count], dtype=dtype)
+            expected_narrow = mg.minhash_many(np.array([[0, 0, 2 * count], [0, 0, 0]], dtype=np.float32))
+            for sparse_arr in (
+                sp.sparse.coo_array((weights.copy(), ([0, 0], [2, 2])), shape=(2, 3)),
+                sp.sparse.csr_array((weights.copy(), [2, 2], [0, 2, 2]), shape=(2, 3)),
+            ):
+                with self.subTest(dtype=dtype, kind=type(sparse_arr).__name__):
+                    self.assertFalse(sparse_arr.has_canonical_format)
+                    self.assertEqual(mg.minhash_many(sparse_arr), expected_narrow)
+                    self.assertEqual(sparse_arr.dtype, dtype)
+                    self.assertFalse(sparse_arr.has_canonical_format)
+                    np.testing.assert_array_equal(sparse_arr.data, [count, count])
+
+        # Sum duplicate float32 weights in COO order (matching minhash and COO.astype) so
+        # int32 [2**24, 1, -(2**24)] at one coordinate is not lost during CSR conversion.
+        cancel_vals = np.array([2**24, 1, -(2**24)], dtype=np.int32)
+        expected_one = mg.minhash_many(np.array([[0, 1, 0]], dtype=np.float32))
+        for cls in (sp.sparse.coo_matrix, sp.sparse.coo_array):
+            with self.subTest(kind=cls.__name__):
+                coo_cancel = cls((cancel_vals.copy(), ([0, 0, 0], [1, 1, 1])), shape=(1, 3))
+                self.assertEqual(mg.minhash_many(coo_cancel), expected_one)
+                self.assertEqual(coo_cancel.dtype, np.int32)
+                np.testing.assert_array_equal(coo_cancel.data, cancel_vals)
+
+        # Empty sparse arrays (0 rows or all zeros).
+        for shape in ((0, 3), (2, 3)):
+            with self.subTest(shape=shape):
+                self.assertEqual(mg.minhash_many(sp.sparse.csr_array(shape, dtype=np.float32)), [None] * shape[0])
+
+        # Sub-float32 negative weights and non-finite weights are rejected before narrowing.
+        for bad_arr in (
+            sp.sparse.csr_array(np.array([[1.0, -1e-50, 2.0]], dtype=np.float64)),
+            sp.sparse.dok_array(np.array([[1.0, -1e-50, 2.0]], dtype=np.float64)),
+            sp.sparse.coo_array(([1.0, -2e-50, 1e-50, 2.0], ([0] * 4, [0, 1, 1, 2])), shape=(1, 3)),
+        ):
+            with self.assertRaisesRegex(ValueError, "Input weights must be non-negative"):
+                mg.minhash_many(bad_arr)
+
+        cancelled = sp.sparse.coo_array(([1.0, -1e-50, 1e-50, 2.0], ([0] * 4, [0, 1, 1, 2])), shape=(1, 3))
+        self.assertEqual(mg.minhash_many(cancelled), mg.minhash_many(np.array([[1.0, 0.0, 2.0]])))
+
+        with self.assertRaisesRegex(ValueError, "Input weights must be finite"):
+            mg.minhash_many(sp.sparse.csr_array(np.array([[1.0, np.nan, 2.0]], dtype=np.float64)))
+
+        # Invalid rank, column count, and unsupported container types.
+        # SciPy < 1.13 promotes 1D input in csr_array(...) to shape (1, n), so guard the 1D check.
+        arr_1d = sp.sparse.csr_array(np.array([1.0, 0.0, 2.0], dtype=np.float32))
+        if arr_1d.ndim == 1:
+            with self.assertRaisesRegex(ValueError, "two dimensions"):
+                mg.minhash_many(arr_1d)
+        with self.assertRaisesRegex(ValueError, "Input dimension mismatch"):
+            mg.minhash_many(sp.sparse.csr_array((1, 4), dtype=np.float32))
+        with self.assertRaises(TypeError):
+            mg.minhash_many([[1.0, 0.0, 2.0]])
+
+    def test_type_hints_resolve_with_and_without_sparray(self):
+        for fn, param in (
+            (_narrows_to_float32, "values"),
+            (WeightedMinHashGenerator.minhash, "v"),
+            (WeightedMinHashGenerator.minhash_many, "X"),
+        ):
+            with self.subTest(fn=fn.__qualname__):
+                hints = typing.get_type_hints(fn)
+                accepted = typing.get_args(hints[param])
+                for candidate in (np.ndarray, sp.sparse.csr_matrix, sp.sparse.csr_array):
+                    self.assertTrue(issubclass(candidate, accepted))
+                if hasattr(sp.sparse, "sparray"):
+                    self.assertIn(sp.sparse.sparray, accepted)
 
 
 if __name__ == "__main__":
