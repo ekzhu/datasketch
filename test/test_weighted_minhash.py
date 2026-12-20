@@ -1,4 +1,5 @@
 import pickle
+import typing
 import unittest
 import warnings
 
@@ -6,7 +7,7 @@ import numpy as np
 import scipy as sp
 import scipy.sparse
 
-from datasketch.weighted_minhash import WeightedMinHash, WeightedMinHashGenerator
+from datasketch.weighted_minhash import WeightedMinHash, WeightedMinHashGenerator, _narrows_to_float32
 
 
 class TestWeightedMinHash(unittest.TestCase):
@@ -447,6 +448,20 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
             mg.minhash_many(sp.sparse.csr_array((1, 4), dtype=np.float32))
         with self.assertRaises(TypeError):
             mg.minhash_many([[1.0, 0.0, 2.0]])
+
+    def test_type_hints_resolve_with_and_without_sparray(self):
+        for fn, param in (
+            (_narrows_to_float32, "values"),
+            (WeightedMinHashGenerator.minhash, "v"),
+            (WeightedMinHashGenerator.minhash_many, "X"),
+        ):
+            with self.subTest(fn=fn.__qualname__):
+                hints = typing.get_type_hints(fn)
+                accepted = typing.get_args(hints[param])
+                for candidate in (np.ndarray, sp.sparse.csr_matrix, sp.sparse.csr_array):
+                    self.assertTrue(issubclass(candidate, accepted))
+                if hasattr(sp.sparse, "sparray"):
+                    self.assertIn(sp.sparse.sparray, accepted)
 
 
 if __name__ == "__main__":
