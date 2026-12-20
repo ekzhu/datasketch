@@ -632,11 +632,14 @@
 <span class="sd">            ef (Optional[int]): The number of neighbors to consider during insertion.</span>
 <span class="sd">                If None, use the construction ef.</span>
 <span class="sd">            level (Optional[int]): The level at which to insert the new point.</span>
-<span class="sd">                If None, the level will be chosen automatically.</span>
+<span class="sd">                If None, the level will be chosen automatically. It cannot be</span>
+<span class="sd">                negative.</span>
 
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="n">key</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"The key cannot be None."</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">level</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">level</span> <span class="o">&lt;</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"The level cannot be negative."</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">ef</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">ef</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span>
         <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">:</span>
