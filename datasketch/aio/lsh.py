@@ -25,6 +25,20 @@ from datasketch.storage import (
 )
 
 
+async def _gather_queries(coros):
+    """Drain sibling queries or band reads before propagating a failure."""
+    tasks = []
+    try:
+        for coro in coros:
+            tasks.append(asyncio.create_task(coro))
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
@@ -303,7 +317,7 @@ class AsyncMinHashLSH:
             hashtable.get(self._H(minhash.hashvalues[start:end]))
             for (start, end), hashtable in zip(self.hashranges, self.hashtables)
         )
-        candidates = frozenset(chain.from_iterable(await asyncio.gather(*fs)))
+        candidates = frozenset(chain.from_iterable(await _gather_queries(fs)))
         if self.prepickle:
             return [pickle.loads(key) for key in candidates]
         return list(candidates)
@@ -319,14 +333,7 @@ class AsyncMinHashLSH:
         results = []
         sketches = iter(minhashes)
         while batch := list(islice(sketches, batch_size)):
-            tasks = [asyncio.create_task(self.query(m)) for m in batch]
-            try:
-                results.extend(await asyncio.gather(*tasks))
-            except BaseException:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
-                raise
+            results.extend(await _gather_queries(self.query(m) for m in batch))
         return results
 
     async def has_key(self, key):

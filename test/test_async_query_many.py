@@ -1,7 +1,9 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+from datasketch import MinHash
 from datasketch.aio import AsyncMinHashLSH
 
 
@@ -67,3 +69,30 @@ async def test_cancelling_query_many_stops_inflight_queries(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not active
+
+
+@pytest.mark.parametrize("batched", [False, True])
+async def test_failed_band_read_drains_other_reads(batched):
+    lsh = AsyncMinHashLSH(num_perm=8, params=(2, 4))
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def failing_get(key):
+        await started.wait()
+        raise OSError("band read failed")
+
+    async def pending_get(key):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0)
+            stopped.set()
+
+    lsh.hashtables = [SimpleNamespace(get=failing_get), SimpleNamespace(get=pending_get)]
+    sketch = MinHash(num_perm=8)
+    operation = lsh.query_many([sketch]) if batched else lsh.query(sketch)
+    async with asyncio.timeout(5):
+        with pytest.raises(OSError, match="band read failed"):
+            await operation
+    assert stopped.is_set()
