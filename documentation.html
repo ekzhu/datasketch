@@ -1667,7 +1667,9 @@ insertion. If None, a default value is chosen based on the
 <dl class="py method">
 <dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH.close">
 <span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">close</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH.close"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH.close" title="Link to this definition"></a></dt>
-<dd><p>Cleanup client resources and disconnect from AsyncMinHashLSH storage.</p>
+<dd><p>Release the storage handles. Finish pending operations before closing.</p>
+<p>Safe to call before initialization or repeatedly. Await the index
+again to reconnect to the same storage.</p>
 </dd></dl>
 
 <dl class="py method">

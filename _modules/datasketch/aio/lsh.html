@@ -87,6 +87,7 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">asyncio</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pickle</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">contextlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">AsyncExitStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">itertools</span><span class="w"> </span><span class="kn">import</span> <span class="n">chain</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span>
 
@@ -271,15 +272,24 @@
 <div class="viewcode-block" id="AsyncMinHashLSH.close">
 <a class="viewcode-back" href="../../../documentation.html#datasketch.aio.AsyncMinHashLSH.close">[docs]</a>
     <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">close</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">"""Cleanup client resources and disconnect from AsyncMinHashLSH storage."""</span>
+<span class="w">        </span><span class="sd">"""Release the storage handles. Finish pending operations before closing.</span>
+
+<span class="sd">        Safe to call before initialization or repeatedly. Await the index</span>
+<span class="sd">        again to reconnect to the same storage.</span>
+<span class="sd">        """</span>
         <span class="k">async</span> <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lock</span><span class="p">:</span>
-            <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashtables</span><span class="p">:</span>
-                <span class="k">await</span> <span class="n">t</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+            <span class="n">hashtables</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashtables</span>
+            <span class="n">keys</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">hashtables</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">keys</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_initialized</span> <span class="o">=</span> <span class="kc">False</span>
 
-            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
-                <span class="k">await</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
-
-            <span class="bp">self</span><span class="o">.</span><span class="n">_initialized</span> <span class="o">=</span> <span class="kc">False</span></div>
+            <span class="c1"># Try every handle even when one fails or is cancelled.</span>
+            <span class="k">async</span> <span class="k">with</span> <span class="n">AsyncExitStack</span><span class="p">()</span> <span class="k">as</span> <span class="n">cleanup</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">keys</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">cleanup</span><span class="o">.</span><span class="n">push_async_callback</span><span class="p">(</span><span class="n">keys</span><span class="o">.</span><span class="n">close</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">table</span> <span class="ow">in</span> <span class="nb">reversed</span><span class="p">(</span><span class="n">hashtables</span> <span class="ow">or</span> <span class="p">[]):</span>
+                    <span class="n">cleanup</span><span class="o">.</span><span class="n">push_async_callback</span><span class="p">(</span><span class="n">table</span><span class="o">.</span><span class="n">close</span><span class="p">)</span></div>
 
 
 <div class="viewcode-block" id="AsyncMinHashLSH.insert">
