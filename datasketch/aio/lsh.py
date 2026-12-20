@@ -361,6 +361,10 @@ class AsyncMinHashLSH:
             return {pickle.loads(key) for key in candidates}
         return candidates
 
+    async def count(self) -> int:
+        """Return the number of stored key records, excluding pending writes."""
+        return await self.keys.size()
+
     async def get_counts(self):
         """See :class:`datasketch.MinHashLSH`."""
         fs = (hashtable.itemcounts() for hashtable in self.hashtables)

@@ -424,6 +424,19 @@ class TestAsyncMinHashLSH:
             for key in keys_left:
                 assert await lsh.has_key(key)
 
+    async def test_count(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, num_perm=16) as lsh:
+            assert await lsh.count() == 0
+            m = MinHash(16)
+            m.update(b"shared")
+            await lsh.insert(b"a", m)
+            await lsh.insert(b"b", m)
+            assert await lsh.count() == 2
+            await lsh.remove(b"a")
+            assert await lsh.count() == 1
+            await lsh.remove(b"b")
+            assert await lsh.count() == 0
+
     async def test_get_counts(self, storage_config):
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
             m1 = MinHash(16)
