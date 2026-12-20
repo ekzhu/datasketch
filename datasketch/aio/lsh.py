@@ -6,6 +6,7 @@ like MongoDB (via motor) and Redis (via redis.asyncio).
 
 import asyncio
 import pickle
+from contextlib import AsyncExitStack
 from itertools import chain
 from typing import Optional
 
@@ -180,7 +181,11 @@ class AsyncMinHashLSH:
             await self._create_storages()
 
     async def close(self):
-        """Cleanup client resources and disconnect from AsyncMinHashLSH storage."""
+        """Release the storage handles. Finish pending operations before closing.
+
+        Safe to call before initialization or repeatedly. Await the index
+        again to reconnect to the same storage.
+        """
         async with self._lock:
             hashtables = self.hashtables
             keys = self.keys
@@ -188,12 +193,12 @@ class AsyncMinHashLSH:
             self.keys = None
             self._initialized = False
 
-            if hashtables is not None:
-                for t in hashtables:
-                    await t.close()
-
-            if keys is not None:
-                await keys.close()
+            # Try every handle even when one fails or is cancelled.
+            async with AsyncExitStack() as cleanup:
+                if keys is not None:
+                    cleanup.push_async_callback(keys.close)
+                for table in reversed(hashtables or []):
+                    cleanup.push_async_callback(table.close)
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""

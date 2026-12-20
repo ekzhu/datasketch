@@ -1,5 +1,6 @@
+import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from datasketch.aio import AsyncMinHashLSH
 
@@ -16,6 +17,20 @@ class _FakeAsyncStorage:
 
 
 class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_close_still_releases_other_handles(self):
+        for error in (OSError, asyncio.CancelledError):
+            with self.subTest(error=error):
+                lsh = AsyncMinHashLSH(params=(2, 4))
+                first, second, keys = (Mock(close=AsyncMock()) for _ in range(3))
+                lsh.hashtables = [first, second]
+                lsh.keys = keys
+                first.close.side_effect = error
+                with self.assertRaises(error):
+                    await lsh.close()
+                await lsh.close()
+                for handle in (first, second, keys):
+                    handle.close.assert_awaited_once()
+
     async def test_close_before_init_is_safe(self):
         lsh = AsyncMinHashLSH(
             threshold=0.5,
