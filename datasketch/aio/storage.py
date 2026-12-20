@@ -191,8 +191,13 @@ if motor is not None and ReturnDocument is not None:
 
         async def close(self):
             fs = (self._buffer.execute(command) for command in ("insert", "delete_by_key", "delete_by_val"))
-            await asyncio.gather(*fs)
-            self._mongo_client.close()
+            try:
+                results = await asyncio.gather(*fs, return_exceptions=True)
+                for result in results:
+                    if isinstance(result, BaseException):
+                        raise result
+            finally:
+                self._mongo_client.close()
 
         @property
         def batch_size(self):
@@ -402,11 +407,11 @@ if redis is not None and RedisStorage is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                await self._buffer.lrem(redis_key, val)
+                await self._buffer.eval(self._REMOVE_LIST_VALUE, 2, redis_key, self._name, val, key)
             else:
-                await self._redis.lrem(redis_key, val)
+                await self._redis.lrem(redis_key, 1, val)
                 if not await self._redis.exists(redis_key):  # type: ignore
-                    await self._redis.hdel(self._name, redis_key)  # type: ignore
+                    await self._redis.hdel(self._name, key)  # type: ignore
 
         async def insert(self, key, *vals, **kwargs):
             # Using buffer=True outside of an `insertion_session`
@@ -446,6 +451,7 @@ if redis is not None and RedisStorage is not None:
             await self._buffer.execute()
             # To avoid broken pipes, recreate the connection
             # objects upon emptying the buffer
+            await self._redis.aclose()
             self.__init__(self.config, name=self._name)
 
     class AsyncRedisSetStorage(UnorderedStorage, AsyncRedisListStorage):

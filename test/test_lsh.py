@@ -1,4 +1,5 @@
 import io
+import os
 import pickle
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -10,8 +11,10 @@ from datasketch.aio import AsyncMinHashLSH
 from datasketch.key_serialization import _RestrictedUnpickler, dumps_key, loads_key
 from datasketch.lsh import MinHashLSH
 from datasketch.minhash import MinHash
+from datasketch.storage import ordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
 
+DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
 backend_payload_executed = False
 
 
@@ -42,6 +45,11 @@ def second_band_hash(data):
 
 
 class TestMinHashLSH(unittest.TestCase):
+    def test_init_rejects_nonpositive_rows(self):
+        for params in [(2, 0), (2, -1), (8, -1)]:
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "rows"):
+                MinHashLSH(num_perm=16, params=params)
+
     def test_init(self):
         lsh = MinHashLSH(threshold=0.8)
         self.assertTrue(lsh.is_empty())
@@ -612,6 +620,37 @@ class TestMinHashLSH(unittest.TestCase):
                     items = table[H]
                     self.assertTrue("a".encode("utf8") not in items)
                     self.assertTrue("b".encode("utf8") not in items)
+
+
+@unittest.skipUnless(DO_TEST_REDIS, "DO_TEST_REDIS not set")
+class TestRedisListStorageRemoveVal(unittest.TestCase):
+    def _check_remove_val(self, buffer):
+        storage = ordered_storage({"type": "redis", "redis": {"host": "localhost", "port": 6379}})
+        self.addCleanup(lambda: storage.keys() and storage.remove(*storage.keys()))
+        storage.insert(b"k", b"a", b"v", b"v", b"b")
+
+        def remove_val(val):
+            storage.remove_val(b"k", val, buffer=buffer)
+            if buffer:
+                storage.empty_buffer()
+
+        # Only one occurrence of a repeated value is removed per call.
+        remove_val(b"v")
+        self.assertEqual(storage.get(b"k"), [b"a", b"v", b"b"])
+        remove_val(b"v")
+        self.assertEqual(storage.get(b"k"), [b"a", b"b"])
+
+        remove_val(b"a")
+        remove_val(b"b")
+        self.assertEqual(storage.get(b"k"), [])
+        self.assertNotIn(b"k", storage.keys())
+        self.assertFalse(storage.has_key(b"k"))
+
+    def test_remove_val(self):
+        self._check_remove_val(buffer=False)
+
+    def test_remove_val_buffered(self):
+        self._check_remove_val(buffer=True)
 
 
 class TestWeightedMinHashLSH(unittest.TestCase):

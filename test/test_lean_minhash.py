@@ -37,6 +37,25 @@ class TestLeanMinHash(unittest.TestCase):
         else:
             raise Exception
 
+    def test_update_batch(self):
+        for scheme in ("affine32", "affine64", "legacy"):
+            with self.subTest(scheme=scheme):
+                m1 = MinHash(4, 1, hashfunc=fake_hash_func, scheme=scheme)
+                lm1 = LeanMinHash(m1)
+                before = lm1.hashvalues.copy()
+
+                with self.assertRaisesRegex(TypeError, "Cannot update a LeanMinHash"):
+                    lm1.update_batch([12, 24])
+
+                with self.assertRaisesRegex(TypeError, "Cannot update a LeanMinHash"):
+                    lm1.update_batch([])
+
+                tokens = iter([12, 24])
+                with self.assertRaisesRegex(TypeError, "Cannot update a LeanMinHash"):
+                    lm1.update_batch(tokens)
+                self.assertEqual(next(tokens), 12)
+                np.testing.assert_array_equal(lm1.hashvalues, before)
+
     def test_jaccard(self):
         m1 = MinHash(4, 1, hashfunc=fake_hash_func)
         m2 = MinHash(4, 1, hashfunc=fake_hash_func)

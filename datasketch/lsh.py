@@ -176,6 +176,8 @@ class MinHashLSH:
         self.h = num_perm
         if params is not None:
             self.b, self.r = params
+            if self.r < 1:
+                raise ValueError("The number of rows in params must be positive")
             if self.b * self.r > num_perm:
                 raise ValueError(
                     "The product of b and r in params is "
