@@ -237,6 +237,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HNSW.__setitem__"><code class="docutils literal notranslate"><span class="pre">HNSW.__setitem__()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HNSW.__delitem__"><code class="docutils literal notranslate"><span class="pre">HNSW.__delitem__()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HNSW.__iter__"><code class="docutils literal notranslate"><span class="pre">HNSW.__iter__()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.HNSW.__reversed__"><code class="docutils literal notranslate"><span class="pre">HNSW.__reversed__()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HNSW.reversed"><code class="docutils literal notranslate"><span class="pre">HNSW.reversed()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HNSW.__eq__"><code class="docutils literal notranslate"><span class="pre">HNSW.__eq__()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HNSW.get"><code class="docutils literal notranslate"><span class="pre">HNSW.get()</span></code></a></li>
@@ -2627,6 +2628,12 @@ key does not exist in the index. This is equivalent to calling
 <span class="sig-name descname"><span class="pre">__iter__</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Iterator</span><span class="p"><span class="pre">[</span></span><span class="pre">Hashable</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="_modules/datasketch/hnsw.html#HNSW.__iter__"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.HNSW.__iter__" title="Link to this definition"></a></dt>
 <dd><p>Return an iterator over the keys of the index that were not
 soft-removed.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="datasketch.HNSW.__reversed__">
+<span class="sig-name descname"><span class="pre">__reversed__</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">Iterator</span><span class="p"><span class="pre">[</span></span><span class="pre">Hashable</span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="_modules/datasketch/hnsw.html#HNSW.__reversed__"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.HNSW.__reversed__" title="Link to this definition"></a></dt>
+<dd><p>Iterate over live keys in reverse insertion order.</p>
 </dd></dl>
 
 <dl class="py method">
