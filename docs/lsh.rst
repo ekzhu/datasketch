@@ -215,6 +215,11 @@ returns the serialized bytes. Passing the original key to a lookup or
 deletion can then miss its entry. Existing pickled index objects retain
 their original ``prepickle`` setting.
 
+.. warning::
+    With ``prepickle=True``, queries deserialize keys supplied by the backend.
+    Only enable it when you trust every writer. Keep ``prepickle=False``
+    for shared storage where other parties can modify the data.
+
 To migrate, rebuild from the original records with byte keys under a new
 ``basename``. Verify queries, membership and deletion before switching all
 readers and writers together. Use ``prepickle=True`` only with trusted storage
