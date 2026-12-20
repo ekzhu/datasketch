@@ -84,6 +84,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">copy</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Generator</span><span class="p">,</span> <span class="n">Iterable</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">itertools</span><span class="w"> </span><span class="kn">import</span> <span class="n">chain</span><span class="p">,</span> <span class="n">islice</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">TYPE_CHECKING</span><span class="p">,</span> <span class="n">Callable</span><span class="p">,</span> <span class="n">Optional</span><span class="p">,</span> <span class="n">Union</span>
 
 <span class="k">try</span><span class="p">:</span>
@@ -111,6 +112,9 @@
 <span class="n">_mersenne_prime</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">((</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">61</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
 <span class="n">_max_hash</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">((</span><span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">32</span><span class="p">)</span> <span class="o">-</span> <span class="mi">1</span><span class="p">)</span>
 <span class="n">_hash_range</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="mi">32</span>
+
+<span class="c1"># Target size of one CPU permutation matrix, excluding NumPy temporaries.</span>
+<span class="n">_CPU_BLOCK_BYTES</span> <span class="o">=</span> <span class="mi">4</span> <span class="o">*</span> <span class="mi">1024</span> <span class="o">*</span> <span class="mi">1024</span>
 
 <span class="c1"># Permutation schemes.</span>
 <span class="c1">#</span>
@@ -551,6 +555,7 @@
 
 <span class="sd">        Notes:</span>
 <span class="sd">            - Hashing of input values always runs on CPU.</span>
+<span class="sd">            - CPU permutations are reduced in blocks to limit temporary memory.</span>
 <span class="sd">            - Permutation application + min-reduction may run on GPU</span>
 <span class="sd">            depending on `gpu_mode`:</span>
 <span class="sd">                'disable' : CPU</span>
@@ -580,27 +585,21 @@
 <span class="sd">                m.update_batch([b"token1", b"token2"])</span>
 
 <span class="sd">        """</span>
-        <span class="c1"># Hash on CPU to preserve hashfunc semantics</span>
-        <span class="n">hv_list</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">hashfunc</span><span class="p">(</span><span class="n">_b</span><span class="p">)</span> <span class="k">for</span> <span class="n">_b</span> <span class="ow">in</span> <span class="n">b</span><span class="p">]</span>
-        <span class="c1"># Optimization: empty batch is a no-op (preserves original behavior)</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">hv_list</span><span class="p">:</span>
-            <span class="k">return</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_gpu_mode</span> <span class="o">==</span> <span class="s2">"detect"</span><span class="p">:</span>
+            <span class="c1"># An empty batch must not populate the CUDA availability cache.</span>
+            <span class="n">values</span> <span class="o">=</span> <span class="nb">iter</span><span class="p">(</span><span class="n">b</span><span class="p">)</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">first</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">values</span><span class="p">)</span>
+            <span class="k">except</span> <span class="ne">StopIteration</span><span class="p">:</span>
+                <span class="k">return</span>
+            <span class="n">b</span> <span class="o">=</span> <span class="n">chain</span><span class="p">((</span><span class="n">first</span><span class="p">,),</span> <span class="n">values</span><span class="p">)</span>
 
-        <span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">permutations</span>
-
-        <span class="c1"># Decide backend</span>
-        <span class="n">use_gpu</span> <span class="o">=</span> <span class="kc">False</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_gpu_mode</span> <span class="o">==</span> <span class="s2">"always"</span><span class="p">:</span>
-            <span class="k">if</span> <span class="ow">not</span> <span class="n">_gpu_available</span><span class="p">():</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_gpu_mode</span> <span class="o">==</span> <span class="s2">"always"</span> <span class="ow">or</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_gpu_mode</span> <span class="o">==</span> <span class="s2">"detect"</span> <span class="ow">and</span> <span class="n">_gpu_available</span><span class="p">()):</span>
+            <span class="n">hv_list</span> <span class="o">=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">hashfunc</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">b</span><span class="p">]</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">hv_list</span><span class="p">:</span>
+                <span class="k">return</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_gpu_mode</span> <span class="o">==</span> <span class="s2">"always"</span> <span class="ow">and</span> <span class="ow">not</span> <span class="n">_gpu_available</span><span class="p">():</span>
                 <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="s2">"GPU mode 'always' requested but CuPy/CUDA device is unavailable."</span><span class="p">)</span>
-            <span class="n">use_gpu</span> <span class="o">=</span> <span class="kc">True</span>
-        <span class="k">elif</span> <span class="bp">self</span><span class="o">.</span><span class="n">_gpu_mode</span> <span class="o">==</span> <span class="s2">"detect"</span><span class="p">:</span>
-            <span class="n">use_gpu</span> <span class="o">=</span> <span class="n">_gpu_available</span><span class="p">()</span>
-        <span class="k">else</span><span class="p">:</span>  <span class="c1"># 'disable'</span>
-            <span class="n">use_gpu</span> <span class="o">=</span> <span class="kc">False</span>
-
-        <span class="k">if</span> <span class="n">use_gpu</span><span class="p">:</span>
-            <span class="c1"># GPU path (keep indentation minimal as requested)</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">_ensure_gpu_caches</span><span class="p">()</span>
             <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span> <span class="o">==</span> <span class="n">_SCHEME_LEGACY</span><span class="p">:</span>
                 <span class="n">hv_gpu</span> <span class="o">=</span> <span class="n">cp</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">hv_list</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">cp</span><span class="o">.</span><span class="n">uint64</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
@@ -617,16 +616,24 @@
             <span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span> <span class="o">=</span> <span class="n">cp</span><span class="o">.</span><span class="n">asnumpy</span><span class="p">(</span><span class="n">col_min</span><span class="p">)</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="n">_SCHEME_DTYPES</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">],</span> <span class="n">copy</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
             <span class="k">return</span>
 
-        <span class="c1"># CPU path</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span> <span class="o">==</span> <span class="n">_SCHEME_LEGACY</span><span class="p">:</span>
-            <span class="n">hv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">hv_list</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span> <span class="n">ndmin</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">T</span>
-            <span class="n">phv</span> <span class="o">=</span> <span class="p">(</span><span class="n">hv</span> <span class="o">*</span> <span class="n">a</span> <span class="o">+</span> <span class="n">b</span><span class="p">)</span> <span class="o">%</span> <span class="n">_mersenne_prime</span>
-            <span class="n">phv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">bitwise_and</span><span class="p">(</span><span class="n">phv</span><span class="p">,</span> <span class="n">_max_hash</span><span class="p">)</span>
-        <span class="k">else</span><span class="p">:</span>
-            <span class="n">hv</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hash_input_array</span><span class="p">(</span><span class="n">hv_list</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
-            <span class="n">hv</span> <span class="o">=</span> <span class="n">_fmix</span><span class="p">(</span><span class="n">hv</span><span class="p">,</span> <span class="n">_SCHEME_WIDTHS</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">])</span>
-            <span class="n">phv</span> <span class="o">=</span> <span class="n">hv</span> <span class="o">*</span> <span class="n">a</span> <span class="o">+</span> <span class="n">b</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">minimum</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span><span class="p">,</span> <span class="n">phv</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">))</span></div>
+        <span class="c1"># Bound both the permutation matrix and the list of Python hashes for narrow sketches.</span>
+        <span class="n">block_size</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">min</span><span class="p">(</span><span class="mi">65_536</span><span class="p">,</span> <span class="n">_CPU_BLOCK_BYTES</span> <span class="o">//</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span><span class="o">.</span><span class="n">nbytes</span><span class="p">))</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="nb">iter</span><span class="p">(</span><span class="n">b</span><span class="p">)</span>
+        <span class="n">a</span><span class="p">,</span> <span class="n">offsets</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">permutations</span>
+        <span class="n">minima</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span>
+        <span class="k">while</span> <span class="n">hv_list</span> <span class="o">:=</span> <span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">hashfunc</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="k">for</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">islice</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">block_size</span><span class="p">)]:</span>
+            <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span> <span class="o">==</span> <span class="n">_SCHEME_LEGACY</span><span class="p">:</span>
+                <span class="n">hv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">hv_list</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span> <span class="n">ndmin</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">T</span>
+                <span class="n">phv</span> <span class="o">=</span> <span class="p">(</span><span class="n">hv</span> <span class="o">*</span> <span class="n">a</span> <span class="o">+</span> <span class="n">offsets</span><span class="p">)</span> <span class="o">%</span> <span class="n">_mersenne_prime</span>
+                <span class="n">phv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">bitwise_and</span><span class="p">(</span><span class="n">phv</span><span class="p">,</span> <span class="n">_max_hash</span><span class="p">)</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">hv</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_hash_input_array</span><span class="p">(</span><span class="n">hv_list</span><span class="p">)</span><span class="o">.</span><span class="n">reshape</span><span class="p">(</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+                <span class="n">hv</span> <span class="o">=</span> <span class="n">_fmix</span><span class="p">(</span><span class="n">hv</span><span class="p">,</span> <span class="n">_SCHEME_WIDTHS</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">])</span>
+                <span class="n">phv</span> <span class="o">=</span> <span class="n">hv</span> <span class="o">*</span> <span class="n">a</span> <span class="o">+</span> <span class="n">offsets</span>
+            <span class="c1"># Keep the sketch unchanged if a later block fails.</span>
+            <span class="n">minima</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">minimum</span><span class="p">(</span><span class="n">minima</span><span class="p">,</span> <span class="n">phv</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">))</span>
+            <span class="k">del</span> <span class="n">phv</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">hashvalues</span> <span class="o">=</span> <span class="n">minima</span></div>
 
 
 <div class="viewcode-block" id="MinHash.jaccard">

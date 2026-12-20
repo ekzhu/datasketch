@@ -450,6 +450,7 @@ the <cite>hashfunc</cite> argument in the constructor.</p>
 <p class="rubric">Notes</p>
 <ul class="simple">
 <li><p>Hashing of input values always runs on CPU.</p></li>
+<li><p>CPU permutations are reduced in blocks to limit temporary memory.</p></li>
 <li><p>Permutation application + min-reduction may run on GPU</p></li>
 </ul>
 <dl class="simple">
@@ -2292,7 +2293,9 @@ an existing one.</p></li>
 <li><p><strong>hashfunc</strong> (<em>Callable</em>) – The hash function used by this MinHash.
 It takes the input passed to the <cite>update</cite> method and
 returns an integer that can be encoded with 32 bits.
-The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.</p></li>
+The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.
+Pickling keeps a custom hash function, so it must be picklable
+itself, for example a module-level function rather than a lambda.</p></li>
 <li><p><strong>hashobj</strong> (<strong>deprecated</strong>) – This argument is deprecated since version
 1.4.0. It is a no-op and has been replaced by <cite>hashfunc</cite>.</p></li>
 </ul>
@@ -2467,7 +2470,9 @@ an existing one.</p></li>
 <li><p><strong>hashfunc</strong> (<em>Callable</em>) – The hash function used by this MinHash.
 It takes the input passed to the <cite>update</cite> method and
 returns an integer that can be encoded with 64 bits.
-The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.</p></li>
+The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.
+Pickling keeps a custom hash function, so it must be picklable
+itself, for example a module-level function rather than a lambda.</p></li>
 <li><p><strong>hashobj</strong> (<strong>deprecated</strong>) – This argument is deprecated since version
 1.4.0. It is a no-op and has been replaced by <cite>hashfunc</cite>.</p></li>
 </ul>
