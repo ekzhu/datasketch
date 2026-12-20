@@ -31,7 +31,7 @@ _SCHEME_VALUE_FMTS = {
 class LeanMinHash(MinHash):
     """Lean MinHash is MinHash with a smaller memory footprint
     and faster deserialization, but with its internal state frozen
-    -- no `update()`.
+    -- no `update()` or `update_batch()`.
 
     Lean MinHash inherits all methods from :class:`datasketch.MinHash`.
     It does not store the `permutations` and the `hashfunc` needed for updating.
@@ -157,6 +157,12 @@ class LeanMinHash(MinHash):
             )
 
     def update(self, b) -> None:
+        """Not available on a LeanMinHash.
+        Calling it raises a TypeError.
+        """
+        raise TypeError("Cannot update a LeanMinHash")
+
+    def update_batch(self, b: Iterable) -> None:
         """Not available on a LeanMinHash.
         Calling it raises a TypeError.
         """

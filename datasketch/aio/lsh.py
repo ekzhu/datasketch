@@ -6,6 +6,7 @@ like MongoDB (via motor) and Redis (via redis.asyncio).
 
 import asyncio
 import pickle
+from contextlib import AsyncExitStack
 from itertools import chain
 from typing import Optional
 
@@ -84,6 +85,8 @@ class AsyncMinHashLSH:
         self.h = self._num_perm
         if self._params is not None:
             self.b, self.r = self._params
+            if self.b < 1 or self.r < 1:
+                raise ValueError("The number of bands and rows in params must be positive")
             if self.b * self.r > self._num_perm:
                 raise ValueError("The product of b and r must be less than num_perm")
         else:
@@ -180,15 +183,24 @@ class AsyncMinHashLSH:
             await self._create_storages()
 
     async def close(self):
-        """Cleanup client resources and disconnect from AsyncMinHashLSH storage."""
+        """Release the storage handles. Finish pending operations before closing.
+
+        Safe to call before initialization or repeatedly. Await the index
+        again to reconnect to the same storage.
+        """
         async with self._lock:
-            for t in self.hashtables:
-                await t.close()
-
-            if self.keys is not None:
-                await self.keys.close()
-
+            hashtables = self.hashtables
+            keys = self.keys
+            self.hashtables = None
+            self.keys = None
             self._initialized = False
+
+            # Try every handle even when one fails or is cancelled.
+            async with AsyncExitStack() as cleanup:
+                if keys is not None:
+                    cleanup.push_async_callback(keys.close)
+                for table in reversed(hashtables or []):
+                    cleanup.push_async_callback(table.close)
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""
