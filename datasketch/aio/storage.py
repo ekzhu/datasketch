@@ -466,7 +466,10 @@ if redis is not None and RedisStorage is not None:
             # To avoid broken pipes, recreate the connection
             # objects upon emptying the buffer
             await self._redis.aclose()
+            buffer_size = self._buffer_size
             self.__init__(self.config, name=self._name)
+            # __init__ resets the buffer size, so keep the session's batch size.
+            self.batch_size = buffer_size
 
     class AsyncRedisSetStorage(UnorderedStorage, AsyncRedisListStorage):
         @staticmethod
