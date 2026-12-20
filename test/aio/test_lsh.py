@@ -283,6 +283,28 @@ class TestAsyncMinHashLSH:
             await lsh.insert(b"a", m, check_duplication=False)
             assert await lsh.has_key(b"a")
 
+    async def test_clear_is_scoped_and_reusable(self, storage_config):
+        config = dict(storage_config, basename=b"async_lsh_test_clear")
+        other = dict(storage_config, basename=b"async_lsh_test_clear_other")
+        async with (
+            AsyncMinHashLSH(storage_config=config, num_perm=16) as lsh,
+            AsyncMinHashLSH(storage_config=other, num_perm=16) as neighbor,
+        ):
+            m = MinHash(16)
+            m.update(b"value")
+            for index in (lsh, neighbor):
+                await index.insert(b"a", m)
+                await index.insert(b"b", m)
+            await lsh.clear()
+            await lsh.clear()
+            assert not await lsh.has_key(b"a")
+            assert await lsh.query(m) == []
+            assert set(await neighbor.query(m)) == {b"a", b"b"}
+            replacement = MinHash(16, scheme="affine64")
+            replacement.update(b"other")
+            await lsh.insert(b"a", replacement)
+            assert await lsh.query(replacement) == [b"a"]
+
     async def test_is_empty(self, storage_config):
         """is_empty() reflects insertions."""
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:

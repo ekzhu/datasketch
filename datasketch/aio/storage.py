@@ -238,6 +238,11 @@ if motor is not None and ReturnDocument is not None:
             self.__init__(self._config, name=self._name)
 
     class AsyncMongoListStorage(OrderedStorage, AsyncMongoStorage):
+        async def _clear(self):
+            if "collection_name" in self.mongo_param:
+                raise ValueError("Cannot isolate an index with a fixed collection_name")
+            await self._collection.delete_many({})
+
         async def keys(self):
             return [doc["key"] async for doc in self._collection.find(projection={"_id": False, "vals": False})]
 
@@ -384,6 +389,19 @@ if redis is not None and RedisStorage is not None:
     class AsyncRedisListStorage(OrderedStorage, AsyncRedisStorage):
         async def keys(self):
             return await self._redis.hkeys(self._name)  # type: ignore
+
+        async def _clear(self):
+            # Keep the directory until all child keys are gone so retries are safe.
+            if self._redis.connection_pool.connection_kwargs.get("decode_responses"):
+                raise ValueError("Clearing binary Redis keys requires decode_responses=False")
+            cursor = 0
+            while True:
+                cursor, entries = await self._redis.hscan(self._name, cursor=cursor, count=self.buffer_size)
+                if entries:
+                    await self._redis.delete(*(self.redis_key(key) for key in entries))
+                if cursor == 0:
+                    break
+            await self._redis.delete(self._name)
 
         async def redis_keys(self):
             return await self._redis.hvals(self._name)  # type: ignore
