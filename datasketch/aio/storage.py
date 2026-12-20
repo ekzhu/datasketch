@@ -451,6 +451,7 @@ if redis is not None and RedisStorage is not None:
             await self._buffer.execute()
             # To avoid broken pipes, recreate the connection
             # objects upon emptying the buffer
+            await self._redis.aclose()
             self.__init__(self.config, name=self._name)
 
     class AsyncRedisSetStorage(UnorderedStorage, AsyncRedisListStorage):
