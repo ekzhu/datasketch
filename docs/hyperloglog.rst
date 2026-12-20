@@ -51,6 +51,12 @@ HyperLogLog.
     # This will return the cardinality of the union
     h1.count()
 
+A pickled HyperLogLog keeps its hash function, so a restored sketch
+keeps counting the same way. A custom hash function must therefore be
+picklable, for example a module-level function rather than a lambda.
+``serialize`` and ``deserialize`` store only the registers: a
+deserialized sketch uses the default hash function.
+
 .. _hyperloglog_plusplus:
 
 HyperLogLog++
