@@ -49,6 +49,12 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
                 for handle in (first, second, keys):
                     handle.close.assert_awaited_once()
 
+    async def test_count_uses_key_storage_only(self):
+        lsh = AsyncMinHashLSH(params=(2, 4))
+        lsh.keys = Mock(size=AsyncMock(return_value=9))
+        self.assertEqual(await lsh.count(), 9)
+        lsh.keys.size.assert_awaited_once_with()
+
     async def test_close_before_init_is_safe(self):
         lsh = AsyncMinHashLSH(
             threshold=0.5,
