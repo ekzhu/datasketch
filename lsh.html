@@ -516,6 +516,9 @@ cannot isolate indexes and is rejected by this operation.</p>
 <span class="p">}</span>
 </pre></div>
 </div>
+<p>Use <code class="docutils literal notranslate"><span class="pre">await</span> <span class="pre">lsh.count()</span></code> to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered writes before checking the count.</p>
 <p>To build an index over a large number of MinHashes with an asynchronous
 insertion session:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.aio</span><span class="w"> </span><span class="kn">import</span> <span class="n">AsyncMinHashLSH</span>

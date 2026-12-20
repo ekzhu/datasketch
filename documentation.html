@@ -155,6 +155,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.remove"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.remove()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.clear"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.clear()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.is_empty"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.is_empty()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.count"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.count()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.get_counts"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.get_counts()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.get_subset_counts"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.get_subset_counts()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.aio.AsyncMinHashLSH.__weakref__"><code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH.__weakref__</span></code></a></li>
@@ -1779,6 +1780,12 @@ is not atomic. Retry after a failure before using the index again.</p>
 <dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH.is_empty">
 <span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">is_empty</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH.is_empty"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH.is_empty" title="Link to this definition"></a></dt>
 <dd><p>See <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch.MinHashLSH"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHashLSH</span></code></a>.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH.count">
+<span class="property"><span class="k"><span class="pre">async</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">count</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">int</span></span></span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH.count"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH.count" title="Link to this definition"></a></dt>
+<dd><p>Return the number of stored key records, excluding pending writes.</p>
 </dd></dl>
 
 <dl class="py method">
