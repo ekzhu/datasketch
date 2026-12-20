@@ -455,6 +455,15 @@ if redis is not None and RedisStorage is not None:
             self.__init__(self.config, name=self._name)
 
     class AsyncRedisSetStorage(UnorderedStorage, AsyncRedisListStorage):
+        # Check the set at execution time, after any earlier buffered writes.
+        # Redis drops the set itself when its last member is removed.
+        _REMOVE_SET_VALUE = """
+            redis.call('SREM', KEYS[1], ARGV[1])
+            if redis.call('EXISTS', KEYS[1]) == 0 then
+                redis.call('HDEL', KEYS[2], ARGV[2])
+            end
+        """
+
         @staticmethod
         async def _get_items(r, k):
             return await r.smembers(k)
@@ -469,11 +478,11 @@ if redis is not None and RedisStorage is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                await self._buffer.srem(redis_key, val)
+                await self._buffer.eval(self._REMOVE_SET_VALUE, 2, redis_key, self._name, val, key)
             else:
                 await self._redis.srem(redis_key, val)
                 if not await self._redis.exists(redis_key):  # type: ignore
-                    await self._redis.hdel(self._name, redis_key)  # type: ignore
+                    await self._redis.hdel(self._name, key)  # type: ignore
 
         async def _insert(self, r, key, *values):
             redis_key = self.redis_key(key)
