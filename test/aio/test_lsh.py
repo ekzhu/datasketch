@@ -81,6 +81,33 @@ async def test_mongo_flush_error_closes_client(monkeypatch):
     client.close.assert_called_once()
 
 
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+@pytest.mark.parametrize("buffer", [False, True], ids=["direct", "buffered"])
+async def test_redis_list_storage_remove_val(buffer):
+    from datasketch.aio.storage import AsyncRedisListStorage
+
+    storage = AsyncRedisListStorage(STORAGE_CONFIG_REDIS, name=b"async_lsh_test_remove_val_")
+    try:
+        await storage.insert(b"k", b"v", b"w", b"v")
+
+        # Only the first occurrence of a repeated value is removed.
+        await storage.remove_val(b"k", b"v", buffer=buffer)
+        if buffer:
+            await storage.empty_buffer()
+        assert await storage.get(b"k") == [b"w", b"v"]
+
+        await storage.remove_val(b"k", b"w", buffer=buffer)
+        await storage.remove_val(b"k", b"v", buffer=buffer)
+        if buffer:
+            await storage.empty_buffer()
+        assert await storage.get(b"k") == []
+        if not buffer:
+            assert not await storage.has_key(b"k")
+    finally:
+        await storage.close()
+        await _clear_redis()
+
+
 class TestAsyncMinHashLSH:
     @pytest.fixture(autouse=True)
     async def cleanup(self, storage_config):
