@@ -100,6 +100,36 @@ class TestHyperLogLog(unittest.TestCase):
         self.assertEqual(p.p, h.p)
         self.assertTrue(np.array_equal(p.reg, h.reg))
 
+    def test_pickle_keeps_hashfunc(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(17)
+        p = pickle.loads(pickle.dumps(h))
+        self.assertIs(p.hashfunc, fake_hash_func)
+        h.update(23)
+        p.update(23)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_pickle_default_hashfunc(self):
+        h = self._class(4)
+        h.update(b"apple")
+        # The state stays the buffer alone, as in earlier versions.
+        self.assertIsInstance(h.__getstate__(), bytearray)
+        p = pickle.loads(pickle.dumps(h))
+        self.assertIs(p.hashfunc, h.hashfunc)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_unpickle_buffer_state(self):
+        # Earlier versions pickled only the buffer.
+        h = self._class(4)
+        h.update(b"apple")
+        buf = bytearray(h.bytesize())
+        h.serialize(buf)
+        p = self._class.__new__(self._class)
+        p.__setstate__(buf)
+        self.assertEqual(p.p, h.p)
+        self.assertIs(p.hashfunc, h.hashfunc)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
     def test_union(self):
         h1 = self._class(4, hashfunc=fake_hash_func)
         h2 = self._class(4, hashfunc=fake_hash_func)
