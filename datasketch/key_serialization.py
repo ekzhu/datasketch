@@ -8,20 +8,16 @@ import pickletools
 from collections.abc import Hashable
 from typing import Any
 
-_FORBIDDEN_OPCODES = {
-    "BINPERSID",
-    "BUILD",
-    "EXT1",
-    "EXT2",
-    "EXT4",
-    "GLOBAL",
-    "INST",
-    "NEWOBJ",
-    "NEWOBJ_EX",
-    "OBJ",
-    "PERSID",
-    "REDUCE",
-    "STACK_GLOBAL",
+# Only data and framing used by the supported immutable built-ins. New
+# pickle instructions must be reviewed before accepting them from storage.
+_KEY_OPCODES = {
+    "PROTO", "FRAME", "STOP", "MARK",
+    "GET", "BINGET", "LONG_BINGET", "PUT", "BINPUT", "LONG_BINPUT", "MEMOIZE",
+    "NONE", "NEWTRUE", "NEWFALSE", "INT", "BININT", "BININT1", "BININT2",
+    "LONG", "LONG1", "LONG4", "FLOAT", "BINFLOAT",
+    "UNICODE", "SHORT_BINUNICODE", "BINUNICODE", "BINUNICODE8",
+    "SHORT_BINBYTES", "BINBYTES", "BINBYTES8",
+    "EMPTY_TUPLE", "TUPLE", "TUPLE1", "TUPLE2", "TUPLE3", "FROZENSET",
 }
 
 
@@ -54,12 +50,20 @@ class _RestrictedUnpickler(pickle.Unpickler):
 
 def loads_key(payload: bytes) -> Hashable:
     """Load a backend key without allowing global object construction."""
+    if not isinstance(payload, bytes):
+        raise pickle.UnpicklingError("expected bytes for a serialized LSH key")
     try:
-        for opcode, _argument, _position in pickletools.genops(payload):
-            if opcode.name in _FORBIDDEN_OPCODES:
+        for opcode, argument, position in pickletools.genops(payload):
+            if opcode.name not in _KEY_OPCODES:
                 raise pickle.UnpicklingError(f"opcode {opcode.name!r} is forbidden in an LSH key")
+            if opcode.name == "STOP" and position != len(payload) - 1:
+                raise pickle.UnpicklingError("trailing data in serialized LSH key")
+            if opcode.name in {"PUT", "BINPUT", "LONG_BINPUT"} and (
+                not isinstance(argument, int) or not 0 <= argument < len(payload)
+            ):
+                raise pickle.UnpicklingError("invalid memo index in serialized LSH key")
         key = _RestrictedUnpickler(io.BytesIO(payload)).load()
-    except (EOFError, AttributeError, TypeError, ValueError) as error:
+    except (EOFError, AttributeError, TypeError, ValueError, OverflowError) as error:
         raise pickle.UnpicklingError("invalid serialized LSH key") from error
     if not _is_hashable(key):
         raise pickle.UnpicklingError("serialized LSH key is not hashable")

@@ -158,7 +158,28 @@ class TestMinHashLSH(unittest.TestCase):
 
         with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
             lsh.query(minhash)
+        lsh.add_to_query_buffer(minhash)
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            lsh.collect_query_buffer()
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            lsh._query_b(minhash, lsh.b)
         self.assertFalse(backend_payload_executed)
+
+    def test_backend_key_requires_one_complete_value(self):
+        payload = pickle.dumps(("doc", 42))
+        for invalid in (payload[:-1], payload + pickle.dumps("extra"), payload + b"extra", b""):
+            with self.subTest(invalid=invalid), self.assertRaises(pickle.UnpicklingError):
+                loads_key(invalid)
+        with self.assertRaisesRegex(pickle.UnpicklingError, "expected bytes"):
+            loads_key(memoryview(payload))
+
+    def test_backend_key_large_memo_and_binary_values(self):
+        shared = tuple(str(i) for i in range(300))
+        key = (shared, shared[-1], 2**2100, 65536, 256, -1, False, (1,), (1, 2, 3))
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            with self.subTest(protocol=protocol):
+                self.assertEqual(loads_key(pickle.dumps(key, protocol)), key)
+        self.assertEqual(loads_key(dumps_key(b"x" * 65536)), b"x" * 65536)
 
     def test_restricted_key_loader_defensive_errors(self):
         unpickler = _RestrictedUnpickler(io.BytesIO(b""))
@@ -169,7 +190,7 @@ class TestMinHashLSH(unittest.TestCase):
 
         with self.assertRaisesRegex(pickle.UnpicklingError, "invalid serialized"):
             loads_key(b"not a pickle")
-        with self.assertRaisesRegex(pickle.UnpicklingError, "not hashable"):
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
             loads_key(pickle.dumps(["list"]))
         with self.assertRaisesRegex(TypeError, "must be hashable"):
             dumps_key(["list"])
@@ -203,7 +224,7 @@ class TestMinHashLSH(unittest.TestCase):
         key = ([],)
         with self.assertRaisesRegex(TypeError, "must be hashable"):
             dumps_key(key)
-        with self.assertRaisesRegex(pickle.UnpicklingError, "not hashable"):
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
             loads_key(pickle.dumps(key))
 
     def test_get_subset_counts_with_prepickled_key(self):
@@ -759,13 +780,18 @@ class TestAsyncMinHashLSHKeySerialization(unittest.IsolatedAsyncioTestCase):
             prepickle=True,
         )
         payload = pickle.dumps(UnsafeKey())
-        lsh.hashtables = [Mock(get=AsyncMock(return_value=[payload])) for _ in range(lsh.b)]
+        lsh.hashtables = [
+            Mock(get=AsyncMock(return_value=[payload]), has_key=AsyncMock(return_value=True)) for _ in range(lsh.b)
+        ]
 
         with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
             await lsh.query(minhash)
         self.assertFalse(backend_payload_executed)
         for hashtable in lsh.hashtables:
             hashtable.get.assert_awaited_once()
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            await lsh._query_b(minhash, lsh.b)
+        self.assertFalse(backend_payload_executed)
 
     async def test_prepickle_paths_use_restricted_serialization(self):
         minhash = MinHash(16)

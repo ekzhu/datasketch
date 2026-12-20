@@ -402,9 +402,11 @@ Compatibility of pickled keys
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 With ``prepickle=True``, MinHashLSH, AsyncMinHashLSH and MinHashLSHEnsemble
-decode stored keys with a restricted unpickler. The table shows which
-keys it can read from an existing index. The same rules apply to all
-storage backends.
+decode stored keys with a restricted unpickler. Each value must contain
+one complete key. The loader rejects trailing data, object construction
+and unsupported types with ``pickle.UnpicklingError``. This restriction
+does not authenticate the data or limit its size. Use byte keys with
+``prepickle=False`` if other parties can write to the backend.
 
 .. list-table:: Backend key compatibility
     :header-rows: 1
