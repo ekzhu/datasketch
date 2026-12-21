@@ -167,9 +167,11 @@ class WeightedMinHashGenerator:
             return self._minhash_sparse(v)
         if not isinstance(v, collections.abc.Sized):
             raise TypeError("Input vector must be sized")
-        if not len(v) == self.dim:
-            raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
         v = np.asarray(v)
+        if v.ndim != 1:
+            raise ValueError("Input must be a one-dimensional dense vector")
+        if len(v) != self.dim:
+            raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
         if _narrows_to_float32(v):
             _validate_nonnegative_weights(v)
         v = v.astype(np.float32)
