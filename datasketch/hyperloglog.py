@@ -182,12 +182,17 @@ class HyperLogLog:
         Args:
             other (HyperLogLog): The other HyperLogLog to be merged.
 
+        Raises:
+            ValueError: If the two have different precisions or hash widths.
+
         """
         if self.m != other.m or self.p != other.p:
             raise ValueError(
                 "Cannot merge HyperLogLog with different\
                     precisions."
             )
+        if self._hash_range_bit != other._hash_range_bit:
+            raise ValueError("Cannot merge HyperLogLog with different hash widths")
         self.reg = np.maximum(self.reg, other.reg)
 
     def digest(self) -> np.ndarray:
@@ -272,6 +277,8 @@ class HyperLogLog:
                 "Cannot union HyperLogLog sketches with\
                     different precisions"
             )
+        if not all(h._hash_range_bit == cls._hash_range_bit for h in hyperloglogs):
+            raise ValueError("Cannot union HyperLogLog sketches with different hash widths")
         reg = np.maximum.reduce([h.reg for h in hyperloglogs])
         return cls(reg=reg, hashfunc=hyperloglogs[0].hashfunc)
 
