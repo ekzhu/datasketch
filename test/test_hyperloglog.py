@@ -65,6 +65,20 @@ class TestHyperLogLog(unittest.TestCase):
         self.assertEqual(h1.reg[0b1111], self._class._hash_range_bit - 4)
         self.assertEqual(h1.reg[1], 1)
 
+    def test_merge_and_union_reject_different_hash_widths(self):
+        other_class = HyperLogLog if self._class is HyperLogLogPlusPlus else HyperLogLogPlusPlus
+        h1 = self._class(4, hashfunc=fake_hash_func)
+        h2 = other_class(4, hashfunc=fake_hash_func)
+        h1.update(0b00011111)
+        h2.update(0x000000F5)
+        before = h1.digest()
+        with self.assertRaisesRegex(ValueError, "hash widths"):
+            h1.merge(h2)
+        np.testing.assert_array_equal(h1.reg, before)
+        for sketches in ((h1, h2), (h2, h1), (h2, h2)):
+            with self.subTest(sketches=sketches), self.assertRaisesRegex(ValueError, "hash widths"):
+                self._class.union(*sketches)
+
     def test_count(self):
         h = self._class(4, hashfunc=fake_hash_func)
         h.update(0b00011111)
