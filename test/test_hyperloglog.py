@@ -26,6 +26,11 @@ class TestHyperLogLog(unittest.TestCase):
         h2 = self._class(p=4, hashfunc=fake_hash_func)
         self.assertEqual(h.p, h2.p)
 
+    def test_init_from_multidimensional_reg(self):
+        for shape in [(4, 4), (16, 1), (1, 16)]:
+            with self.subTest(shape=shape), self.assertRaises(ValueError):
+                self._class(reg=np.zeros(shape, dtype=np.int8), hashfunc=fake_hash_func)
+
     def test_count_from_unsigned_reg(self):
         original = self._class(p=10)
         for value in range(10000):
