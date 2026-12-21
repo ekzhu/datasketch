@@ -209,10 +209,29 @@ def test_init_rejects_invalid_m0(m0):
 @pytest.mark.parametrize("m0", [None, 1, np.int64(2)])
 def test_init_accepts_minimum_valid_neighbor_limits(m0):
     index = HNSW(l2_distance, m=2, m0=m0, seed=7)
+    assert type(index._m) is int
+    assert type(index._m0) is int
     assert index._m0 == (4 if m0 is None else int(m0))
     index.insert("a", np.zeros(2))
     index.insert("b", np.ones(2))
     assert list(index) == ["a", "b"]
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_init_converts_narrow_numpy_int_m_without_overflow(reversed_edges):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        index = HNSW(l2_distance, m=np.uint8(128), seed=7, reversed_edges=reversed_edges)
+    assert caught == []
+    assert type(index._m) is int
+    assert type(index._m0) is int
+    assert index._m == 128
+    assert index._m0 == 256
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
     results = index.query(np.ones(2), k=2)
     assert results[0][0] == "b"
     assert {key for key, _ in results} == {"a", "b"}

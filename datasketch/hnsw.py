@@ -233,11 +233,13 @@ class HNSW(MutableMapping):
             raise ValueError("m must be an integer greater than 1.")
         if m0 is not None and (isinstance(m0, bool) or not isinstance(m0, Integral) or m0 <= 0):
             raise ValueError("m0 must be a positive integer.")
+        m = int(m)
+        m0 = 2 * m if m0 is None else int(m0)
         self._nodes: OrderedDict[Hashable, _Node] = OrderedDict()
         self._distance_func = distance_func
         self._m = m
         self._ef_construction = ef_construction
-        self._m0 = 2 * m if m0 is None else m0
+        self._m0 = m0
         self._level_mult = 1 / np.log(m)
         self._graphs: list[_Layer] = []
         self._entry_point = None
