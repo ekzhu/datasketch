@@ -4,6 +4,7 @@ import heapq
 from collections import OrderedDict
 from collections.abc import Hashable, Iterable, Iterator, Mapping, MutableMapping
 from itertools import count
+from numbers import Integral
 from typing import (
     Any,
     Callable,
@@ -161,16 +162,22 @@ class HNSW(MutableMapping):
     Args:
         distance_func: A function that takes two vectors and returns a float
             representing the distance between them.
-        m (int): The number of neighbors to keep for each node.
+        m (int): The number of neighbors to keep for each node. Must be an
+            integer greater than 1.
         ef_construction (int): The number of neighbors to consider during
             construction.
         m0 (Optional[int]): The number of neighbors to keep for each node at
-            the 0th level. If None, defaults to 2 * m.
+            the 0th level. If None, defaults to 2 * m. Must be a positive
+            integer if provided.
         seed (Optional[int]): The random seed to use for the random number
             generator.
         reverse_edges (bool): Whether to maintain reverse edges in the graph.
             This speeds up hard remove (:meth:`remove`) but increases memory
             usage and slows down :meth:`insert`.
+
+    Raises:
+        ValueError: If ``m`` is not an integer greater than 1, or if ``m0`` is
+            provided and is not a positive integer.
 
     Examples:
         Create an HNSW index with Euclidean distance and insert 1000 random
@@ -222,6 +229,10 @@ class HNSW(MutableMapping):
         seed: Optional[int] = None,
         reversed_edges: bool = False,
     ) -> None:
+        if isinstance(m, bool) or not isinstance(m, Integral) or m <= 1:
+            raise ValueError("m must be an integer greater than 1.")
+        if m0 is not None and (isinstance(m0, bool) or not isinstance(m0, Integral) or m0 <= 0):
+            raise ValueError("m0 must be a positive integer.")
         self._nodes: OrderedDict[Hashable, _Node] = OrderedDict()
         self._distance_func = distance_func
         self._m = m

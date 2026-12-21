@@ -191,6 +191,33 @@ def test_insert_rejects_negative_level(reversed_edges):
     assert {key for key, _ in index.query(np.zeros(2), k=3)} == {"a", "b", "c"}
 
 
+@pytest.mark.parametrize("m", [1, 0, -1, -16, False, True, 1.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m(m):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="m"):
+            HNSW(l2_distance, m=m)
+    assert caught == []
+
+
+@pytest.mark.parametrize("m0", [0, -1, -8, False, True, 0.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m0(m0):
+    with pytest.raises(ValueError, match="m0"):
+        HNSW(l2_distance, m0=m0)
+
+
+@pytest.mark.parametrize("m0", [None, 1, np.int64(2)])
+def test_init_accepts_minimum_valid_neighbor_limits(m0):
+    index = HNSW(l2_distance, m=2, m0=m0, seed=7)
+    assert index._m0 == (4 if m0 is None else int(m0))
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
+    assert list(index) == ["a", "b"]
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
+
+
 class TestHNSW(unittest.TestCase):
     def test_pop_explicit_defaults_for_absent_points(self):
         points = self._create_random_points(n=3)
