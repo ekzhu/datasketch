@@ -303,6 +303,57 @@ class TestExplicitSchemeRequirement(unittest.TestCase):
         with self.assertRaises(ValueError):
             MinHash(seed=1, hashvalues=[-1, 2], scheme="affine64")
 
+    def test_non_1d_hashvalues_rejected(self):
+        bad_inputs = [
+            np.array(1),
+            np.array([[1], [1]]),
+            np.array([[1, 1]]),
+            [[1], [1]],
+            np.zeros((2, 1, 2), dtype=np.uint32),
+        ]
+        for scheme in ALL_SCHEMES:
+            for cls in (MinHash, LeanMinHash):
+                for bad in bad_inputs:
+                    with (
+                        self.subTest(scheme=scheme, cls=cls.__name__, bad=bad),
+                        self.assertRaisesRegex(ValueError, "1-dimensional"),
+                    ):
+                        cls(seed=1, scheme=scheme, hashvalues=bad)
+                a = cls(seed=1, scheme=scheme, hashvalues=np.array([1, 1]))
+                b = cls(seed=1, scheme=scheme, hashvalues=[1, 1])
+                self.assertEqual(a.jaccard(b), 1.0)
+
+    def test_non_1d_hashvalues_unpickle_rejected(self):
+        for scheme in ALL_SCHEMES:
+            m = MinHash(seed=1, hashvalues=[1, 1], scheme=scheme)
+            m.hashvalues = np.array([[1], [1]], dtype=m.hashvalues.dtype)
+            payload = pickle.dumps(m)
+            with (
+                self.subTest(scheme=scheme, kind="pickled"),
+                self.assertRaisesRegex(ValueError, "1-dimensional"),
+            ):
+                pickle.loads(payload)
+
+        # Simulate a legacy (pre-2.0.0) pickled state without an explicit scheme
+        # carrying non-1D hashvalues, alongside a valid legacy pickle.
+        legacy = MinHash(seed=1, hashvalues=[1, 1], scheme="legacy")
+        valid_legacy_state = legacy.__getstate__()
+        valid_legacy_state.pop("scheme")
+        restored_valid = pickle.loads(
+            pickle.dumps(legacy)
+        )
+        self.assertEqual(restored_valid.jaccard(MinHash(seed=1, hashvalues=[1, 1], scheme="legacy")), 1.0)
+        restored_no_scheme = MinHash.__new__(MinHash)
+        restored_no_scheme.__setstate__(valid_legacy_state)
+        self.assertEqual(restored_no_scheme.scheme, "legacy")
+        self.assertEqual(restored_no_scheme.jaccard(legacy), 1.0)
+
+        bad_legacy_state = legacy.__getstate__()
+        bad_legacy_state.pop("scheme")
+        bad_legacy_state["hashvalues"] = np.array([[1], [1]], dtype=np.uint64)
+        with self.assertRaisesRegex(ValueError, "1-dimensional"):
+            MinHash.__new__(MinHash).__setstate__(bad_legacy_state)
+
 
 class TestLSHSchemeGuards(unittest.TestCase):
     """LSH indexes must refuse MinHash of a scheme other than the one they
