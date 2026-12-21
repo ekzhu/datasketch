@@ -125,6 +125,22 @@ def test_index_rejects_duplicate_keys_without_mutating_index(container, sizes):
     assert sorted(lsh.query(minhash, 1)) == ["a", "b"]
 
 
+@pytest.mark.parametrize("container", [list, tuple, iter])
+def test_index_rejects_wrong_minhash_length_before_inserting(container):
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    valid = MinHash(num_perm=16)
+    valid.update(b"apple")
+    entries = [("a", valid, 1), ("b", MinHash(num_perm=8), 2)]
+
+    with pytest.raises(ValueError, match="Expecting minhash with length 16, got 8"):
+        lsh.index(container(entries))
+
+    assert lsh.is_empty()
+    assert "a" not in lsh
+    lsh.index(container([("a", valid, 1), ("b", valid, 2)]))
+    assert sorted(lsh.query(valid, 1)) == ["a", "b"]
+
+
 @pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
 def test_index_accepts_positive_sizes_for_each_container(container):
     minhash = MinHash(num_perm=16)
