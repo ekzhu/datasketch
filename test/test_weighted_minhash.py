@@ -66,6 +66,14 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         mg.minhash(v)
         np.testing.assert_array_equal(v, expected)
 
+    def test_minhash_rejects_multidimensional_dense_input(self):
+        mg = WeightedMinHashGenerator(2, 8, 1)
+        for vector in (np.array([[1], [2]]), np.array([[1, 2]]), [[1], [2]]):
+            with self.subTest(shape=np.asarray(vector).shape), self.assertRaisesRegex(ValueError, "one-dimensional"):
+                mg.minhash(vector)
+
+        self.assertEqual(mg.minhash(np.array([1, 2])), mg.minhash([1, 2]))
+
     def test_minhash_sparse_formats(self):
         mg = WeightedMinHashGenerator(4, 32, 17)
         dense = np.array([1.0, 0.0, 3.5, 0.0], dtype=np.float32)
