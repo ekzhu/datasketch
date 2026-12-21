@@ -26,6 +26,11 @@ class TestHyperLogLog(unittest.TestCase):
         h2 = self._class(p=4, hashfunc=fake_hash_func)
         self.assertEqual(h.p, h2.p)
 
+    def test_init_from_multidimensional_reg(self):
+        for shape in [(4, 4), (16, 1), (1, 16)]:
+            with self.subTest(shape=shape), self.assertRaises(ValueError):
+                self._class(reg=np.zeros(shape, dtype=np.int8), hashfunc=fake_hash_func)
+
     def test_count_from_unsigned_reg(self):
         original = self._class(p=10)
         for value in range(10000):
@@ -60,6 +65,20 @@ class TestHyperLogLog(unittest.TestCase):
         self.assertEqual(h1.reg[0b1111], self._class._hash_range_bit - 4)
         self.assertEqual(h1.reg[1], 1)
 
+    def test_merge_and_union_reject_different_hash_widths(self):
+        other_class = HyperLogLog if self._class is HyperLogLogPlusPlus else HyperLogLogPlusPlus
+        h1 = self._class(4, hashfunc=fake_hash_func)
+        h2 = other_class(4, hashfunc=fake_hash_func)
+        h1.update(0b00011111)
+        h2.update(0x000000F5)
+        before = h1.digest()
+        with self.assertRaisesRegex(ValueError, "hash widths"):
+            h1.merge(h2)
+        np.testing.assert_array_equal(h1.reg, before)
+        for sketches in ((h1, h2), (h2, h1), (h2, h2)):
+            with self.subTest(sketches=sketches), self.assertRaisesRegex(ValueError, "hash widths"):
+                self._class.union(*sketches)
+
     def test_count(self):
         h = self._class(4, hashfunc=fake_hash_func)
         h.update(0b00011111)
@@ -75,6 +94,22 @@ class TestHyperLogLog(unittest.TestCase):
         buf = bytearray(h.bytesize())
         h.serialize(buf)
         self.assertEqual(h.p, struct.unpack_from("B", bytes(buf), 0)[0])
+
+    def test_serialize_multibyte_buffer(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(123)
+        h.update(0xFFFFFFF1)
+        size = h.bytesize()
+        expected = bytearray(size)
+        h.serialize(expected)
+        # 17 bytes for p=4 fit in five 4-byte items, which is fewer than 17 items.
+        buf = np.zeros((size + 3) // 4, dtype=np.uint32)
+        h.serialize(buf)
+        self.assertEqual(memoryview(buf).cast("B")[:size], expected)
+        hd = self._class.deserialize(buf)
+        self.assertEqual(hd, h)
+        with self.assertRaises(ValueError):
+            h.serialize(np.zeros(size // 4, dtype=np.uint32))
 
     def test_deserialize(self):
         h = self._class(4, hashfunc=fake_hash_func)
@@ -98,6 +133,36 @@ class TestHyperLogLog(unittest.TestCase):
         p = pickle.loads(pickle.dumps(h))
         self.assertEqual(p.m, h.m)
         self.assertEqual(p.p, h.p)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_pickle_keeps_hashfunc(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(17)
+        p = pickle.loads(pickle.dumps(h))
+        self.assertIs(p.hashfunc, fake_hash_func)
+        h.update(23)
+        p.update(23)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_pickle_default_hashfunc(self):
+        h = self._class(4)
+        h.update(b"apple")
+        # The state stays the buffer alone, as in earlier versions.
+        self.assertIsInstance(h.__getstate__(), bytearray)
+        p = pickle.loads(pickle.dumps(h))
+        self.assertIs(p.hashfunc, h.hashfunc)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_unpickle_buffer_state(self):
+        # Earlier versions pickled only the buffer.
+        h = self._class(4)
+        h.update(b"apple")
+        buf = bytearray(h.bytesize())
+        h.serialize(buf)
+        p = self._class.__new__(self._class)
+        p.__setstate__(buf)
+        self.assertEqual(p.p, h.p)
+        self.assertIs(p.hashfunc, h.hashfunc)
         self.assertTrue(np.array_equal(p.reg, h.reg))
 
     def test_union(self):

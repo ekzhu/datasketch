@@ -46,6 +46,10 @@ class MinHashLSHForest:
         # MinHash construction metadata learned on first add.
         self._minhash_scheme = None
         self._minhash_hashfunc = None
+        # Keys added since the last index() call. Queries skip them, because a
+        # new key that shares a band with an indexed key is already reachable
+        # through that band's bucket.
+        self._unindexed_keys = set()
 
     def add(self, key: Hashable, minhash: MinHash) -> None:
         """Add a unique key, together
@@ -71,6 +75,8 @@ class MinHashLSHForest:
             # Keep int32 metadata in its original pickle field for older readers.
             field = "_int32_pair_dtypes" if hashvalues.dtype.itemsize == 4 else "_int64_pair_dtypes"
             self.__dict__.setdefault(field, {})[key] = hashvalues.dtype
+        # Forests pickled by older versions do not have this attribute.
+        self.__dict__.setdefault("_unindexed_keys", set()).add(key)
         for H, hashtable in zip(self.keys[key], self.hashtables):
             hashtable[H].append(key)
 
@@ -79,16 +85,22 @@ class MinHashLSHForest:
         for i, hashtable in enumerate(self.hashtables):
             self.sorted_hashtables[i] = [H for H in hashtable]
             self.sorted_hashtables[i].sort()
+        self._unindexed_keys = set()
 
     def _query(self, hash_bands, prefix_size):
+        unindexed = getattr(self, "_unindexed_keys", ())
         for ht, band, hashtable in zip(self.sorted_hashtables, hash_bands, self.hashtables):
             hp = band[:prefix_size]
             i = self._binary_search(len(ht), lambda x, ht=ht, hp=hp: ht[x][:prefix_size] >= hp)
             if i < len(ht) and ht[i][:prefix_size] == hp:
                 j = i
                 while j < len(ht) and ht[j][:prefix_size] == hp:
-                    for key in hashtable[ht[j]]:
-                        yield key
+                    if unindexed:
+                        for key in hashtable[ht[j]]:
+                            if key not in unindexed:
+                                yield key
+                    else:
+                        yield from hashtable[ht[j]]
                     j += 1
 
     def query(self, minhash: MinHash, k: int) -> list[Hashable]:

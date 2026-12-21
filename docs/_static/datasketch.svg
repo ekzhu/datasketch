@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-105 0 1050 148" role="img" aria-labelledby="title">
+  <title id="title">datasketch: Big Data Looks Small</title>
+  <style>
+    text { font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; text-anchor: middle; }
+    .name { fill: #152e46; font-size: 68px; font-weight: 700; letter-spacing: -3px; }
+    .tagline { fill: #415d73; font-size: 24px; letter-spacing: 1px; }
+    @media (max-width: 480px) {
+      .tagline { font-size: 36px; }
+      .wordmark { transform: translate(-84px, 0) scale(1.2); }
+    }
+    @media (prefers-color-scheme: dark) {
+      .name { fill: #e6edf3; }
+      .tagline { fill: #b9cfe0; }
+    }
+  </style>
+  <defs>
+    <rect id="block" width="13" height="9" rx="2.5"/>
+  </defs>
+  <g class="wordmark">
+    <g transform="translate(206 10) scale(1.55)" fill="#2279b4">
+      <use href="#block" y="37"/>
+      <use href="#block" x="18" y="37"/>
+      <use href="#block" x="36" y="37"/>
+      <use href="#block" x="18" y="24"/>
+      <use href="#block" x="36" y="24"/>
+      <use href="#block" x="36" y="11"/>
+      <g fill="#19a492">
+        <use href="#block" y="24"/>
+        <use href="#block" x="18" y="11"/>
+        <use href="#block" x="36" y="-2"/>
+      </g>
+    </g>
+    <text class="name" x="477" y="80">datasketch</text>
+  </g>
+  <text class="tagline" x="420" y="136">Big Data Looks Small</text>
+</svg>

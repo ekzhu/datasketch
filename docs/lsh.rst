@@ -278,6 +278,43 @@ or keyspace (and thus DROP existing ones), set `drop_tables` and `drop_keyspace`
 Like the Redis counterpart, you can use insert sessions
 to reduce the number of network calls during bulk insertion.
 
+New Cassandra ordered/key tables use schema version 2, with primary key
+``(key, value, ts)``, so repeated band values keep their positions. Unordered
+bucket tables retain schema version 1, with primary key ``(key, value)``, and
+repeated inserts retain set semantics. The client detects the schema when
+opening a table. Existing tables keep their data and schema on upgrade.
+Cassandra folds unquoted table names to lowercase, so basenames that
+differ only in case refer to the same tables. Choose a distinct name
+when rebuilding an index.
+
+Existing ordered tables with schema version 1 remain readable and writable,
+and emit a warning because duplicate values still collapse. This can leave
+stale bucket entries when deleting a sketch, including an empty MinHash whose
+bands contain identical bytes. Opening a legacy index does not correct this
+limitation.
+
+To opt into duplicate-safe storage, rebuild from trusted source sketches or
+original records using a fresh ``basename`` and the same LSH parameters:
+
+.. code:: python
+
+    rebuild_config = dict(storage_config, basename=b"lshrebuilt")
+    rebuild_config["cassandra"] = dict(
+        storage_config["cassandra"], drop_tables=False, drop_keyspace=False
+    )
+    rebuilt = MinHashLSH(
+        threshold=0.8, num_perm=128, storage_config=rebuild_config, prepickle=False
+    )
+    for key, minhash in trusted_source_sketches:
+        rebuilt.insert(key, minhash)
+
+Verify queries and deletions on the rebuilt index before switching applications
+to its basename. Keep the old namespace until verification completes. Copying
+legacy ordered rows cannot recover duplicate occurrences or positions that
+were already lost; recompute sketches from trusted source data when they are
+not retained separately. Do not enable ``drop_tables`` or ``drop_keyspace``
+merely to open an existing index after upgrading.
+
 
 Connecting to Existing MinHash LSH
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -365,8 +402,18 @@ and maximize the throughput of your service.
 
 We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
 
+Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
+list per sketch in input order. This limits concurrent queries to ten.
+Each query still reads its bands concurrently.
+
 For sharing across different Python
 processes see :ref:`minhash_lsh_at_scale`.
+
+Use ``await lsh.clear()`` to empty a named index before rebuilding it.
+Finish all sessions and stop other clients using the same basename first.
+Clearing is not atomic. Retry an interrupted clear before resuming use.
+Use dedicated MongoDB collections for each table. A fixed ``collection_name``
+cannot isolate indexes and is rejected by this operation.
 
 The Asynchronous MongoDB storage option can be configured using:
 
@@ -442,6 +489,10 @@ If you want to pass additional params to the `Mongo client <https://pymongo.read
                 }
             }
     }
+
+Use ``await lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered writes before checking the count.
 
 To build an index over a large number of MinHashes with an asynchronous
 insertion session:

@@ -14,6 +14,16 @@ def l2_distance(x, y):
     return np.linalg.norm(x - y)
 
 
+def test_reversed_skips_deleted_keys():
+    index = HNSW(l2_distance, seed=1)
+    assert list(reversed(index)) == []
+    for i, key in enumerate(("a", "b", "c", "d")):
+        index.insert(key, np.array([i]), level=0)
+    index.remove("b")
+    index.remove("d", hard=True)
+    assert list(reversed(index)) == list(index.reversed()) == ["c", "a"]
+
+
 def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
 
@@ -149,6 +159,82 @@ def test_hnsw_pruning_hashable_keys_at_equal_distance(hashable_keys, reversed_ed
     selected = index._heuristic_prune(candidates, max_size=2)
     assert {key for _, key in selected} == set(hashable_keys[:2])
     assert [distance for distance, _ in selected] == [2.0, 2.0]
+
+
+def test_insert_rejects_none_key():
+    index = HNSW(l2_distance, seed=1)
+    for insert in (
+        lambda: index.insert(None, np.zeros(2), level=0),
+        lambda: index.__setitem__(None, np.zeros(2)),
+        lambda: index.update({None: np.zeros(2)}),
+        lambda: index.setdefault(None, np.zeros(2)),
+    ):
+        with pytest.raises(ValueError, match="None"):
+            insert()
+    assert len(index) == 0
+    assert list(index) == []
+    index.insert(0, np.zeros(2), level=0)
+    assert index.query(np.zeros(2), k=1)[0][0] == 0
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_insert_rejects_negative_level(reversed_edges):
+    index = HNSW(l2_distance, seed=1, reversed_edges=reversed_edges)
+    index.insert("a", np.ones(2), level=0)
+    with pytest.raises(ValueError, match="negative"):
+        index.insert("b", np.zeros(2), level=-1)
+    assert list(index) == ["a"]
+    assert "b" not in index
+
+    index.insert("b", np.zeros(2), level=0)
+    index.insert("c", np.full(2, 2.0))
+    assert {key for key, _ in index.query(np.zeros(2), k=3)} == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize("m", [1, 0, -1, -16, False, True, 1.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m(m):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="m"):
+            HNSW(l2_distance, m=m)
+    assert caught == []
+
+
+@pytest.mark.parametrize("m0", [0, -1, -8, False, True, 0.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m0(m0):
+    with pytest.raises(ValueError, match="m0"):
+        HNSW(l2_distance, m0=m0)
+
+
+@pytest.mark.parametrize("m0", [None, 1, np.int64(2)])
+def test_init_accepts_minimum_valid_neighbor_limits(m0):
+    index = HNSW(l2_distance, m=2, m0=m0, seed=7)
+    assert type(index._m) is int
+    assert type(index._m0) is int
+    assert index._m0 == (4 if m0 is None else int(m0))
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
+    assert list(index) == ["a", "b"]
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_init_converts_narrow_numpy_int_m_without_overflow(reversed_edges):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        index = HNSW(l2_distance, m=np.uint8(128), seed=7, reversed_edges=reversed_edges)
+    assert caught == []
+    assert type(index._m) is int
+    assert type(index._m0) is int
+    assert index._m == 128
+    assert index._m0 == 256
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
 
 
 class TestHNSW(unittest.TestCase):
@@ -483,3 +569,93 @@ class TestHNSWMinHashJaccard(TestHNSW):
 
     def _search_index(self, index, queries, k=10):
         return super()._search_index_dist(index, queries, minhash_jaccard_distance, k)
+
+
+class TestHNSWFailedInsert(unittest.TestCase):
+    def test_failed_insert_leaves_no_orphan_key_and_retry_succeeds(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.zeros(2), level=0)
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3), level=0)
+
+                self.assertEqual(list(index), ["a"])
+                self.assertNotIn("b", index)
+                self.assertEqual(len(index), 1)
+
+                index.insert("b", np.ones(2), level=0)
+                results = index.query(np.ones(2), k=2)
+                self.assertEqual([k for k, _ in results], ["b", "a"])
+
+    def test_mid_layer_insert_failure_rolls_back_all_layers(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                fail_on_call = [None]
+                call_count = [0]
+
+                def flaky_dist(a, b, _calls=call_count, _fail_at=fail_on_call):
+                    _calls[0] += 1
+                    if _fail_at[0] is not None and _calls[0] >= _fail_at[0]:
+                        raise RuntimeError("distance failure mid-insert")
+                    return float(np.linalg.norm(a - b))
+
+                index = HNSW(flaky_dist, seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.array([0.0, 0.0]), level=1)
+                index.insert("c", np.array([2.0, 2.0]), level=0)
+                before = index.copy()
+
+                # Succeeds on entry-point and layer 1 distance calls, then fails on layer 0.
+                call_count[0] = 0
+                fail_on_call[0] = 2
+                with self.assertRaises(RuntimeError):
+                    index.insert("b", np.array([1.0, 1.0]), level=1)
+
+                self.assertNotIn("b", index)
+                self.assertEqual(index, before)
+
+                fail_on_call[0] = None
+                index.insert("b", np.array([1.0, 1.0]), level=1)
+                results = index.query(np.array([1.0, 1.0]), k=3)
+                self.assertEqual(results[0][0], "b")
+                self.assertEqual({k for k, _ in results}, {"a", "b", "c"})
+
+    def test_failed_update_preserves_existing_and_soft_deleted_state(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.zeros(2), level=0)
+                index.insert("b", np.ones(2), level=0)
+                before = index.copy()
+
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3), level=0)
+                self.assertEqual(index, before)
+                self.assertEqual([k for k, _ in index.query(np.ones(2), k=2)], ["b", "a"])
+
+                index.remove("b")
+                before_soft = index.copy()
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3), level=0)
+                self.assertNotIn("b", index)
+                self.assertEqual(index, before_soft)
+
+    def test_failed_default_level_insert_restores_random_state(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.zeros(2))
+                untouched = index.copy()
+
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3))
+
+                self.assertNotIn("b", index)
+                self.assertEqual(index, untouched)
+
+                for next_key, vec in (("c", np.ones(2)), ("d", np.array([2.0, 2.0]))):
+                    index.insert(next_key, vec)
+                    untouched.insert(next_key, vec)
+
+                self.assertEqual(len(index._graphs), len(untouched._graphs))
+                self.assertEqual(index, untouched)
