@@ -2544,17 +2544,23 @@ Navigable Small World graphs” by Yu. A. Malkov, D. A. Yashunin (2016),
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>distance_func</strong> – A function that takes two vectors and returns a float
 representing the distance between them.</p></li>
-<li><p><strong>m</strong> (<em>int</em>) – The number of neighbors to keep for each node.</p></li>
+<li><p><strong>m</strong> (<em>int</em>) – The number of neighbors to keep for each node. Must be an
+integer greater than 1.</p></li>
 <li><p><strong>ef_construction</strong> (<em>int</em>) – The number of neighbors to consider during
 construction.</p></li>
 <li><p><strong>m0</strong> (<em>Optional</em><em>[</em><em>int</em><em>]</em>) – The number of neighbors to keep for each node at
-the 0th level. If None, defaults to 2 * m.</p></li>
+the 0th level. If None, defaults to 2 * m. Must be a positive
+integer if provided.</p></li>
 <li><p><strong>seed</strong> (<em>Optional</em><em>[</em><em>int</em><em>]</em>) – The random seed to use for the random number
 generator.</p></li>
 <li><p><strong>reverse_edges</strong> (<em>bool</em>) – Whether to maintain reverse edges in the graph.
 This speeds up hard remove (<a class="reference internal" href="#datasketch.HNSW.remove" title="datasketch.HNSW.remove"><code class="xref py py-meth docutils literal notranslate"><span class="pre">remove()</span></code></a>) but increases memory
 usage and slows down <a class="reference internal" href="#datasketch.HNSW.insert" title="datasketch.HNSW.insert"><code class="xref py py-meth docutils literal notranslate"><span class="pre">insert()</span></code></a>.</p></li>
 </ul>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><strong>ValueError</strong> – If <code class="docutils literal notranslate"><span class="pre">m</span></code> is not an integer greater than 1, or if <code class="docutils literal notranslate"><span class="pre">m0</span></code> is
+    provided and is not a positive integer.</p>
 </dd>
 </dl>
 <p class="rubric">Examples</p>
