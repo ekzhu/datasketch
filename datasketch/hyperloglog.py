@@ -81,6 +81,8 @@ class HyperLogLog:
             # Check if the register has the correct type
             if not isinstance(reg, np.ndarray):
                 raise ValueError("The imported register must be a numpy.ndarray.")
+            if reg.ndim != 1:
+                raise ValueError("The imported register must be a 1-dimensional array.")
             # We have to check if the imported register has the correct length.
             self.m = reg.size
             self.p = _bit_length(self.m) - 1
