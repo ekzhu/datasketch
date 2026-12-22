@@ -98,6 +98,11 @@ Philippe Flajolet, Éric Fusy, Olivier Gandouet and Frédéric Meunier.</p>
   <span class="n">h</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">d</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span><span class="s1">'utf8'</span><span class="p">))</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Estimated cardinality is"</span><span class="p">,</span> <span class="n">h</span><span class="o">.</span><span class="n">count</span><span class="p">())</span>
 
+<span class="c1"># Or update with an iterable of values in one call.</span>
+<span class="n">h_batch</span> <span class="o">=</span> <span class="n">HyperLogLog</span><span class="p">()</span>
+<span class="n">h_batch</span><span class="o">.</span><span class="n">update_batch</span><span class="p">(</span><span class="n">d</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span><span class="s1">'utf8'</span><span class="p">)</span> <span class="k">for</span> <span class="n">d</span> <span class="ow">in</span> <span class="n">data1</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">"Estimated cardinality is"</span><span class="p">,</span> <span class="n">h_batch</span><span class="o">.</span><span class="n">count</span><span class="p">())</span>
+
 <span class="n">s1</span> <span class="o">=</span> <span class="nb">set</span><span class="p">(</span><span class="n">data1</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"Actual cardinality is"</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">s1</span><span class="p">))</span>
 </pre></div>

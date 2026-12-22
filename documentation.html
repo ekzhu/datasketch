@@ -205,6 +205,7 @@
 <li class="toctree-l3"><a class="reference internal" href="#datasketch.HyperLogLog"><code class="docutils literal notranslate"><span class="pre">HyperLogLog</span></code></a><ul>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HyperLogLog.__init__"><code class="docutils literal notranslate"><span class="pre">HyperLogLog.__init__()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HyperLogLog.update"><code class="docutils literal notranslate"><span class="pre">HyperLogLog.update()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.HyperLogLog.update_batch"><code class="docutils literal notranslate"><span class="pre">HyperLogLog.update_batch()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HyperLogLog.count"><code class="docutils literal notranslate"><span class="pre">HyperLogLog.count()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HyperLogLog.merge"><code class="docutils literal notranslate"><span class="pre">HyperLogLog.merge()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.HyperLogLog.digest"><code class="docutils literal notranslate"><span class="pre">HyperLogLog.digest()</span></code></a></li>
@@ -2365,6 +2366,26 @@ function, which requires bytes as input):</p>
 
 <span class="n">hll</span> <span class="o">=</span> <span class="n">HyperLogLog</span><span class="p">(</span><span class="n">hashfunc</span><span class="o">=</span><span class="n">_hash_32</span><span class="p">)</span>
 <span class="n">hll</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="s2">"new value"</span><span class="p">)</span>
+</pre></div>
+</div>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="datasketch.HyperLogLog.update_batch">
+<span class="sig-name descname"><span class="pre">update_batch</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">b</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Iterable</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">None</span></span></span><a class="reference internal" href="_modules/datasketch/hyperloglog.html#HyperLogLog.update_batch"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.HyperLogLog.update_batch" title="Link to this definition"></a></dt>
+<dd><p>Update the HyperLogLog with new data values.
+The values will be hashed using the hash function specified by
+the <cite>hashfunc</cite> argument in the constructor.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>b</strong> (<em>Iterable</em>) – Values to be hashed using the hash function specified.</p>
+</dd>
+</dl>
+<p class="rubric">Example</p>
+<p>To update with an iterable of byte strings (using the default SHA1
+hash function, which requires bytes as input):</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">hll</span> <span class="o">=</span> <span class="n">HyperLogLog</span><span class="p">()</span>
+<span class="n">hll</span><span class="o">.</span><span class="n">update_batch</span><span class="p">([</span><span class="n">s</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span><span class="s2">"utf-8"</span><span class="p">)</span> <span class="k">for</span> <span class="n">s</span> <span class="ow">in</span> <span class="p">[</span><span class="s2">"value1"</span><span class="p">,</span> <span class="s2">"value2"</span><span class="p">]])</span>
 </pre></div>
 </div>
 </dd></dl>
