@@ -23,17 +23,20 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
         lsh.hashtables = [first, second]
         lsh.keys = keys
         lsh._minhash_scheme = "affine32"
+        lsh._minhash_hashfunc = ("sha1_hash32", None)
         second._clear.side_effect = OSError("interrupted")
         with self.assertRaises(OSError):
             await lsh.clear()
         keys._clear.assert_not_awaited()
         self.assertEqual(lsh._minhash_scheme, "affine32")
+        self.assertEqual(lsh._minhash_hashfunc, ("sha1_hash32", None))
 
         second._clear.side_effect = None
         await lsh.clear()
         self.assertEqual(first._clear.await_count, 2)
         keys._clear.assert_awaited_once_with()
         self.assertIsNone(lsh._minhash_scheme)
+        self.assertIsNone(lsh._minhash_hashfunc)
 
     async def test_failed_close_still_releases_other_handles(self):
         for error in (OSError, asyncio.CancelledError):

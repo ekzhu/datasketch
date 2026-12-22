@@ -374,6 +374,7 @@ class AsyncMinHashLSH:
             await table._clear()
         await self.keys._clear()
         self._minhash_scheme = None
+        self._minhash_hashfunc = None
 
     async def is_empty(self):
         """See :class:`datasketch.MinHashLSH`."""
