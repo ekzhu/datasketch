@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import pickle
 import struct
 from collections.abc import Hashable
@@ -389,7 +390,7 @@ class MinHashLSH:
             for key in other.keys:
                 Hs = other.keys.get(key)
                 self.keys.insert(key, *Hs, buffer=buffer)
-                for H, hashtable in zip(Hs, self.hashtables):
+                for H, hashtable in zip(Hs, itertools.cycle(self.hashtables)):
                     hashtable.insert(H, key, buffer=buffer)
         else:
             if type(self) is not type(other):
@@ -552,7 +553,9 @@ class MinHashLSH:
             key = pickle.dumps(key)
         if key not in self.keys:
             raise ValueError("The given key does not exist")
-        for H, hashtable in zip(self.keys[key], self.hashtables):
+        # A merged key holds b hashes per merged entry, so hash i is in band i % b.
+        for i, H in dict.fromkeys((i % self.b, H) for i, H in enumerate(self.keys[key])):
+            hashtable = self.hashtables[i]
             hashtable.remove_val(H, key, buffer=buffer)
             if not hashtable.get(H):
                 hashtable.remove(H, buffer=buffer)
@@ -628,7 +631,7 @@ class MinHashLSH:
         hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
         Hss = self.keys.getmany(*key_set)
         for key, Hs in zip(key_set, Hss):
-            for H, hashtable in zip(Hs, hashtables):
+            for H, hashtable in zip(Hs, itertools.cycle(hashtables)):
                 hashtable.insert(H, key)
         return [hashtable.itemcounts() for hashtable in hashtables]
 

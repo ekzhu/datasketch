@@ -376,6 +376,33 @@ class TestMinHashLSH(unittest.TestCase):
 
         lsh1.merge(lsh4, check_overlap=False)
 
+    def test_merge_shared_key(self):
+        a, b = MinHash(16), MinHash(16)
+        a.update(b"a")
+        b.update(b"b")
+
+        def build(minhash):
+            lsh = MinHashLSH(threshold=0.5, num_perm=16)
+            lsh.insert("a", minhash)
+            return lsh
+
+        for second in (a, b):
+            with self.subTest(equal_sketches=second is a):
+                lsh, copy = build(a), build(a)
+                lsh.merge(build(second))
+                copy.clear()
+                copy.merge(lsh)
+                self.assertEqual(copy.query(a), ["a"])
+                self.assertEqual(copy.query(second), ["a"])
+                self.assertEqual(
+                    [sorted(t.values()) for t in lsh.get_subset_counts("a")],
+                    [sorted(t.values()) for t in lsh.get_counts()],
+                )
+                lsh.remove("a")
+                self.assertEqual(lsh.query(a), [])
+                self.assertEqual(lsh.query(second), [])
+                self.assertTrue(lsh.is_empty())
+
     def test_merge_rejects_different_band_hash_functions(self):
         minhash = MinHash(16)
         minhash.update(b"value")
