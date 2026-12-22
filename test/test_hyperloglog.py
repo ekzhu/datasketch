@@ -56,6 +56,89 @@ class TestHyperLogLog(unittest.TestCase):
         h.update(0x000000F5)
         self.assertEqual(h.reg[5], self._class._hash_range_bit - 4 - 3)
 
+    def test_update_batch_matches_update(self):
+        values = [b"apple", b"pear", b"apple", b"banana", b"cherry", b"pear"]
+        expected = self._class(p=8)
+        for v in values:
+            expected.update(v)
+
+        batch = self._class(p=8)
+        batch.update_batch(iter(values))
+        self.assertEqual(batch, expected)
+        np.testing.assert_array_equal(batch.reg, expected.reg)
+        self.assertEqual(batch.count(), expected.count())
+
+        more = [b"date", b"apple", b"elderberry"]
+        for v in more:
+            expected.update(v)
+        batch.update_batch(v for v in more)
+        self.assertEqual(batch, expected)
+        np.testing.assert_array_equal(batch.reg, expected.reg)
+
+    def test_update_batch_custom_hashfunc(self):
+        high_bit_val = (1 << self._class._hash_range_bit) - 0xF
+        values = [0b00011111, high_bit_val, 0x000000F5, 0b00011111, 0x00000005]
+        expected = self._class(4, hashfunc=fake_hash_func)
+        for v in values:
+            expected.update(v)
+
+        batch = self._class(4, hashfunc=fake_hash_func)
+        batch.update_batch(iter(values))
+        self.assertEqual(batch, expected)
+        np.testing.assert_array_equal(batch.reg, expected.reg)
+
+    def test_update_batch_empty_iterable(self):
+        empty = self._class(4)
+        empty.update_batch([])
+        empty.update_batch(iter(()))
+        self.assertTrue(empty.is_empty())
+
+        populated = self._class(4)
+        populated.update(b"apple")
+        before = populated.digest()
+        populated.update_batch([])
+        populated.update_batch(iter(()))
+        np.testing.assert_array_equal(populated.reg, before)
+
+    def test_update_batch_error_leaves_registers_unchanged(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(0b00011111)
+        before = h.digest()
+        overflow = 1 << self._class._hash_range_bit
+        with self.assertRaises(ValueError):
+            h.update_batch(iter([0x000000F5, overflow, 0x000000A7]))
+        np.testing.assert_array_equal(h.reg, before)
+
+        def failing_hash(value):
+            if value == "bad":
+                raise RuntimeError("boom")
+            return fake_hash_func(value)
+
+        h2 = self._class(4, hashfunc=failing_hash)
+        h2.update(0b00011111)
+        before2 = h2.digest()
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            h2.update_batch(iter([0x000000F5, "bad"]))
+        np.testing.assert_array_equal(h2.reg, before2)
+
+    def test_update_batch_preserves_writable_unsigned_reg(self):
+        reg = np.zeros(1 << 4, dtype=np.uint8)
+        h = self._class(reg=reg, hashfunc=fake_hash_func)
+        h.update_batch([0b00011111, 0x000000F5])
+        self.assertIs(h.reg, reg)
+        self.assertEqual(h.reg.dtype, np.uint8)
+        self.assertEqual(h.reg[0b1111], self._class._hash_range_bit - 4)
+        self.assertEqual(h.reg[5], self._class._hash_range_bit - 4 - 3)
+
+    def test_update_batch_readonly_reg(self):
+        reg = np.zeros(1 << 4, dtype=np.int8)
+        reg.setflags(write=False)
+        h = self._class(reg=reg, hashfunc=fake_hash_func)
+        h.update_batch([])
+        with self.assertRaises(ValueError):
+            h.update_batch([0b00011111])
+        self.assertTrue(h.is_empty())
+
     def test_merge(self):
         h1 = self._class(4, hashfunc=fake_hash_func)
         h2 = self._class(4, hashfunc=fake_hash_func)

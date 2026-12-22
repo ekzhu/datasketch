@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import struct
 import warnings
+from collections.abc import Iterable
+from itertools import chain
 from typing import Callable, Optional
 
 import numpy as np
@@ -145,6 +147,45 @@ class HyperLogLog:
         bits = hv >> self.p
         # Update the register
         self.reg[reg_index] = max(self.reg[reg_index], self._get_rank(bits))
+
+    def update_batch(self, b: Iterable) -> None:
+        """Update the HyperLogLog with new data values.
+        The values will be hashed using the hash function specified by
+        the `hashfunc` argument in the constructor.
+
+        Args:
+            b (Iterable): Values to be hashed using the hash function specified.
+
+        Example:
+            To update with an iterable of byte strings (using the default SHA1
+            hash function, which requires bytes as input):
+
+            .. code-block:: python
+
+                hll = HyperLogLog()
+                hll.update_batch([s.encode("utf-8") for s in ["value1", "value2"]])
+
+        """
+        values = iter(b)
+        try:
+            first = next(values)
+        except StopIteration:
+            return
+
+        hashfunc = self.hashfunc
+        mask = self.m - 1
+        p = self.p
+        get_rank = self._get_rank
+        # Stage register updates in a fixed-size O(m) Python list so a
+        # mid-stream hash or rank-overflow error leaves self.reg unchanged.
+        reg = self.reg.tolist()
+        for value in chain((first,), values):
+            hv = hashfunc(value)
+            reg_index = hv & mask
+            rank = get_rank(hv >> p)
+            if rank > reg[reg_index]:
+                reg[reg_index] = rank
+        self.reg[:] = reg
 
     def count(self) -> float:
         """Estimate the cardinality of the data values seen so far.
