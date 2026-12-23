@@ -28,6 +28,17 @@ def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
 
 
+@pytest.mark.parametrize("k", [50, 100])
+def test_query_returns_k_neighbors_above_ef_construction(k):
+    points = np.random.RandomState(0).rand(100, 2)
+    index = HNSW(l2_distance, ef_construction=10, seed=0)
+    for i, point in enumerate(points):
+        index.insert(i, point)
+    query = np.zeros(2)
+    expected = np.argsort(np.linalg.norm(points - query, axis=1))[:k].tolist()
+    assert [key for key, _ in index.query(query, k=k)] == expected
+
+
 @pytest.mark.parametrize("reversed_edges", [False, True])
 @pytest.mark.parametrize("initial_state", ["empty", "populated", "cleared"])
 def test_copy_preserves_reversed_edges_when_inserting(reversed_edges, initial_state):
