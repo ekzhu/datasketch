@@ -554,6 +554,7 @@ class MinHashLSH:
         if key not in self.keys:
             raise ValueError("The given key does not exist")
         # A merged key holds b hashes per merged entry, so hash i is in band i % b.
+        # In an index merged with version 2.1.0 or earlier, the key can be missing from some buckets.
         for i, H in dict.fromkeys((i % self.b, H) for i, H in enumerate(self.keys[key])):
             hashtable = self.hashtables[i]
             hashtable.remove_val(H, key, buffer=buffer)

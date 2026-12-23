@@ -1,3 +1,4 @@
+import base64
 import os
 import pickle
 import unittest
@@ -12,6 +13,18 @@ from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
 
 DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
+
+# Pickled with version 2.1.0: x holds key "a" (sketch of b"a"), y holds keys "a" and "b" (sketch of b"b").
+# After x.merge(y), index.merge(x) stored both sketches of "a", but only the buckets of the first one.
+MERGED_INDEX_2_1_0 = (
+    b"gASVIgIAAAAAAACMDmRhdGFza2V0Y2gubHNolIwKTWluSGFzaExTSJSTlCmBlH2UKIwMX2J1ZmZlcl9zaXpllE1Qw4wBaJRLBIwBYpRLAowBcpRL"
+    b"AowJcHJlcGlja2xllImME19yZXF1aXJlX2J5dGVzX2tleXOUiYwIaGFzaGZ1bmOUTowCX0iUjAhidWlsdGluc5SMB2dldGF0dHKUk5RoA4wJX2J5"
+    b"dGVzd2FwlIaUUpSMCmhhc2h0YWJsZXOUXZQojBJkYXRhc2tldGNoLnN0b3JhZ2WUjA5EaWN0U2V0U3RvcmFnZZSTlCmBlH2UjAVfZGljdJSMC2Nv"
+    b"bGxlY3Rpb25zlIwLZGVmYXVsdGRpY3SUk5SMCGJ1aWx0aW5zlIwDc2V0lJOUhZRSlChDCJWJVqB+w/rOlI+UKIwBYZSQQwhY3POfIH6+qZSPlCho"
+    b"B5B1c2JoFymBlH2UaBpoHWgghZRSlChDCAq4klZodKB4lI+UKGglkEMIXDXxq2qZZmWUj5QoaAeQdXNiZYwKaGFzaHJhbmdlc5RdlChLAEsChpRL"
+    b"AksEhpRljARrZXlzlGgVjA9EaWN0TGlzdFN0b3JhZ2WUk5QpgZR9lGgaaB1oHowEbGlzdJSTlIWUUpQoaCVdlChoI2gsQwhY3POfIH6+qZRDCFw1"
+    b"8atqmWZllGVoB12UKGgmaC5ldXNijA9fbWluaGFzaF9zY2hlbWWUjAhhZmZpbmUzMpR1Yi4="
+)
 
 
 def fake_redis(**kwargs):
@@ -465,6 +478,20 @@ class TestMinHashLSH(unittest.TestCase):
                 self.assertEqual(lsh.query(a), [])
                 self.assertEqual(lsh.query(second), [])
                 self.assertTrue(lsh.is_empty())
+
+    def test_remove_from_index_merged_with_2_1_0(self):
+        a, b = MinHash(4), MinHash(4)
+        a.update(b"a")
+        b.update(b"b")
+        for first, second, sketch in (("a", "b", b), ("b", "a", a)):
+            with self.subTest(first=first):
+                lsh = pickle.loads(base64.b64decode(MERGED_INDEX_2_1_0))
+                lsh.remove(first)
+                self.assertNotIn(first, lsh)
+                self.assertEqual(lsh.query(sketch), [second])
+                self.assertEqual([list(counts.values()) for counts in lsh.get_counts()], [[1], [1]])
+                lsh.remove(second)
+                self.assertEqual(lsh.get_counts(), [{}, {}])
 
     def test_merge_rejects_different_band_hash_functions(self):
         minhash = MinHash(16)

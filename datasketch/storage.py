@@ -271,6 +271,10 @@ class DictSetStorage(UnorderedStorage, DictListStorage):
     def get(self, key):
         return self._dict.get(key, set())
 
+    def remove_val(self, key, val, **kwargs):
+        # A missing value is no error, as in the Redis and Cassandra storages.
+        self._dict[key].discard(val)
+
     def insert(self, key, *vals, **kwargs):
         self._dict[key].update(vals)
 
@@ -460,7 +464,9 @@ if cassandra is not None:
                 (self._session.keyspace, table_name.lower()),
             )
             primary_key = {
-                (row.kind, row.position): row.column_name for row in rows if row.kind in ("partition_key", "clustering")
+                (row.kind, row.position): row.column_name
+                for row in rows
+                if row.kind in ("partition_key", "clustering")
             }
             legacy = {
                 ("partition_key", 0): "key",
