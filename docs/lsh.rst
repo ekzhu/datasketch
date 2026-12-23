@@ -70,6 +70,10 @@ useful in parallel processing:
     # This merges the lsh1 with lsh2.
     lsh1.merge(lsh2)
 
+Use ``lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered write sessions before checking the count.
+
 MinHash LSH does not support top-k queries -- see
 :ref:`minhash_lsh_forest` for that. And if your goal is finding sets
 with high *intersection* with the query rather than high Jaccard
