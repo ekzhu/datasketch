@@ -135,6 +135,7 @@
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.remove"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.remove()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.clear"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.clear()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.is_empty"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.is_empty()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.count"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.count()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.get_counts"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.get_counts()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.get_subset_counts"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.get_subset_counts()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.__weakref__"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.__weakref__</span></code></a></li>
@@ -1579,6 +1580,12 @@ using the index while it is being cleared.</p>
 <span class="sig-name descname"><span class="pre">is_empty</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">bool</span></span></span><a class="reference internal" href="_modules/datasketch/lsh.html#MinHashLSH.is_empty"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.MinHashLSH.is_empty" title="Link to this definition"></a></dt>
 <dd><p>Returns:
 bool: <cite>True</cite> only if the index is empty.</p>
+</dd></dl>
+
+<dl class="py method">
+<dt class="sig sig-object py" id="datasketch.MinHashLSH.count">
+<span class="sig-name descname"><span class="pre">count</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">int</span></span></span><a class="reference internal" href="_modules/datasketch/lsh.html#MinHashLSH.count"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.MinHashLSH.count" title="Link to this definition"></a></dt>
+<dd><p>Return the number of stored key records, excluding pending writes.</p>
 </dd></dl>
 
 <dl class="py method">
