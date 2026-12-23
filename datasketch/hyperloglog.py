@@ -3,6 +3,8 @@ from __future__ import annotations
 import copy
 import struct
 import warnings
+from collections.abc import Iterable
+from itertools import chain
 from typing import Callable, Optional
 
 import numpy as np
@@ -81,6 +83,8 @@ class HyperLogLog:
             # Check if the register has the correct type
             if not isinstance(reg, np.ndarray):
                 raise ValueError("The imported register must be a numpy.ndarray.")
+            if reg.ndim != 1:
+                raise ValueError("The imported register must be a 1-dimensional array.")
             # We have to check if the imported register has the correct length.
             self.m = reg.size
             self.p = _bit_length(self.m) - 1
@@ -144,6 +148,45 @@ class HyperLogLog:
         # Update the register
         self.reg[reg_index] = max(self.reg[reg_index], self._get_rank(bits))
 
+    def update_batch(self, b: Iterable) -> None:
+        """Update the HyperLogLog with new data values.
+        The values will be hashed using the hash function specified by
+        the `hashfunc` argument in the constructor.
+
+        Args:
+            b (Iterable): Values to be hashed using the hash function specified.
+
+        Example:
+            To update with an iterable of byte strings (using the default SHA1
+            hash function, which requires bytes as input):
+
+            .. code-block:: python
+
+                hll = HyperLogLog()
+                hll.update_batch([s.encode("utf-8") for s in ["value1", "value2"]])
+
+        """
+        values = iter(b)
+        try:
+            first = next(values)
+        except StopIteration:
+            return
+
+        hashfunc = self.hashfunc
+        mask = self.m - 1
+        p = self.p
+        get_rank = self._get_rank
+        # Stage register updates in a fixed-size O(m) Python list so a
+        # mid-stream hash or rank-overflow error leaves self.reg unchanged.
+        reg = self.reg.tolist()
+        for value in chain((first,), values):
+            hv = hashfunc(value)
+            reg_index = hv & mask
+            rank = get_rank(hv >> p)
+            if rank > reg[reg_index]:
+                reg[reg_index] = rank
+        self.reg[:] = reg
+
     def count(self) -> float:
         """Estimate the cardinality of the data values seen so far.
 
@@ -180,12 +223,17 @@ class HyperLogLog:
         Args:
             other (HyperLogLog): The other HyperLogLog to be merged.
 
+        Raises:
+            ValueError: If the two have different precisions or hash widths.
+
         """
         if self.m != other.m or self.p != other.p:
             raise ValueError(
                 "Cannot merge HyperLogLog with different\
                     precisions."
             )
+        if self._hash_range_bit != other._hash_range_bit:
+            raise ValueError("Cannot merge HyperLogLog with different hash widths")
         self.reg = np.maximum(self.reg, other.reg)
 
     def digest(self) -> np.ndarray:
@@ -270,6 +318,8 @@ class HyperLogLog:
                 "Cannot union HyperLogLog sketches with\
                     different precisions"
             )
+        if not all(h._hash_range_bit == cls._hash_range_bit for h in hyperloglogs):
+            raise ValueError("Cannot union HyperLogLog sketches with different hash widths")
         reg = np.maximum.reduce([h.reg for h in hyperloglogs])
         return cls(reg=reg, hashfunc=hyperloglogs[0].hashfunc)
 
