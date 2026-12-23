@@ -207,6 +207,18 @@ def test_bbit_jaccard_equal_length_controls(scheme, num_perm):
     assert second.jaccard(first) == 1.0
 
 
+@pytest.mark.parametrize("b", [1, 4, 32])
+@pytest.mark.parametrize("r", [1000 / 2**64, 2e-16, 1e-12])
+def test_bbit_jaccard_with_small_r_matches_limit(b, r):
+    first, second = minhash.MinHash(), minhash.MinHash()
+    first.update_batch([b"%d" % i for i in range(1000)])
+    second.update_batch([b"%d" % i for i in range(500, 1500)])
+    # r = 0 is defined as the limit for r -> 0.
+    expected = bBitMinHash(first, b).jaccard(bBitMinHash(second, b))
+    estimate = bBitMinHash(first, b, r).jaccard(bBitMinHash(second, b, r))
+    assert estimate == pytest.approx(expected, abs=1e-2 if b == 32 else 1e-9)
+
+
 class TestbBitMinHash(unittest.TestCase):
     def setUp(self):
         self.m = minhash.MinHash(hashfunc=fake_hash_func)

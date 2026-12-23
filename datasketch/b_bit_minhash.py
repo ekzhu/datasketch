@@ -5,6 +5,7 @@ b-bit MinHash reduces storage space by storing only the b lowest bits
 of each minimum hashed value, without significant loss of accuracy.
 """
 
+import math
 import struct
 
 import numpy as np
@@ -198,7 +199,13 @@ class bBitMinHash:
         if r == 0.0:
             # Find the limit of A(r, b) as r -> 0.
             return 1.0 / (1 << b)
-        return r * (1 - r) ** (2**b - 1) / (1 - (1 - r) ** (2**b))
+        if r == 1.0:
+            # log(1 - r) is undefined, and A(1, b) = 0^(2^b - 1).
+            return 0.0 ** (2**b - 1)
+        # Work with log(1 - r): for a small r, 1 - r rounds to 1 and the
+        # denominator 1 - (1 - r)^(2^b) would lose its digits or become 0.
+        log_q = math.log1p(-r)
+        return r * math.exp((2**b - 1) * log_q) / -math.expm1(2**b * log_q)
 
     def _calc_c(self, a1, a2, r1, r2):
         """Compute the functions C1 and C2."""
