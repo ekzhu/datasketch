@@ -460,9 +460,7 @@ if cassandra is not None:
                 (self._session.keyspace, table_name.lower()),
             )
             primary_key = {
-                (row.kind, row.position): row.column_name
-                for row in rows
-                if row.kind in ("partition_key", "clustering")
+                (row.kind, row.position): row.column_name for row in rows if row.kind in ("partition_key", "clustering")
             }
             legacy = {
                 ("partition_key", 0): "key",
@@ -975,10 +973,16 @@ if redis is not None:
             self._buffer_size = value
             self._buffer.buffer_size = value
 
-        # In a pipeline the client cannot inspect the list until after the
+        # In a pipeline the client cannot inspect the list or set until after the
         # flush. Remove its directory entry in the same Redis operation.
         _REMOVE_LIST_VALUE = """
             redis.call('LREM', KEYS[1], 1, ARGV[1])
+            if redis.call('EXISTS', KEYS[1]) == 0 then
+                redis.call('HDEL', KEYS[2], ARGV[2])
+            end
+        """
+        _REMOVE_SET_VALUE = """
+            redis.call('SREM', KEYS[1], ARGV[1])
             if redis.call('EXISTS', KEYS[1]) == 0 then
                 redis.call('HDEL', KEYS[2], ARGV[2])
             end
@@ -1144,11 +1148,11 @@ if redis is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                self._buffer.srem(redis_key, val)
+                self._buffer.eval(self._REMOVE_SET_VALUE, 2, redis_key, self._name, val, key)
             else:
                 self._redis.srem(redis_key, val)
                 if not self._redis.exists(redis_key):
-                    self._redis.hdel(self._name, redis_key)
+                    self._redis.hdel(self._name, key)
 
         def _insert(self, r, key, *values):
             redis_key = self.redis_key(key)

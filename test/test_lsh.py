@@ -8,7 +8,7 @@ import numpy as np
 
 from datasketch.lsh import MinHashLSH
 from datasketch.minhash import MinHash
-from datasketch.storage import ordered_storage
+from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
 
 DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
@@ -571,6 +571,11 @@ class TestMinHashLSH(unittest.TestCase):
             storage_objects = [lsh.keys, *lsh.hashtables]
             for storage in storage_objects:
                 storage._buffer = storage._redis.pipeline()
+            # 3. Replace EVAL on the hash tables, because mockredis needs a Lua interpreter for it.
+            for table in lsh.hashtables:
+                table._buffer.eval = lambda script, numkeys, redis_key, name, val, key, r=table._redis: r.srem(
+                    redis_key, val
+                )
 
             m1 = MinHash(16)
             m1.update(b"a")
@@ -633,6 +638,21 @@ class TestRedisListStorageRemoveVal(unittest.TestCase):
 
     def test_remove_val_buffered(self):
         self._check_remove_val(buffer=True)
+
+
+@unittest.skipUnless(DO_TEST_REDIS, "DO_TEST_REDIS not set")
+class TestRedisSetStorageRemoveVal(unittest.TestCase):
+    def test_remove_val(self):
+        for buffer in (False, True):
+            with self.subTest(buffer=buffer):
+                storage = unordered_storage({"type": "redis", "redis": {"host": "localhost", "port": 6379}})
+                self.addCleanup(lambda storage=storage: storage.keys() and storage.remove(*storage.keys()))
+                storage.insert(b"k", b"a", b"b")
+                for val, has_key in ((b"a", True), (b"b", False)):
+                    storage.remove_val(b"k", val, buffer=buffer)
+                    if buffer:
+                        storage.empty_buffer()
+                    self.assertEqual(storage.has_key(b"k"), has_key)
 
 
 class TestWeightedMinHashLSH(unittest.TestCase):
