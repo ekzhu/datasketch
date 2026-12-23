@@ -40,6 +40,17 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         self.assertEqual(mg.seed, 1)
         self.assertEqual(mg.sample_size, 4)
 
+    def test_init_rejects_nonpositive_sample_size(self):
+        for sample_size in (0, -1):
+            with self.subTest(sample_size=sample_size), self.assertRaises(ValueError):
+                WeightedMinHashGenerator(2, sample_size)
+
+    def test_init_accepts_sample_size_one(self):
+        mg = WeightedMinHashGenerator(2, 1)
+        m = mg.minhash([1, 1])
+        self.assertEqual(len(m), 1)
+        self.assertEqual(m.jaccard(m), 1.0)
+
     def test_minhash(self):
         mg = WeightedMinHashGenerator(2, 4, 1)
         m = mg.minhash([1, 3])
@@ -54,6 +65,14 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         expected = v.copy()
         mg.minhash(v)
         np.testing.assert_array_equal(v, expected)
+
+    def test_minhash_rejects_multidimensional_dense_input(self):
+        mg = WeightedMinHashGenerator(2, 8, 1)
+        for vector in (np.array([[1], [2]]), np.array([[1, 2]]), [[1], [2]]):
+            with self.subTest(shape=np.asarray(vector).shape), self.assertRaisesRegex(ValueError, "one-dimensional"):
+                mg.minhash(vector)
+
+        self.assertEqual(mg.minhash(np.array([1, 2])), mg.minhash([1, 2]))
 
     def test_minhash_sparse_formats(self):
         mg = WeightedMinHashGenerator(4, 32, 17)

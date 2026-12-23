@@ -83,7 +83,7 @@ can also be used to index :class:`datasketch.WeightedMinHash`.
     m3 = mg.minhash(v3)
 
     # Create weighted MinHash LSH index
-    lsh = MinHashLSH(threshold=0.1, sample_size=5)
+    lsh = MinHashLSH(threshold=0.1, num_perm=5)
     lsh.insert("m2", m2)
     lsh.insert("m3", m3)
     result = lsh.query(m1)

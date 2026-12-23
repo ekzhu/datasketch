@@ -6,7 +6,7 @@ like MongoDB (via motor) and Redis (via redis.asyncio).
 
 import asyncio
 from contextlib import AsyncExitStack
-from itertools import chain
+from itertools import chain, islice
 from typing import Optional
 
 from datasketch.aio.storage import (
@@ -23,6 +23,20 @@ from datasketch.storage import (
     _random_name,
     unordered_storage,
 )
+
+
+async def _gather_queries(coros):
+    """Drain sibling queries or band reads before propagating a failure."""
+    tasks = []
+    try:
+        for coro in coros:
+            tasks.append(asyncio.create_task(coro))
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 class AsyncMinHashLSH:
@@ -307,10 +321,24 @@ class AsyncMinHashLSH:
             hashtable.get(self._H(minhash.hashvalues[start:end]))
             for (start, end), hashtable in zip(self.hashranges, self.hashtables)
         )
-        candidates = frozenset(chain.from_iterable(await asyncio.gather(*fs)))
+        candidates = frozenset(chain.from_iterable(await _gather_queries(fs)))
         if self.prepickle:
             return [loads_key(key) for key in candidates]
         return list(candidates)
+
+    async def query_many(self, minhashes, batch_size: int = 100):
+        """Return one candidate list per input sketch, in input order.
+
+        At most batch_size queries run concurrently. Each query can issue
+        one request per band. On failure, stop before starting another batch.
+        """
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        results = []
+        sketches = iter(minhashes)
+        while batch := list(islice(sketches, batch_size)):
+            results.extend(await _gather_queries(self.query(m) for m in batch))
+        return results
 
     async def has_key(self, key):
         """See :class:`datasketch.MinHashLSH`."""
@@ -338,6 +366,17 @@ class AsyncMinHashLSH:
 
         await self.keys.remove(key, buffer=buffer)
 
+    async def clear(self) -> None:
+        """Remove this index's buckets and keys so it can be reused.
+
+        Finish write sessions and stop concurrent access first. This operation
+        is not atomic. Retry after a failure before using the index again.
+        """
+        for table in self.hashtables:
+            await table._clear()
+        await self.keys._clear()
+        self._minhash_scheme = None
+
     async def is_empty(self):
         """See :class:`datasketch.MinHashLSH`."""
         for t in self.hashtables:
@@ -364,6 +403,10 @@ class AsyncMinHashLSH:
         if self.prepickle:
             return {loads_key(key) for key in candidates}
         return candidates
+
+    async def count(self) -> int:
+        """Return the number of stored key records, excluding pending writes."""
+        return await self.keys.size()
 
     async def get_counts(self):
         """See :class:`datasketch.MinHashLSH`."""

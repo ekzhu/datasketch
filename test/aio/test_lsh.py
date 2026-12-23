@@ -102,6 +102,60 @@ def test_init_optimal_params():
     assert lsh.b * lsh.r <= 8
 
 
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+async def test_redis_sessions_use_batch_size():
+    m1, m2 = MinHash(16), MinHash(16)
+    m1.update(b"a")
+    m2.update(b"b")
+    try:
+        async with AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, threshold=0.5, num_perm=16) as lsh:
+            async with lsh.insertion_session(batch_size=1) as session:
+                assert lsh.keys._buffer.buffer_size == 1
+                assert all(t._buffer.buffer_size == 1 for t in lsh.hashtables)
+                await session.insert(b"a", m1)
+                await session.insert(b"b", m2)
+                # With a batch size of 1 the first key is written before the session closes.
+                assert await lsh.has_key(b"a")
+
+            async with lsh.delete_session(batch_size=3) as session:
+                assert lsh.keys._buffer.buffer_size == 3
+                assert all(t._buffer.buffer_size == 3 for t in lsh.hashtables)
+                await session.remove(b"a")
+            assert not await lsh.has_key(b"a")
+            assert await lsh.has_key(b"b")
+    finally:
+        await _clear_redis()
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+async def test_redis_sessions_keep_batch_size_when_reentered():
+    m1, m2 = MinHash(16), MinHash(16)
+    m1.update(b"a")
+    m2.update(b"b")
+    try:
+        async with AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, threshold=0.5, num_perm=16) as lsh:
+            session = lsh.insertion_session(batch_size=1)
+            async with session:
+                await session.insert(b"a", m1)
+            # Closing the session rebuilds the Redis pipelines.
+            async with session:
+                assert lsh.keys._buffer.buffer_size == 1
+                assert all(t._buffer.buffer_size == 1 for t in lsh.hashtables)
+                await session.insert(b"b", m2)
+
+            session = lsh.delete_session(batch_size=1)
+            async with session:
+                await session.remove(b"a")
+            async with session:
+                assert lsh.keys._buffer.buffer_size == 1
+                assert all(t._buffer.buffer_size == 1 for t in lsh.hashtables)
+                await session.remove(b"b")
+            assert not await lsh.has_key(b"a")
+            assert not await lsh.has_key(b"b")
+    finally:
+        await _clear_redis()
+
+
 class TestAsyncMinHashLSH:
     @pytest.fixture(autouse=True)
     async def cleanup(self, storage_config):
@@ -229,6 +283,28 @@ class TestAsyncMinHashLSH:
             await lsh.insert(b"a", m, check_duplication=False)
             assert await lsh.has_key(b"a")
 
+    async def test_clear_is_scoped_and_reusable(self, storage_config):
+        config = dict(storage_config, basename=b"async_lsh_test_clear")
+        other = dict(storage_config, basename=b"async_lsh_test_clear_other")
+        async with (
+            AsyncMinHashLSH(storage_config=config, num_perm=16) as lsh,
+            AsyncMinHashLSH(storage_config=other, num_perm=16) as neighbor,
+        ):
+            m = MinHash(16)
+            m.update(b"value")
+            for index in (lsh, neighbor):
+                await index.insert(b"a", m)
+                await index.insert(b"b", m)
+            await lsh.clear()
+            await lsh.clear()
+            assert not await lsh.has_key(b"a")
+            assert await lsh.query(m) == []
+            assert set(await neighbor.query(m)) == {b"a", b"b"}
+            replacement = MinHash(16, scheme="affine64")
+            replacement.update(b"other")
+            await lsh.insert(b"a", replacement)
+            assert await lsh.query(replacement) == [b"a"]
+
     async def test_is_empty(self, storage_config):
         """is_empty() reflects insertions."""
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
@@ -241,6 +317,17 @@ class TestAsyncMinHashLSH:
 
             await lsh.remove(b"a")
             assert await lsh.is_empty()
+
+    async def test_query_many(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, num_perm=16) as lsh:
+            a, b = MinHash(16), MinHash(16)
+            a.update(b"a")
+            b.update(b"b")
+            await lsh.insert(b"a", a)
+            sketches = [b, a, b]
+            expected = [set(await lsh.query(m)) for m in sketches]
+            actual = await lsh.query_many(iter(sketches), batch_size=2)
+            assert list(map(set, actual)) == expected
 
     async def test_query(self, storage_config):
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
@@ -423,6 +510,19 @@ class TestAsyncMinHashLSH:
                 assert not (await lsh.has_key(key))
             for key in keys_left:
                 assert await lsh.has_key(key)
+
+    async def test_count(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, num_perm=16) as lsh:
+            assert await lsh.count() == 0
+            m = MinHash(16)
+            m.update(b"shared")
+            await lsh.insert(b"a", m)
+            await lsh.insert(b"b", m)
+            assert await lsh.count() == 2
+            await lsh.remove(b"a")
+            assert await lsh.count() == 1
+            await lsh.remove(b"b")
+            assert await lsh.count() == 0
 
     async def test_get_counts(self, storage_config):
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:

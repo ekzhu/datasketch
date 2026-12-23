@@ -70,6 +70,10 @@ useful in parallel processing:
     # This merges the lsh1 with lsh2.
     lsh1.merge(lsh2)
 
+Use ``lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered write sessions before checking the count.
+
 MinHash LSH does not support top-k queries -- see
 :ref:`minhash_lsh_forest` for that. And if your goal is finding sets
 with high *intersection* with the query rather than high Jaccard
@@ -362,8 +366,8 @@ first creating the LSH. For example:
         }
     )
      
-     # For Cassandra.
-     lsh = MinHashLSH(
+    # For Cassandra.
+    lsh = MinHashLSH(
         threshold=0.5, num_perm=128, storage_config={
             'type': 'cassandra',
             'basename': b'unique_name',
@@ -464,8 +468,18 @@ and maximize the throughput of your service.
 
 We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
 
+Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
+list per sketch in input order. This limits concurrent queries to ten.
+Each query still reads its bands concurrently.
+
 For sharing across different Python
 processes see :ref:`minhash_lsh_at_scale`.
+
+Use ``await lsh.clear()`` to empty a named index before rebuilding it.
+Finish all sessions and stop other clients using the same basename first.
+Clearing is not atomic. Retry an interrupted clear before resuming use.
+Use dedicated MongoDB collections for each table. A fixed ``collection_name``
+cannot isolate indexes and is rejected by this operation.
 
 The Asynchronous MongoDB storage option can be configured using:
 
@@ -541,6 +555,10 @@ If you want to pass additional params to the `Mongo client <https://pymongo.read
                 }
             }
     }
+
+Use ``await lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered writes before checking the count.
 
 To build an index over a large number of MinHashes with an asynchronous
 insertion session:

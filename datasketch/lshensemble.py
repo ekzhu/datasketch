@@ -203,7 +203,8 @@ class MinHashLSHEnsemble:
 
         Raises:
             ValueError: If the index is not empty, ``entries`` is empty,
-                or a set size is not positive.
+                a set size is not positive, a MinHash has the wrong length,
+                or a key appears more than once.
 
         """
         if not self.is_empty():
@@ -219,6 +220,15 @@ class MinHashLSHEnsemble:
             raise ValueError("Set size must be positive")
         if len(entries) == 0:
             raise ValueError("entries is empty")
+        # Check keys across all entries: sets of different sizes go to
+        # different partitions, which can't see each other's keys.
+        keys = set()
+        for key, minhash, _ in entries:
+            if len(minhash) != self.h:
+                raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
+            if key in keys:
+                raise ValueError("The given key already exists")
+            keys.add(key)
         # Create optimal partitions.
         sizes, counts = np.array(sorted(Counter(e[2] for e in entries).most_common())).T
         partitions = optimal_partitions(sizes, counts, len(self.indexes))
@@ -246,7 +256,13 @@ class MinHashLSHEnsemble:
         Returns:
             Generator[Hashable, None, None]: an iterator of keys.
 
+        Raises:
+            ValueError: If ``size`` is not positive. As with other generator
+                errors, this is raised when the result is first iterated.
+
         """
+        if size <= 0:
+            raise ValueError("Query size must be positive")
         for i, index in enumerate(self.indexes):
             u = self.uppers[i]
             if u is None:
