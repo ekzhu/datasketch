@@ -843,7 +843,7 @@
 <span class="sd">            k (Optional[int]): The number of neighbors to return. If None, return</span>
 <span class="sd">                all neighbors found.</span>
 <span class="sd">            ef (Optional[int]): The number of neighbors to consider during search.</span>
-<span class="sd">                If None, use the construction ef.</span>
+<span class="sd">                If None, use the larger of the construction ef and k.</span>
 
 <span class="sd">        Returns:</span>
 <span class="sd">            list[Tuple[Hashable, float]]: A list of (key, distance) pairs for the k</span>
@@ -854,7 +854,7 @@
 
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="n">ef</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="n">ef</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span>
+            <span class="n">ef</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span> <span class="k">if</span> <span class="n">k</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="nb">max</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span><span class="p">,</span> <span class="n">k</span><span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_entry_point</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Entry point not found."</span><span class="p">)</span>
         <span class="n">entry_point_dist</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_distance_func</span><span class="p">(</span><span class="n">query_point</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">_entry_point</span><span class="p">]</span><span class="o">.</span><span class="n">point</span><span class="p">)</span>
