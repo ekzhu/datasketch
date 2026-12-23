@@ -159,13 +159,11 @@ class MinHash:
             It will be ignored if `hashvalues` is not None.
         seed (int): The random seed controls the set of random
             permutation functions generated for this MinHash.
-        gpu_mode : {'disable', 'detect', 'always'}, default 'disable'
-            Controls GPU use in :meth:`update_batch`.
+        gpu_mode (str): Controls GPU use in :meth:`update_batch`.
 
-            - ``'disable'`` — always CPU.
+            - ``'disable'`` — always CPU (default).
             - ``'detect'`` — use GPU if available, otherwise CPU.
-            - ``'always'`` — require GPU; raise ``RuntimeError`` if CuPy/CUDA
-            is unavailable.
+            - ``'always'`` — raise ``RuntimeError`` if CuPy/CUDA is unavailable.
         hashfunc (Optional[Callable]): The hash function used by
             this MinHash.
             It takes the input passed to the :meth:`update` method and
@@ -471,11 +469,8 @@ class MinHash:
         Notes:
             - Hashing of input values always runs on CPU.
             - CPU permutations are reduced in blocks to limit temporary memory.
-            - Permutation application + min-reduction may run on GPU
-            depending on `gpu_mode`:
-                'disable' : CPU
-                'detect'  : GPU if available else CPU
-                'always'  : GPU (error if unavailable)
+            - The ``gpu_mode`` setting controls whether permutations and
+              minimum reduction run on the GPU. See :class:`MinHash` for the modes.
 
         Args:
             b (Iterable): Values to be hashed using the hash function specified.
@@ -629,11 +624,7 @@ class MinHash:
         return copy.copy(self.hashvalues)
 
     def is_empty(self) -> bool:
-        """Returns:
-        bool: If the current MinHash is empty - at the state of just
-            initialized.
-
-        """
+        """Return True if all hash values are still at their initial values."""
         return not np.any(self.hashvalues != _SCHEME_MAX_HASHES[self.scheme])
 
     def clear(self) -> None:

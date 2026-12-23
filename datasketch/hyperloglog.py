@@ -265,11 +265,7 @@ class HyperLogLog:
         self.reg = np.zeros((self.m,), dtype=np.int8)
 
     def __len__(self) -> int:
-        """Returns:
-        int: Get the size of the HyperLogLog as the size of
-            `reg`.
-
-        """
+        """Return the number of registers."""
         return len(self.reg)
 
     def __eq__(self, other: HyperLogLog) -> bool:
@@ -387,9 +383,9 @@ class HyperLogLog:
 
 
 class HyperLogLogPlusPlus(HyperLogLog):
-    """HyperLogLog++ is an enhanced HyperLogLog `from Google.
+    """HyperLogLog++ extends HyperLogLog as described in
+    `HyperLogLog in Practice <https://research.google.com/pubs/pub40671.html>`_.
 
-    <http://research.google.com/pubs/pub40671.html>`_.
     Main changes from the original HyperLogLog:
 
     1. Use 64 bits instead of 32 bits for hash function
