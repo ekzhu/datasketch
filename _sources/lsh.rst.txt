@@ -360,8 +360,8 @@ first creating the LSH. For example:
         }
     )
      
-     # For Cassandra.
-     lsh = MinHashLSH(
+    # For Cassandra.
+    lsh = MinHashLSH(
         threshold=0.5, num_perm=128, storage_config={
             'type': 'cassandra',
             'basename': b'unique_name',

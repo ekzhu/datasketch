@@ -265,7 +265,7 @@ from which you then take the top-k. For example:</p>
 <span class="c1"># millions of sets) referenced by keys, you can use them to compute</span>
 <span class="c1"># the exact Jaccard similarities of the returned sets to your query set.</span>
 <span class="c1"># You can also use MinHashes instead.</span>
-<span class="n">result</span> <span class="o">=</span> <span class="p">[(</span><span class="n">key</span><span class="p">,</span> <span class="n">compute_jaccard</span><span class="p">(</span><span class="n">index_sets</span><span class="p">[</span><span class="n">key</span><span class="p">],</span> <span class="n">query_set</span><span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="p">[(</span><span class="n">key</span><span class="p">,</span> <span class="n">compute_jaccard</span><span class="p">(</span><span class="n">index_sets</span><span class="p">[</span><span class="n">key</span><span class="p">],</span> <span class="n">query_set</span><span class="p">))</span>
         <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">result</span><span class="p">]</span>
 
 <span class="c1"># Then you can take the final top-k.</span>
