@@ -1,7 +1,7 @@
 import os
 import pickle
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import mockredis
 import numpy as np
@@ -311,6 +311,69 @@ class TestMinHashLSH(unittest.TestCase):
             for H in table:
                 self.assertTrue("a" not in table[H])
                 self.assertTrue("b" not in table[H])
+
+    def test_count(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 8))
+        self.assertEqual(lsh.count(), 0)
+
+        m = MinHash(16)
+        m.update(b"apple")
+        lsh.insert("a", m)
+        lsh.insert("b", m)
+        self.assertEqual(lsh.count(), 2)
+
+        lsh.remove("a")
+        self.assertEqual(lsh.count(), 1)
+
+        lsh.clear()
+        self.assertEqual(lsh.count(), 0)
+
+        with lsh.insertion_session() as session:
+            session.insert("c", m)
+            session.insert("d", m)
+        self.assertEqual(lsh.count(), 2)
+
+        with lsh.deletion_session() as session:
+            session.remove("c")
+        self.assertEqual(lsh.count(), 1)
+
+        other = MinHashLSH(num_perm=16, params=(2, 8))
+        other.insert("e", m)
+        lsh.merge(other)
+        self.assertEqual(lsh.count(), 2)
+
+    def test_count_uses_key_storage_only(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 8))
+        lsh.keys = Mock(size=Mock(return_value=9))
+        bucket = Mock(
+            size=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+            itemcounts=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+            keys=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+        )
+        lsh.hashtables = [bucket, bucket]
+        self.assertEqual(lsh.count(), 9)
+        lsh.keys.size.assert_called_once_with()
+
+    def test_count_redis(self):
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSH(
+                num_perm=16,
+                params=(2, 8),
+                storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
+            )
+            self.assertEqual(lsh.count(), 0)
+
+            m = MinHash(16)
+            m.update(b"apple")
+            lsh.insert("a", m)
+            lsh.insert("b", m)
+            self.assertEqual(lsh.count(), 2)
+
+            lsh.remove("a")
+            self.assertEqual(lsh.count(), 1)
+
+            lsh.clear()
+            self.assertEqual(lsh.count(), 0)
 
     def test_get_counts(self):
         lsh = MinHashLSH(threshold=0.5, num_perm=16)

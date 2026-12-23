@@ -695,7 +695,7 @@ class HNSW(MutableMapping):
             k (Optional[int]): The number of neighbors to return. If None, return
                 all neighbors found.
             ef (Optional[int]): The number of neighbors to consider during search.
-                If None, use the construction ef.
+                If None, use the larger of the construction ef and k.
 
         Returns:
             list[Tuple[Hashable, float]]: A list of (key, distance) pairs for the k
@@ -706,7 +706,7 @@ class HNSW(MutableMapping):
 
         """
         if ef is None:
-            ef = self._ef_construction
+            ef = self._ef_construction if k is None else max(self._ef_construction, k)
         if self._entry_point is None:
             raise ValueError("Entry point not found.")
         entry_point_dist = self._distance_func(query_point, self._nodes[self._entry_point].point)

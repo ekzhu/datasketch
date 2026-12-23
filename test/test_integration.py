@@ -463,6 +463,23 @@ class TestMinHashLSH:
                 assert b"a" not in items
                 assert b"b" not in items
 
+    def test_count(self, storage_config):
+        lsh = MinHashLSH(num_perm=16, params=(2, 8), storage_config=storage_config, prepickle=False)
+        assert lsh.count() == 0
+        m = MinHash(16)
+        m.update(b"apple")
+        lsh.insert(b"a", m)
+        lsh.insert(b"b", m)
+        assert lsh.count() == 2
+        with lsh.insertion_session(buffer_size=10) as session:
+            session.insert(b"c", m)
+            assert lsh.count() == 2
+        assert lsh.count() == 3
+        lsh.remove(b"a")
+        assert lsh.count() == 2
+        lsh.clear()
+        assert lsh.count() == 0
+
     def test_get_counts(self, storage_config):
         lsh = MinHashLSH(threshold=0.5, num_perm=16, storage_config=storage_config, prepickle=False)
         m1 = MinHash(16)

@@ -604,6 +604,10 @@ class MinHashLSH:
             return {pickle.loads(key) for key in candidates}
         return candidates
 
+    def count(self) -> int:
+        """Return the number of stored key records, excluding pending writes."""
+        return self.keys.size()
+
     def get_counts(self) -> list[dict[Hashable, int]]:
         """Returns a list of length :attr:`b` (i.e., number of hash tables) with
         each element a dictionary mapping hash table bucket key to the number
