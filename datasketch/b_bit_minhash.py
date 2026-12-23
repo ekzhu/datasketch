@@ -54,7 +54,7 @@ class bBitMinHash:
         r = float(r)
         if b > 32 or b < 0:
             raise ValueError("b must be an integer in [0, 32]")
-        if r > 1.0:
+        if not 0.0 <= r <= 1.0:
             raise ValueError("r must be a float in [0.0, 1.0]")
         bmask = (1 << b) - 1
         self.hashvalues = np.bitwise_and(minhash.hashvalues, bmask).astype(np.uint32)

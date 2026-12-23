@@ -219,6 +219,12 @@ def test_bbit_jaccard_with_small_r_matches_limit(b, r):
     assert estimate == pytest.approx(expected, abs=1e-2 if b == 32 else 1e-9)
 
 
+@pytest.mark.parametrize("r", [-0.5, 1.5, float("nan")])
+def test_bbit_rejects_r_outside_unit_interval(r):
+    with pytest.raises(ValueError, match="r must be a float"):
+        bBitMinHash(minhash.MinHash(), r=r)
+
+
 class TestbBitMinHash(unittest.TestCase):
     def setUp(self):
         self.m = minhash.MinHash(hashfunc=fake_hash_func)
