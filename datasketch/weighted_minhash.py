@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import collections.abc
 import copy
+from itertools import pairwise
 from typing import TYPE_CHECKING, Optional, TypeAlias, Union
 
 import numpy as np
@@ -22,6 +23,11 @@ def _validate_nonnegative_weights(values: np.ndarray) -> None:
         raise ValueError("Input weights must be finite")
     if np.any(values < 0):
         raise ValueError("Input weights must be non-negative")
+
+
+# Number of values (samples x nonzero weights) that minhash_many() hashes at once.
+# It holds a few float32 arrays of this size, 16 MiB each.
+_BATCH_VALUES = 1 << 22
 
 
 def _narrows_to_float32(values: np.ndarray | sp.sparse.spmatrix | _SparseArray) -> bool:
@@ -236,7 +242,8 @@ class WeightedMinHashGenerator:
 
         Note:
             This method yields the same :class:`WeightedMinHash` hash values
-            as :meth:`minhash` for non-empty rows.
+            as :meth:`minhash` for non-empty rows. The rows are hashed in
+            batches, so the temporary memory does not grow with their number.
 
         Args:
             X (Union[scipy.sparse.spmatrix, scipy.sparse.sparray, numpy.ndarray]): A 2D
@@ -295,19 +302,35 @@ class WeightedMinHashGenerator:
             return result
         _validate_nonnegative_weights(X.data)
 
+        max_batch_nnz = max(1, _BATCH_VALUES // self.sample_size)
+        begin = 0
+        while begin < X.shape[0]:
+            # Take as many rows as fit into the batch, but at least one.
+            max_indptr = int(X.indptr[begin]) + max_batch_nnz
+            end = max(begin + 1, int(np.searchsorted(X.indptr, max_indptr, side="right")) - 1)
+            result[begin:end] = self._minhash_rows(X, begin, end)
+            begin = end
+        return result
+
+    def _minhash_rows(self, X, begin: int, end: int) -> list[Union[WeightedMinHash, None]]:
+        """Hash the rows from ``begin`` up to ``end`` of a CSR matrix without explicit zeros."""
         # Gather only the columns in this batch and broadcast log weights
         # across the samples instead of repeating the data for each sample.
-        cidx = X.indices
+        batch = slice(X.indptr[begin], X.indptr[end])
+        cidx = X.indices[batch]
         rs_cidx = self.rs[:, cidx]
         betas_cidx = self.betas[:, cidx]
-        log_data = np.log(X.data)
+        log_data = np.log(X.data[batch])
         t = np.floor(log_data / rs_cidx + betas_cidx)
         ln_y = (t - betas_cidx) * rs_cidx
         ln_a = self.ln_cs[:, cidx] - ln_y - rs_cidx
 
+        result: list[Union[WeightedMinHash, None]] = []
         samples = np.arange(self.sample_size)
-        for it_doc, (doc_begin, doc_end) in enumerate(zip(X.indptr[:-1], X.indptr[1:])):
+        indptr = X.indptr[begin : end + 1] - X.indptr[begin]
+        for doc_begin, doc_end in pairwise(indptr):
             if doc_begin == doc_end:
+                result.append(None)
                 continue
 
             doc_argmin = np.argmin(ln_a[:, doc_begin:doc_end], axis=1)
@@ -315,6 +338,5 @@ class WeightedMinHashGenerator:
             hashvalues = np.empty((self.sample_size, 2), dtype=int)
             hashvalues[:, 0] = cidx[positions]
             hashvalues[:, 1] = t[samples, positions]
-            result[it_doc] = WeightedMinHash(self.seed, hashvalues)
-
+            result.append(WeightedMinHash(self.seed, hashvalues))
         return result
