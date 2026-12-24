@@ -121,6 +121,21 @@ class TestHyperLogLog(unittest.TestCase):
             h2.update_batch(iter([0x000000F5, "bad"]))
         np.testing.assert_array_equal(h2.reg, before2)
 
+    def test_reject_signed_hash_values(self):
+        # Like mmh3.hash(), which returns a signed integer by default.
+        width = self._class._hash_range_bit
+        for value in (-1, -5, -(1 << (width - 1))):
+            h = self._class(4, hashfunc=fake_hash_func)
+            h.update(0b00011111)
+            before = h.digest()
+            with self.assertRaisesRegex(ValueError, "unsigned %d-bit integer" % width):
+                h.update(value)
+            with self.assertRaisesRegex(ValueError, "unsigned %d-bit integer" % width):
+                h.update_batch([0x000000F5, value])
+            np.testing.assert_array_equal(h.reg, before)
+            # The same bits as an unsigned value are fine.
+            h.update(value & ((1 << width) - 1))
+
     def test_update_batch_preserves_writable_unsigned_reg(self):
         reg = np.zeros(1 << 4, dtype=np.uint8)
         h = self._class(reg=reg, hashfunc=fake_hash_func)
