@@ -67,6 +67,25 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(lsh.keys)
         self.assertFalse(lsh._initialized)
 
+    async def test_redis_index_with_more_than_256_bands(self):
+        async def fake_storage(config, name=None):
+            return _FakeAsyncStorage(name)
+
+        lsh = AsyncMinHashLSH(
+            num_perm=300,
+            params=(300, 1),
+            storage_config={"type": "aioredis", "basename": b"many_bands"},
+        )
+        with (
+            patch("datasketch.aio.lsh.async_unordered_storage", side_effect=fake_storage),
+            patch("datasketch.aio.lsh.async_ordered_storage", side_effect=fake_storage),
+        ):
+            async with lsh:
+                names = [table.name for table in lsh.hashtables]
+        self.assertEqual(len(set(names)), 300)
+        # Existing indexes use one-byte suffixes, so these names must not change.
+        self.assertEqual(names[:256], [b"many_bands_bucket_" + bytes([i]) for i in range(256)])
+
     async def test_reenter_after_close_creates_fresh_handles_for_same_index(self):
         created_unordered = []
         created_ordered = []

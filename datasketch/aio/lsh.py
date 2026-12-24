@@ -171,10 +171,12 @@ class AsyncMinHashLSH:
     async def _create_storages(self):
         if self._storage_config["type"] == "aioredis":
             name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
+            # The first 256 bands keep their one-byte suffix so that existing
+            # indexes stay readable. Later bands need two bytes.
             fs = (
                 async_unordered_storage(
                     config=self._storage_config,
-                    name=b"".join([self._basename, _BUCKET_NAME_SUFFIX, bytes([i])]),
+                    name=b"".join([self._basename, _BUCKET_NAME_SUFFIX, i.to_bytes(1 if i < 256 else 2, "big")]),
                 )
                 for i in range(self.b)
             )
