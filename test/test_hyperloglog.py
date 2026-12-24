@@ -194,6 +194,52 @@ class TestHyperLogLog(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.serialize(np.zeros(size // 4, dtype=np.uint32))
 
+    def test_serialized_format(self):
+        # One byte for p and one for each register, readable by all versions.
+        rng = np.random.RandomState(1)
+        for p in (4, 8, 16):
+            reg = rng.randint(0, self._class._hash_range_bit - p + 2, 1 << p)
+            expected = bytes([p, *reg.tolist()])
+            spread = np.zeros(2 << p, dtype=np.int8)
+            spread[::2] = reg
+            for name, registers in {
+                "int8": reg.astype(np.int8),
+                "uint8": reg.astype(np.uint8),
+                "int64": reg.astype(np.int64),
+                "not contiguous": spread[::2],
+            }.items():
+                with self.subTest(p=p, registers=name):
+                    h = self._class(reg=registers)
+                    buf = bytearray(b"\xff" * (h.bytesize() + 3))
+                    h.serialize(buf)
+                    self.assertEqual(bytes(buf), expected + b"\xff" * 3)
+                    for source in (buf, bytes(buf), memoryview(buf)):
+                        hd = self._class.deserialize(source)
+                        self.assertEqual(hd.reg.dtype, np.int8)
+                        np.testing.assert_array_equal(hd.reg, reg)
+                    # The sketch has its own registers and can be updated.
+                    hd.update(b"apple")
+                    self.assertEqual(bytes(buf), expected + b"\xff" * 3)
+
+    def test_serialize_rejects_bad_buffers_and_registers(self):
+        h = self._class(4)
+        with self.assertRaises(TypeError):
+            h.serialize(bytes(h.bytesize()))
+        buf = bytearray(h.bytesize())
+        h.serialize(buf)
+        with self.assertRaises(struct.error):
+            self._class.deserialize(buf[:-1])
+        buf[3] = 200
+        with self.assertRaises((ValueError, OverflowError)):
+            self._class.deserialize(buf)
+        before = bytes(buf)
+        for value in (-1, 256):
+            reg = np.zeros(16, dtype=np.int64)
+            reg[5] = value
+            with self.subTest(value=value), self.assertRaises((ValueError, struct.error)):
+                self._class(reg=reg).serialize(buf)
+            self.assertEqual(bytes(buf), before)
+
     def test_deserialize(self):
         h = self._class(4, hashfunc=fake_hash_func)
         h.update(123)
