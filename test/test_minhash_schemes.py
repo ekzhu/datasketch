@@ -587,6 +587,19 @@ class TestLegacyCompatibility(unittest.TestCase):
         restored.__setstate__(state)
         self.assertEqual(restored.scheme, "legacy")
 
+    def test_minhash_pickled_before_gpu_mode_still_works(self):
+        # MinHash pickled before 1.8.0 has none of these attributes.
+        state = self._legacy_minhash(LEGACY_TOKENS_A).__getstate__()
+        for name in ("scheme", "_gpu_mode", "_a_gpu", "_b_gpu"):
+            state.pop(name)
+        old = MinHash.__new__(MinHash)
+        old.__setstate__(state)
+        self.assertEqual(old.copy(), old)
+        union = MinHash.union(old, self._legacy_minhash(LEGACY_TOKENS_B))
+        self.assertEqual(union, self._legacy_minhash([*LEGACY_TOKENS_A, *LEGACY_TOKENS_B]))
+        old.update_batch(LEGACY_TOKENS_B)
+        self.assertEqual(old, union)
+
     def test_old_lean_bytes_deserialize_and_reserialize_identically(self):
         lm = LeanMinHash.deserialize(LEGACY_LEAN_SERIALIZED_LE, "<")
         self.assertEqual(lm.scheme, "legacy")

@@ -173,6 +173,42 @@ class TestMinHashLSH(unittest.TestCase):
         result = lsh2.query(m2)
         self.assertTrue("b" in result)
 
+    @staticmethod
+    def _repickle_as_old(lsh):
+        # Unpickling restores __dict__ without __init__, so an index pickled
+        # before 1.8.0 has no _require_bytes_keys attribute.
+        lsh.__dict__.pop("_require_bytes_keys", None)
+        return pickle.loads(pickle.dumps(lsh))
+
+    def test_index_pickled_before_bytes_keys_check_still_works(self):
+        m1, m2, m3 = MinHash.bulk([[b"a"], [b"b"], [b"c"]], num_perm=16)
+        lsh = MinHashLSH(threshold=0.5, num_perm=16)
+        lsh.insert("a", m1)
+        old = self._repickle_as_old(lsh)
+        old.insert("b", m2)
+        self.assertEqual(old.query(m1), ["a"])
+        self.assertEqual(old.query(m2), ["b"])
+
+        new = MinHashLSH(threshold=0.5, num_perm=16)
+        new.insert("c", m3)
+        new.merge(self._repickle_as_old(lsh))
+        self.assertEqual(new.query(m1), ["a"])
+        self.assertEqual(new.query(m3), ["c"])
+
+    def test_redis_index_pickled_before_bytes_keys_check_still_works(self):
+        config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
+        m = MinHash(16)
+        m.update(b"a")
+        with patch("redis.Redis", fake_redis):
+            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config))
+            old.insert("a", m)
+            self.assertEqual(old.query(m), ["a"])
+            # Without pickled keys, only bytes keys are accepted, as in a new index.
+            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config, prepickle=False))
+            self.assertRaises(TypeError, old.insert, "a", m)
+            old.insert(b"a", m)
+            self.assertEqual(old.query(m), [b"a"])
+
     def test_insert_redis(self):
         with patch("redis.Redis", fake_redis):
             lsh = MinHashLSH(

@@ -13,6 +13,7 @@ from datasketch.storage import (
     _DEFAULT_BUFFER_SIZE,
     _KEYS_NAME_SUFFIX,
     _RANDOM_NAME_LENGTH,
+    DictListStorage,
     OrderedStorage,
     UnorderedStorage,
     _random_name,
@@ -208,6 +209,12 @@ class MinHashLSH:
         # first insert. Note that an index attached to pre-existing external
         # storage (e.g. Redis) re-learns the scheme on its first insert.
         self._minhash_scheme: Optional[str] = None
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        if "_require_bytes_keys" not in state:
+            # Pickled before version 1.8.0: apply the same rule as the constructor.
+            self._require_bytes_keys = not (isinstance(self.keys, DictListStorage) or self.prepickle)
 
     @property
     def buffer_size(self) -> int:
