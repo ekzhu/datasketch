@@ -8,7 +8,7 @@ import numpy as np
 
 from datasketch.lsh import MinHashLSH
 from datasketch.minhash import MinHash
-from datasketch.storage import ordered_storage
+from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
 
 DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
@@ -606,6 +606,18 @@ class TestRedisListStorageRemoveVal(unittest.TestCase):
 
     def test_remove_val_buffered(self):
         self._check_remove_val(buffer=True)
+
+
+class TestMissingStorageDriver(unittest.TestCase):
+    def test_error_names_the_extra(self):
+        for storage_type in ("redis", "cassandra"):
+            for storage in (ordered_storage, unordered_storage):
+                with (
+                    self.subTest(storage_type=storage_type, storage=storage.__name__),
+                    patch(f"datasketch.storage.{storage_type}", None),
+                    self.assertRaisesRegex(ImportError, rf"datasketch\[{storage_type}\]"),
+                ):
+                    storage({"type": storage_type, storage_type: {}})
 
 
 class TestWeightedMinHashLSH(unittest.TestCase):
