@@ -443,7 +443,7 @@ physical key prefixes do not overlap.</p>
 in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
 for clustering tasks,
 and maximize the throughput of your service.</p>
-<p>We currently provide asynchronous MongoDB storage (<em>python motor package</em>) and Redis storage.</p>
+<p>We currently provide asynchronous MongoDB storage (<em>PyMongo Async</em>, pymongo 4.13 or newer) and Redis storage.</p>
 <p>Use <code class="docutils literal notranslate"><span class="pre">await</span> <span class="pre">lsh.query_many(sketches,</span> <span class="pre">batch_size=10)</span></code> to retrieve one candidate
 list per sketch in input order. This limits concurrent queries to ten.
 Each query still reads its bands concurrently.</p>
@@ -457,6 +457,12 @@ Clearing is not atomic. Retry an interrupted clear before resuming use.</p>
 is rejected, because it would mix all records in one collection.
 An index that was written with <code class="docutils literal notranslate"><span class="pre">collection_name</span></code> cannot be converted. Insert the
 original sketches into a new index with <code class="docutils literal notranslate"><span class="pre">collection_prefix</span></code>, then drop the old collection.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">aiomongo</span></code> backend uses PyMongo Async (<code class="docutils literal notranslate"><span class="pre">pymongo</span></code> 4.13 or newer) instead of
+Motor. Existing indexes written with Motor keep the same database, collection names,
+and document layout and can be reopened directly. When migrating from Motor, remove
+the Motor-specific <code class="docutils literal notranslate"><span class="pre">io_loop</span></code> option from <code class="docutils literal notranslate"><span class="pre">mongo[&quot;args&quot;]</span></code> if set: PyMongo Async
+uses the running event loop automatically and raises
+<code class="docutils literal notranslate"><span class="pre">pymongo.errors.ConfigurationError</span></code> for <code class="docutils literal notranslate"><span class="pre">io_loop</span></code>.</p>
 <p>The Asynchronous MongoDB storage option can be configured using:</p>
 <ul class="simple">
 <li><p>Usual way:</p></li>
