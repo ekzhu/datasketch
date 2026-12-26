@@ -227,3 +227,20 @@ def test_query_rejects_nonpositive_sizes(size, populated):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_tied_partition_query_candidates():
+    # Both cuts cost 10/3. Moving size 3 into the second interval drops a0.
+    def signature(values):
+        sketch = MinHash(num_perm=64, seed=1)
+        for value in values:
+            sketch.update(str(value).encode("ascii"))
+        return sketch
+
+    entries = [(f"a{i}", signature([i]), 1) for i in range(5)]
+    entries.extend((f"b{i}", signature(range(i, i + 3)), 3) for i in range(4))
+    entries.append(("c", signature(range(18)), 18))
+    index = MinHashLSHEnsemble(threshold=0.8, num_perm=64, num_part=2)
+    index.index(entries)
+    assert list(index.uppers) == [3, 18]
+    assert sorted(index.query(signature([0, 1]), 2)) == ["a0", "b0"]
