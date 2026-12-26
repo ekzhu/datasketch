@@ -2,6 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from datasketch import MinHash
 from datasketch.aio import AsyncMinHashLSH
 
 
@@ -48,6 +49,31 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
                 await lsh.close()
                 for handle in (first, second, keys):
                     handle.close.assert_awaited_once()
+
+    async def test_failed_insert_drains_other_writes(self):
+        lsh = AsyncMinHashLSH(num_perm=8, params=(2, 4))
+        started, release = asyncio.Event(), asyncio.Event()
+        written = []
+
+        async def failing_insert(H, key, buffer):
+            await started.wait()
+            raise OSError("bucket write failed")
+
+        async def paused_insert(H, key, buffer):
+            started.set()
+            await release.wait()
+            written.append(key)
+
+        lsh.hashtables = [Mock(insert=failing_insert), Mock(insert=paused_insert)]
+        lsh.keys = Mock(has_key=AsyncMock(return_value=False), insert=AsyncMock())
+        async with asyncio.timeout(5):
+            with self.assertRaisesRegex(OSError, "bucket write failed"):
+                await lsh.insert(b"key", MinHash(num_perm=8))
+        # The paused write must be over, so that it cannot follow a clear().
+        release.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.assertEqual(written, [])
 
     async def test_count_uses_key_storage_only(self):
         lsh = AsyncMinHashLSH(params=(2, 4))
