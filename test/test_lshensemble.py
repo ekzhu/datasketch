@@ -107,6 +107,15 @@ def test_index_rejects_nonpositive_sizes_without_mutating_index(container, size,
     assert list(lsh.query(minhash, 1)) == ["valid"]
 
 
+def test_index_keeps_order_of_entries():
+    entries = [("large", MinHash(), 50), ("small", MinHash(), 5), ("medium", MinHash(), 20)]
+    before = list(entries)
+    lsh = MinHashLSHEnsemble(threshold=0.8, num_part=2)
+    lsh.index(entries)
+    assert entries == before
+    assert all(key in lsh for key, _, _ in entries)
+
+
 @pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
 @pytest.mark.parametrize("sizes", [(1, 10), (1, 1)], ids=["different-partitions", "same-partition"])
 def test_index_rejects_duplicate_keys_without_mutating_index(container, sizes):
@@ -123,6 +132,22 @@ def test_index_rejects_duplicate_keys_without_mutating_index(container, sizes):
     assert "b" not in lsh
     lsh.index([("a", minhash, 1), ("b", minhash, 10)])
     assert sorted(lsh.query(minhash, 1)) == ["a", "b"]
+
+
+@pytest.mark.parametrize("container", [list, tuple, iter])
+def test_index_rejects_wrong_minhash_length_before_inserting(container):
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    valid = MinHash(num_perm=16)
+    valid.update(b"apple")
+    entries = [("a", valid, 1), ("b", MinHash(num_perm=8), 2)]
+
+    with pytest.raises(ValueError, match="Expecting minhash with length 16, got 8"):
+        lsh.index(container(entries))
+
+    assert lsh.is_empty()
+    assert "a" not in lsh
+    lsh.index(container([("a", valid, 1), ("b", valid, 2)]))
+    assert sorted(lsh.query(valid, 1)) == ["a", "b"]
 
 
 @pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])

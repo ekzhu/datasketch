@@ -199,7 +199,8 @@ class MinHashLSHEnsemble:
 
         Raises:
             ValueError: If the index is not empty, ``entries`` is empty,
-                a set size is not positive, or a key appears more than once.
+                a set size is not positive, a MinHash has the wrong length,
+                or a key appears more than once.
 
         """
         if not self.is_empty():
@@ -218,7 +219,9 @@ class MinHashLSHEnsemble:
         # Check keys across all entries: sets of different sizes go to
         # different partitions, which can't see each other's keys.
         keys = set()
-        for key, _, _ in entries:
+        for key, minhash, _ in entries:
+            if len(minhash) != self.h:
+                raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
             if key in keys:
                 raise ValueError("The given key already exists")
             keys.add(key)
@@ -228,7 +231,7 @@ class MinHashLSHEnsemble:
         for i, (lower, upper) in enumerate(partitions):
             self.lowers[i], self.uppers[i] = lower, upper
         # Insert into partitions.
-        entries.sort(key=lambda e: e[2])
+        entries = sorted(entries, key=lambda e: e[2])
         curr_part = 0
         for key, minhash, size in entries:
             u = self.uppers[curr_part]
