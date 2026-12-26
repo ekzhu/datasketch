@@ -427,6 +427,8 @@ faster than legacy on x86-64 servers at ``num_perm=256`` -- about 2x and
 modulo step less of a penalty -- and ``affine32`` signatures take half
 the memory. ``scheme="legacy"`` remains only for working with sketches
 created by earlier versions.
+``benchmark/sketches/minhash_update_batch_benchmark.py`` repeats this
+comparison on your machine.
 
 Migrating from versions before 2.0.0
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
