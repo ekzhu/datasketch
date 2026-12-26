@@ -724,6 +724,23 @@ class TestBBitSchemes(unittest.TestCase):
             est32 = bBitMinHash(ma, 32).jaccard(bBitMinHash(mb, 32))
             self.assertLess(abs(est32 - ma.jaccard(mb)), 0.02, scheme)
 
+    def test_estimation_accuracy_small_sets_per_scheme(self):
+        # Under the affine schemes the lowest b bits of a * h + c mod 2^w
+        # depend only on the lowest b bits of h, so taking them directly made
+        # two disjoint singletons agree on every permutation or on none, an
+        # estimate of +1 or -1 instead of about 0.
+        for scheme in ALL_SCHEMES:
+            for nbits in (1, 4):
+                errors = []
+                for t in range(100):
+                    ma = MinHash(num_perm=128, seed=1, scheme=scheme)
+                    mb = MinHash(num_perm=128, seed=1, scheme=scheme)
+                    ma.update(b"a%d" % t)
+                    mb.update(b"b%d" % t)
+                    errors.append(bBitMinHash(ma, nbits).jaccard(bBitMinHash(mb, nbits)))
+                rmse = np.sqrt(np.mean(np.square(errors)))
+                self.assertLess(rmse, 0.2, (scheme, nbits))
+
     def test_setstate_unknown_scheme_code_raises(self):
         # The pickle path (__setstate__) must reject a corrupt scheme byte,
         # like deserialize() does. The byte sits right after the fixed header:
