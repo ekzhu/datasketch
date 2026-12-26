@@ -55,6 +55,17 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             keys2 = lsh2.query(minhash, size)
             self.assertTrue(set(keys1) == set(keys2))
 
+    def test_redis_default_keeps_serialized_bytes_as_keys(self):
+        config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, storage_config=config)
+            key = pickle.dumps("ordinary legacy key")
+            signature = MinHash(16)
+            signature.update(b"value")
+            lsh.index([(key, signature, 1)])
+            self.assertIn(key, lsh)
+            self.assertEqual(list(lsh.query(signature, 1)), [key])
+
     def test_index_redis(self):
         storage_config = {
             "type": "redis",
@@ -64,7 +75,7 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             },
         }
         with patch("redis.Redis", fake_redis):
-            lsh = MinHashLSHEnsemble(threshold=0.8, storage_config=storage_config)
+            lsh = MinHashLSHEnsemble(threshold=0.8, storage_config=storage_config, prepickle=True)
             lsh.index(self._data(64))
             self.assertFalse(lsh.is_empty())
             self.assertTrue(41 in lsh)
@@ -78,7 +89,7 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             },
         }
         with patch("redis.Redis", fake_redis):
-            lsh = MinHashLSHEnsemble(threshold=0.9, storage_config=storage_config)
+            lsh = MinHashLSHEnsemble(threshold=0.9, storage_config=storage_config, prepickle=True)
             data = list(self._data(64))
             lsh.index(data)
             for key, minhash, size in data:
