@@ -464,7 +464,9 @@ faster than legacy on x86-64 servers at <code class="docutils literal notranslat
 1.5x on Apple Silicon, where fast 64-bit integer division makes legacy’s
 modulo step less of a penalty – and <code class="docutils literal notranslate"><span class="pre">affine32</span></code> signatures take half
 the memory. <code class="docutils literal notranslate"><span class="pre">scheme=&quot;legacy&quot;</span></code> remains only for working with sketches
-created by earlier versions.</p>
+created by earlier versions.
+<code class="docutils literal notranslate"><span class="pre">benchmark/sketches/minhash_update_batch_benchmark.py</span></code> repeats this
+comparison on your machine.</p>
 </section>
 <section id="migrating-from-versions-before-2-0-0">
 <h3>Migrating from versions before 2.0.0<a class="headerlink" href="#migrating-from-versions-before-2-0-0" title="Link to this heading"></a></h3>
