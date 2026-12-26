@@ -9,3 +9,8 @@
   vertical-align: middle;
   background: url("datasketch-mark.svg") center / contain no-repeat;
 }
+
+/* The version selector opens as a <details> element, so it needs no script. */
+.rst-versions[open] .rst-other-versions {
+  display: block;
+}
