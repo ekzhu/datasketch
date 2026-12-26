@@ -51,12 +51,22 @@ __all__ = [
 ]
 
 
+async def _create_key_index(storage):
+    """Wait for the index of a MongoDB storage. Close the storage on failure."""
+    try:
+        await storage._collection.create_index("key", background=True)
+    except BaseException:
+        await storage.close()
+        raise
+    return storage
+
+
 async def async_ordered_storage(config, name=None):
     tp = config["type"]
     if tp == "aiomongo":
         if motor is None:
             raise RuntimeError("motor is not installed")
-        return AsyncMongoListStorage(config, name=name)
+        return await _create_key_index(AsyncMongoListStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
             raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
@@ -69,7 +79,7 @@ async def async_unordered_storage(config, name=None):
     if tp == "aiomongo":
         if motor is None:
             raise RuntimeError("motor is not installed")
-        return AsyncMongoSetStorage(config, name=name)
+        return await _create_key_index(AsyncMongoSetStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
             raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
@@ -184,7 +194,6 @@ if motor is not None and ReturnDocument is not None:
             self._batch_size = 1000
             self._mongo_client = motor.motor_asyncio.AsyncIOMotorClient(dsn, **additional_args)
             self._collection = self._mongo_client.get_default_database(db_lsh).get_collection(self._collection_name)
-            self._collection.create_index("key", background=True)
 
             self._initialized = True
             self._buffer = AsyncMongoBuffer(self._collection, self._batch_size)
