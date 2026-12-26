@@ -404,7 +404,7 @@ in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
 for clustering tasks,
 and maximize the throughput of your service.
 
-We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
+We currently provide asynchronous MongoDB storage (*PyMongo Async*, pymongo 4.13 or newer) and Redis storage.
 
 Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
 list per sketch in input order. This limits concurrent queries to ten.

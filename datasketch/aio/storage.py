@@ -1,7 +1,7 @@
 """Async storage backends for MinHash LSH.
 
 This module provides async storage implementations for use with AsyncMinHashLSH:
-- AsyncMongoListStorage / AsyncMongoSetStorage: MongoDB storage via motor
+- AsyncMongoListStorage / AsyncMongoSetStorage: MongoDB storage via PyMongo Async
 - AsyncRedisListStorage / AsyncRedisSetStorage: Redis storage via redis.asyncio
 """
 
@@ -29,11 +29,13 @@ except ImportError:
 ABC = ABCMeta("ABC", (object,), {})
 
 try:
-    import motor.motor_asyncio
-    from pymongo import ReturnDocument
+    import pymongo
+
+    # AsyncMongoClient became generally available in PyMongo 4.13.
+    if not hasattr(pymongo, "AsyncMongoClient"):
+        pymongo = None
 except ImportError:
-    motor = None
-    ReturnDocument = None
+    pymongo = None
 
 try:
     import redis.asyncio as redis
@@ -64,8 +66,8 @@ async def _create_key_index(storage):
 async def async_ordered_storage(config, name=None):
     tp = config["type"]
     if tp == "aiomongo":
-        if motor is None:
-            raise RuntimeError("motor is not installed")
+        if pymongo is None:
+            raise RuntimeError("The aiomongo storage requires pymongo 4.13 or newer")
         return await _create_key_index(AsyncMongoListStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
@@ -77,8 +79,8 @@ async def async_ordered_storage(config, name=None):
 async def async_unordered_storage(config, name=None):
     tp = config["type"]
     if tp == "aiomongo":
-        if motor is None:
-            raise RuntimeError("motor is not installed")
+        if pymongo is None:
+            raise RuntimeError("The aiomongo storage requires pymongo 4.13 or newer")
         return await _create_key_index(AsyncMongoSetStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
@@ -87,7 +89,7 @@ async def async_unordered_storage(config, name=None):
     raise ValueError('Unknown config ["type"]')
 
 
-if motor is not None and ReturnDocument is not None:
+if pymongo is not None:
 
     class AsyncMongoBuffer:
         def __init__(self, aio_mongo_collection, batch_size):
@@ -192,7 +194,7 @@ if motor is not None and ReturnDocument is not None:
             additional_args = self.mongo_param.get("args", {})
 
             self._batch_size = 1000
-            self._mongo_client = motor.motor_asyncio.AsyncIOMotorClient(dsn, **additional_args)
+            self._mongo_client = pymongo.AsyncMongoClient(dsn, **additional_args)
             self._collection = self._mongo_client.get_default_database(db_lsh).get_collection(self._collection_name)
 
             self._initialized = True
@@ -206,7 +208,7 @@ if motor is not None and ReturnDocument is not None:
                     if isinstance(result, BaseException):
                         raise result
             finally:
-                self._mongo_client.close()
+                await self._mongo_client.close()
 
         @property
         def batch_size(self):
@@ -292,10 +294,10 @@ if motor is not None and ReturnDocument is not None:
             return await self._collection.count_documents({})
 
         async def itemcounts(self):
-            return {
-                doc["_id"]: doc["count"]
-                async for doc in self._collection.aggregate([{"$group": {"_id": "$key", "count": {"$sum": 1}}}])
-            }
+            async with await self._collection.aggregate(
+                [{"$group": {"_id": "$key", "count": {"$sum": 1}}}]
+            ) as cursor:
+                return {doc["_id"]: doc["count"] async for doc in cursor}
 
         async def has_key(self, key):
             return bool(await self._collection.find_one({"key": key}))
