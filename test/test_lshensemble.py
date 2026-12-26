@@ -6,8 +6,10 @@ import mockredis
 import numpy as np
 import pytest
 
+from datasketch.lean_minhash import LeanMinHash
 from datasketch.lshensemble import MinHashLSHEnsemble
 from datasketch.minhash import MinHash
+from datasketch.weighted_minhash import WeightedMinHashGenerator
 
 
 def fake_redis(**kwargs):
@@ -148,6 +150,53 @@ def test_index_rejects_wrong_minhash_length_before_inserting(container):
     assert "a" not in lsh
     lsh.index(container([("a", valid, 1), ("b", valid, 2)]))
     assert sorted(lsh.query(valid, 1)) == ["a", "b"]
+
+
+@pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
+@pytest.mark.parametrize("sizes", [(1, 100), (1, 1)], ids=["different-partitions", "same-partition"])
+@pytest.mark.parametrize("schemes", [("affine32", "affine64"), ("affine32", "legacy")])
+def test_index_rejects_mixed_schemes_without_mutating_index(container, sizes, schemes):
+    first = MinHash(num_perm=16, scheme=schemes[0])
+    first.update(b"apple")
+    second = MinHash(num_perm=16, scheme=schemes[1])
+    second.update(b"banana")
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    entries = [("a", first, sizes[0]), ("b", second, sizes[1])]
+
+    with pytest.raises(ValueError, match="MinHash scheme"):
+        lsh.index(container(entries))
+
+    assert lsh.is_empty()
+    assert all(lower is None for lower in lsh.lowers)
+    assert all(upper is None for upper in lsh.uppers)
+    assert "a" not in lsh
+    assert "b" not in lsh
+    lsh.index(container([("a", first, sizes[0]), ("b", first, sizes[1])]))
+    assert sorted(lsh.query(first, sizes[0])) == ["a", "b"]
+
+
+def test_index_accepts_same_scheme_lean_and_minhash_and_rejects_mismatched_lean():
+    m32 = MinHash(num_perm=16, scheme="affine32")
+    m32.update(b"apple")
+    m_legacy = MinHash(num_perm=16, scheme="legacy")
+    m_legacy.update(b"apple")
+
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    with pytest.raises(ValueError, match="MinHash scheme"):
+        lsh.index([("a", m32, 1), ("b", LeanMinHash(m_legacy), 100)])
+    assert lsh.is_empty()
+
+    lsh.index([("a", m32, 1), ("b", LeanMinHash(m32), 100)])
+    assert sorted(lsh.query(m32, 1)) == ["a", "b"]
+
+
+def test_index_accepts_weighted_minhash_without_scheme():
+    gen = WeightedMinHashGenerator(8, sample_size=16, seed=1)
+    w1 = gen.minhash([1, 2, 0, 0, 3, 0, 0, 4])
+    w2 = gen.minhash([1, 2, 0, 0, 3, 0, 0, 5])
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5)
+    lsh.index([("w1", w1, 1), ("w2", w2, 100)])
+    assert sorted(lsh.query(w1, 1)) == ["w1", "w2"]
 
 
 @pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
