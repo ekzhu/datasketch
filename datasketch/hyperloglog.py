@@ -42,7 +42,7 @@ class HyperLogLog:
             an existing one.
         hashfunc (Callable): The hash function used by this MinHash.
             It takes the input passed to the `update` method and
-            returns an integer that can be encoded with 32 bits.
+            returns an unsigned integer that can be encoded with 32 bits.
             The default hash function is based on SHA1 from hashlib_.
             Pickling keeps a custom hash function, so it must be picklable
             itself, for example a module-level function rather than a lambda.
@@ -296,6 +296,14 @@ class HyperLogLog:
         )
 
     def _get_rank(self, bits):
+        if bits < 0:
+            # The bit length ignores the sign, so signed hash values never look
+            # like they have their top bit set: ranks of 1 are missing, and the
+            # estimate comes out twice as large.
+            raise ValueError(
+                "hashfunc returned a negative value, expecting an unsigned %d-bit integer. "
+                "Some hash functions are signed by default." % self._hash_range_bit
+            )
         rank = self.max_rank - _bit_length(bits) + 1
         if rank <= 0:
             raise ValueError(
@@ -410,7 +418,7 @@ class HyperLogLogPlusPlus(HyperLogLog):
             an existing one.
         hashfunc (Callable): The hash function used by this MinHash.
             It takes the input passed to the `update` method and
-            returns an integer that can be encoded with 64 bits.
+            returns an unsigned integer that can be encoded with 64 bits.
             The default hash function is based on SHA1 from hashlib_.
             Pickling keeps a custom hash function, so it must be picklable
             itself, for example a module-level function rather than a lambda.
