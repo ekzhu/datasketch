@@ -397,6 +397,38 @@ class TestAsyncMinHashLSH:
             assert b"b" in result
             await lsh2.close()
 
+    @pytest.mark.parametrize("prepickle,key", [(False, b"a"), (True, "a")])
+    async def test_session_duplicate(self, storage_config, prepickle, key):
+        first, second = MinHash(num_perm=8), MinHash(num_perm=8)
+        first.update(b"apple")
+        second.update(b"pear")
+        async with AsyncMinHashLSH(
+            storage_config=storage_config, num_perm=8, params=(2, 4), prepickle=prepickle
+        ) as lsh:
+            async with lsh.insertion_session() as session:
+                await session.insert(key, first, check_duplication=False)
+                with pytest.raises(ValueError, match="already exists"):
+                    await session.insert(key, second)
+
+            assert await lsh.query(first) == [key]
+            await lsh.remove(key)
+            assert not await lsh.has_key(key)
+            assert not await lsh.query(first)
+            assert not await lsh.query(second)
+
+    async def test_session_concurrent_duplicate(self, storage_config):
+        sketch = MinHash(num_perm=8)
+        sketch.update(b"apple")
+        async with AsyncMinHashLSH(storage_config=storage_config, num_perm=8, params=(2, 4)) as lsh:
+            async with lsh.insertion_session() as session:
+                results = await asyncio.gather(
+                    session.insert(b"a", sketch), session.insert(b"a", sketch), return_exceptions=True
+                )
+                assert results.count(None) == 1
+                assert sum(isinstance(result, ValueError) for result in results) == 1
+                await session.insert(b"b", sketch)
+            assert set(await lsh.query(sketch)) == {b"a", b"b"}
+
     async def test_insertion_session(self, storage_config):
         def chunk(it, size):
             it = iter(it)
