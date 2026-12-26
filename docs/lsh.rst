@@ -329,6 +329,12 @@ share it across multiple processes. There are two ways to do it:
 The recommended way is to use "pickling". The MinHash LSH object is serializable
 so you can call `pickle`:
 
+.. warning::
+
+    Only unpickle a serialized MinHash LSH object from a trusted source.
+    This is separate from the restricted decoding applied to keys returned by
+    an external storage backend.
+
 .. code:: python
 
     import pickle
@@ -393,6 +399,62 @@ same cleared storage. If you switch MinHash permutation schemes after
 clearing, recreate any other handles that used the previous scheme.
 When choosing basenames for independent Redis indexes, ensure that their
 physical key prefixes do not overlap.
+
+.. _lsh_key_compatibility:
+
+Compatibility of pickled keys
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``prepickle=True``, MinHashLSH, AsyncMinHashLSH and MinHashLSHEnsemble
+decode stored keys with a restricted unpickler. Each value must contain
+one complete key. The loader rejects trailing data, object construction
+and unsupported types with ``pickle.UnpicklingError``. This restriction
+does not authenticate the data or limit its size. Use byte keys with
+``prepickle=False`` if other parties can write to the backend.
+
+.. list-table:: Backend key compatibility
+    :header-rows: 1
+
+    * - Key type
+      - Protocols 0–2
+      - Protocol 3
+      - Protocols 4–5
+    * - ``None``, ``bool``, ``int``, ``float``, ``str``
+      - Supported
+      - Supported
+      - Supported
+    * - ``bytes``
+      - Requires migration
+      - Supported
+      - Supported
+    * - ``frozenset``
+      - Requires migration
+      - Requires migration
+      - Supported
+    * - Custom class instances
+      - Rejected
+      - Rejected
+      - Rejected
+
+Every member of a tuple or frozenset must also be supported by the
+stored protocol. Older encodings of bytes and frozensets require global
+construction opcodes that the loader rejects.
+
+New inserts use Python's default pickle protocol. Lookups and deletions
+use the serialized bytes, so a readable key written with a different
+protocol can still fail a lookup. Check membership and removal as well
+as queries when upgrading.
+
+To migrate, create an index with a fresh backend ``basename`` and
+``prepickle=True``, then insert supported keys and their MinHashes again from
+trusted source data. Recompute sketches from the original records when they
+are not retained separately. Convert custom object keys to stable built-in
+identifiers before insertion. Verify the rebuilt index before switching
+applications to its namespace. Retain the old index until verification
+is complete. Opening the old index leaves its stored keys unchanged.
+Never use unrestricted ``pickle.loads`` on backend payloads to bypass a
+decoding failure.
+
 
 .. _minhash_lsh_async:
 

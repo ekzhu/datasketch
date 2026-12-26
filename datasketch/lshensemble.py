@@ -95,6 +95,10 @@ class MinHashLSHEnsemble:
         more partitions leads to better accuracy AND faster query performance,
         due to parallelism.
 
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
+
     Note:
         More information about the parameter `m` can be found in the
         `Go implementation`_
