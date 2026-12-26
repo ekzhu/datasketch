@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock
 import numpy as np
 import pytest
 from pymongo import AsyncMongoClient, MongoClient
+from pymongo.errors import ConfigurationError
 
 from datasketch.aio import AsyncMinHashLSH
 from datasketch.minhash import MinHash
@@ -120,19 +121,81 @@ async def test_mongo_itemcounts_awaits_aggregate_cursor(monkeypatch):
     client.close.assert_awaited_once()
 
 
-async def test_mongo_client_without_async_client_is_rejected(monkeypatch):
-    """PyMongo without AsyncMongoClient must fail at setup."""
+@pytest.mark.parametrize(
+    ("version_tuple", "has_async_client"),
+    [
+        ((4, 8, 0), False),
+        ((4, 12, 1), True),
+        ((4, 13, 0, "b0"), True),
+        ((4, 13, 0, ".dev0"), True),
+    ],
+)
+async def test_mongo_client_below_4_13_is_rejected(monkeypatch, version_tuple, has_async_client):
+    """PyMongo below 4.13 (including 4.12.1 with beta AsyncMongoClient) must fail at setup."""
     from datasketch.aio import storage as aio_storage
 
-    monkeypatch.delattr(aio_storage.pymongo, "AsyncMongoClient")
+    monkeypatch.setattr(aio_storage.pymongo, "version_tuple", version_tuple)
+    if not has_async_client:
+        monkeypatch.delattr(aio_storage.pymongo, "AsyncMongoClient")
     spec = importlib.util.spec_from_file_location("storage_with_old_pymongo", aio_storage.__file__)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
+    assert module.pymongo is None
     config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
     for open_storage in (module.async_ordered_storage, module.async_unordered_storage):
         with pytest.raises(RuntimeError, match=r"pymongo 4\.13 or newer"):
             await open_storage(config, name="test_storage")
+
+
+@pytest.mark.parametrize(
+    "version_tuple",
+    [
+        (4, 13, 0),
+        (4, 13, 0, ".post1"),
+        (4, 13, 1),
+        (5, 0, 0),
+    ],
+)
+async def test_mongo_client_4_13_and_newer_is_accepted(monkeypatch, version_tuple):
+    """PyMongo 4.13 and newer with AsyncMongoClient passes the version guard."""
+    from datasketch.aio import storage as aio_storage
+
+    monkeypatch.setattr(aio_storage.pymongo, "version_tuple", version_tuple)
+    spec = importlib.util.spec_from_file_location("storage_with_supported_pymongo", aio_storage.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.pymongo is not None
+    client = Mock()
+    client.close = AsyncMock()
+    collection = client.get_default_database.return_value.get_collection.return_value
+    collection.create_index = AsyncMock(return_value="key_1")
+    monkeypatch.setattr(module.pymongo, "AsyncMongoClient", Mock(return_value=client))
+
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+    storage = await module.async_ordered_storage(config, name="supported_version")
+    await storage.close()
+    client.close.assert_awaited_once()
+
+
+async def test_mongo_rejects_motor_io_loop_arg():
+    """Motor's io_loop option in mongo.args is rejected by PyMongo Async with ConfigurationError."""
+    from datasketch.aio.storage import AsyncMongoListStorage, AsyncMongoSetStorage
+
+    config = {
+        "type": "aiomongo",
+        "mongo": {"host": "localhost", "port": 27017, "args": {"io_loop": object()}},
+    }
+    for storage_cls in (AsyncMongoListStorage, AsyncMongoSetStorage):
+        with pytest.raises(ConfigurationError, match="io_loop"):
+            storage_cls(config, name="io_loop_test")
+
+    lsh = AsyncMinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    with pytest.raises(ConfigurationError, match="io_loop"):
+        await lsh
+    assert lsh.keys is None
+    assert lsh.hashtables is None
 
 
 async def test_mongo_storage_loads_without_motor(monkeypatch):

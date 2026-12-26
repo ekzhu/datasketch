@@ -28,11 +28,33 @@ except ImportError:
 
 ABC = ABCMeta("ABC", (object,), {})
 
+_MIN_PYMONGO_VERSION = (4, 13)
+
+
+def _supports_pymongo_async(pymongo_mod) -> bool:
+    if not hasattr(pymongo_mod, "AsyncMongoClient"):
+        return False
+    version_tuple = getattr(pymongo_mod, "version_tuple", None)
+    if not isinstance(version_tuple, tuple) or len(version_tuple) < 2:
+        return False
+    major, minor = version_tuple[0], version_tuple[1]
+    if type(major) is not int or type(minor) is not int:
+        return False
+    if (major, minor) != _MIN_PYMONGO_VERSION:
+        return (major, minor) > _MIN_PYMONGO_VERSION
+    # For 4.13.x, accept final/patch/post releases and reject 4.13.0 pre-releases.
+    patch = version_tuple[2] if len(version_tuple) > 2 else 0
+    rest = version_tuple[3] if len(version_tuple) > 3 else ""
+    if type(patch) is not int:
+        return False
+    return patch > 0 or not rest or (isinstance(rest, str) and rest.lstrip(".").startswith("post"))
+
+
 try:
     import pymongo
 
     # AsyncMongoClient became generally available in PyMongo 4.13.
-    if not hasattr(pymongo, "AsyncMongoClient"):
+    if not _supports_pymongo_async(pymongo):
         pymongo = None
 except ImportError:
     pymongo = None
