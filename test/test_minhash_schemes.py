@@ -475,6 +475,10 @@ class TestLSHSchemeGuards(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hash function"):
             forest.query_ranked(other, 1)
         ensemble = MinHashLSHEnsemble(num_perm=128, num_part=2)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            ensemble.index([("first", first, 3), ("second", other, 30)])
+        self.assertTrue(ensemble.is_empty())
+        self.assertEqual(ensemble.uppers, [None, None])
         ensemble.index([("first", first, 3)])
         with self.assertRaisesRegex(ValueError, "hash function"):
             list(ensemble.query(other, 3))
@@ -696,6 +700,19 @@ class TestLegacyCompatibility(unittest.TestCase):
         restored = MinHash.__new__(MinHash)
         restored.__setstate__(state)
         self.assertEqual(restored.scheme, "legacy")
+
+    def test_minhash_pickled_before_gpu_mode_still_works(self):
+        # MinHash pickled before 1.8.0 has none of these attributes.
+        state = self._legacy_minhash(LEGACY_TOKENS_A).__getstate__()
+        for name in ("scheme", "_gpu_mode", "_a_gpu", "_b_gpu"):
+            state.pop(name)
+        old = MinHash.__new__(MinHash)
+        old.__setstate__(state)
+        self.assertEqual(old.copy(), old)
+        union = MinHash.union(old, self._legacy_minhash(LEGACY_TOKENS_B))
+        self.assertEqual(union, self._legacy_minhash([*LEGACY_TOKENS_A, *LEGACY_TOKENS_B]))
+        old.update_batch(LEGACY_TOKENS_B)
+        self.assertEqual(old, union)
 
     def test_old_lean_bytes_deserialize_and_reserialize_identically(self):
         lm = LeanMinHash.deserialize(LEGACY_LEAN_SERIALIZED_LE, "<")

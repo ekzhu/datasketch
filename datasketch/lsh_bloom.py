@@ -69,6 +69,8 @@ if pybloomfilter is not None:
         """
 
         def __init__(self, item_count: int, fp: float, band_size: int, fname: Optional[str] = None):
+            if band_size < 1:
+                raise ValueError("band_size must be positive")
             self.r = band_size
             self.fname = fname
             if fname is not None and os.path.exists(fname):
@@ -273,6 +275,8 @@ class MinHashLSHBloom:
         self.h = num_perm
         if params is not None:
             self.b, self.r = params
+            if self.r < 1:
+                raise ValueError("The number of rows in params must be positive")
             if self.b * self.r > num_perm:
                 raise ValueError(
                     "The product of b and r in params is "

@@ -34,6 +34,8 @@ _hash_range = 1 << 32
 
 # Target size of one CPU permutation matrix, excluding NumPy temporaries.
 _CPU_BLOCK_BYTES = 4 * 1024 * 1024
+# The same for a GPU, where larger blocks save transfers.
+_GPU_BLOCK_BYTES = 256 * 1024 * 1024
 
 # Permutation schemes.
 #
@@ -112,6 +114,28 @@ def _fmix(hv, width: int):
     return hv ^ (hv >> s3)
 
 
+def _check_scheme_consistency(known: Optional[str], minhash) -> Optional[str]:
+    """Check the permutation scheme of a MinHash given to an LSH index
+    against the scheme of the MinHash previously given to it, and return
+    the scheme the index should remember.
+
+    Hash values carry no trace of the scheme that produced them, so mixing
+    schemes in one index silently returns wrong results instead of failing;
+    this check makes it fail. Sketch types without a scheme attribute
+    (WeightedMinHash) are exempt.
+    """
+    scheme = getattr(minhash, "scheme", None)
+    if scheme is None:
+        return known
+    if known is None:
+        return scheme
+    if scheme != known:
+        raise ValueError(
+            "MinHash scheme %r does not match scheme %r of the MinHash previously given to this index" % (scheme, known)
+        )
+    return known
+
+
 def _hashfunc_key(minhash):
     """Return only comparable facts about the input hash, never the callable."""
     hashfunc = getattr(minhash, "hashfunc", None)
@@ -139,14 +163,9 @@ def _check_hashfunc(known, candidate):
 
 def _check_index_compatibility(index, minhash, *, learn=False):
     """Only inserts learn metadata. Older indexes may know just the scheme."""
-    scheme = getattr(minhash, "scheme", None)
-    if scheme is None:  # WeightedMinHash
+    if getattr(minhash, "scheme", None) is None:  # WeightedMinHash
         return
-    known = getattr(index, "_minhash_scheme", None)
-    if known is not None and known != scheme:
-        raise ValueError(
-            "MinHash scheme %r does not match scheme %r of the MinHash previously given to this index" % (scheme, known)
-        )
+    scheme = _check_scheme_consistency(getattr(index, "_minhash_scheme", None), minhash)
     key = _check_hashfunc(getattr(index, "_minhash_hashfunc", None), _hashfunc_key(minhash))
     if learn:
         index._minhash_scheme = scheme
@@ -498,7 +517,7 @@ class MinHash:
 
         Notes:
             - Hashing of input values always runs on CPU.
-            - CPU permutations are reduced in blocks to limit temporary memory.
+            - Permutations are reduced in blocks to limit temporary memory.
             - Permutation application + min-reduction may run on GPU
             depending on `gpu_mode`:
                 'disable' : CPU
@@ -538,25 +557,29 @@ class MinHash:
             b = chain((first,), values)
 
         if self._gpu_mode == "always" or (self._gpu_mode == "detect" and _gpu_available()):
-            hv_list = [self.hashfunc(value) for value in b]
-            if not hv_list:
-                return
-            if self._gpu_mode == "always" and not _gpu_available():
-                raise RuntimeError("GPU mode 'always' requested but CuPy/CUDA device is unavailable.")
-            self._ensure_gpu_caches()
-            if self.scheme == _SCHEME_LEGACY:
-                hv_gpu = cp.asarray(hv_list, dtype=cp.uint64).reshape(-1, 1)
-                phv_gpu = (hv_gpu * self._a_gpu + self._b_gpu) % cp.uint64(_mersenne_prime)
-                phv_gpu = cp.bitwise_and(phv_gpu, cp.uint64(_max_hash))
-            else:
-                # Validate and convert on CPU, then transfer to device.
-                hv_gpu = cp.asarray(self._hash_input_array(hv_list)).reshape(-1, 1)
-                hv_gpu = _fmix(hv_gpu, _SCHEME_WIDTHS[self.scheme])
-                phv_gpu = hv_gpu * self._a_gpu + self._b_gpu
-            base_gpu = cp.asarray(self.hashvalues)
-            # column-wise min without extra vstack
-            col_min = cp.minimum(base_gpu, cp.min(phv_gpu, axis=0))
-            self.hashvalues = cp.asnumpy(col_min).astype(_SCHEME_DTYPES[self.scheme], copy=False)
+            block_size = max(1, min(1_048_576, _GPU_BLOCK_BYTES // self.hashvalues.nbytes))
+            values = iter(b)
+            minima_gpu = None
+            while hv_list := [self.hashfunc(value) for value in islice(values, block_size)]:
+                if minima_gpu is None:
+                    if self._gpu_mode == "always" and not _gpu_available():
+                        raise RuntimeError("GPU mode 'always' requested but CuPy/CUDA device is unavailable.")
+                    self._ensure_gpu_caches()
+                    minima_gpu = cp.asarray(self.hashvalues)
+                if self.scheme == _SCHEME_LEGACY:
+                    hv_gpu = cp.asarray(hv_list, dtype=cp.uint64).reshape(-1, 1)
+                    phv_gpu = (hv_gpu * self._a_gpu + self._b_gpu) % cp.uint64(_mersenne_prime)
+                    phv_gpu = cp.bitwise_and(phv_gpu, cp.uint64(_max_hash))
+                else:
+                    # Validate and convert on CPU, then transfer to device.
+                    hv_gpu = cp.asarray(self._hash_input_array(hv_list)).reshape(-1, 1)
+                    hv_gpu = _fmix(hv_gpu, _SCHEME_WIDTHS[self.scheme])
+                    phv_gpu = hv_gpu * self._a_gpu + self._b_gpu
+                minima_gpu = cp.minimum(minima_gpu, cp.min(phv_gpu, axis=0))
+                del phv_gpu
+            # Keep the sketch unchanged if a later block fails.
+            if minima_gpu is not None:
+                self.hashvalues = cp.asnumpy(minima_gpu).astype(_SCHEME_DTYPES[self.scheme], copy=False)
             return
 
         # Bound both the permutation matrix and the list of Python hashes for narrow sketches.
@@ -839,6 +862,8 @@ class MinHash:
         # and always used the legacy scheme.
         state.setdefault("scheme", _SCHEME_LEGACY)
         state.setdefault("hashfunc_id", None)
+        # MinHash pickled before version 1.8.0 predates gpu_mode.
+        state.setdefault("_gpu_mode", "disable")
         self.__dict__.update(state)
         if self.scheme not in _VALID_SCHEMES:
             raise ValueError("scheme must be one of %s, got %r" % (", ".join(_VALID_SCHEMES), self.scheme))

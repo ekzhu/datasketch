@@ -200,7 +200,7 @@ from which you then take the top-k. For example:
     # millions of sets) referenced by keys, you can use them to compute
     # the exact Jaccard similarities of the returned sets to your query set.
     # You can also use MinHashes instead.
-    result = [(key, compute_jaccard(index_sets[key], query_set)
+    result = [(key, compute_jaccard(index_sets[key], query_set))
             for key in result]
 
     # Then you can take the final top-k.

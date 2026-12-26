@@ -3,6 +3,9 @@ from __future__ import annotations
 import copy
 import struct
 import warnings
+from collections.abc import Iterable
+from itertools import chain
+from numbers import Integral
 from typing import Callable, Optional
 
 import numpy as np
@@ -39,7 +42,7 @@ class HyperLogLog:
             an existing one.
         hashfunc (Callable): The hash function used by this MinHash.
             It takes the input passed to the `update` method and
-            returns an integer that can be encoded with 32 bits.
+            returns an unsigned integer that can be encoded with 32 bits.
             The default hash function is based on SHA1 from hashlib_.
             Pickling keeps a custom hash function, so it must be picklable
             itself, for example a module-level function rather than a lambda.
@@ -64,7 +67,7 @@ class HyperLogLog:
             return 0.697
         if p == 6:
             return 0.709
-        return 0.7213 / (1.0 + 1.079 / (1 << p))
+        return 0.7213 / (1.0 + 1.079 / (1 << int(p)))
 
     def __init__(
         self,
@@ -74,9 +77,11 @@ class HyperLogLog:
         hashobj: Optional[object] = None,  # Deprecated
     ):
         if reg is None:
-            self.p = p
-            self.m = 1 << p
-            self.reg = np.zeros((self.m,), dtype=np.int8)
+            if isinstance(p, bool) or not isinstance(p, Integral):
+                raise ValueError("p must be an integer in range [4 : 16]")
+            self.p = int(p)
+            alpha = self._get_alpha(self.p)
+            self.m = 1 << self.p
         else:
             # Check if the register has the correct type
             if not isinstance(reg, np.ndarray):
@@ -85,24 +90,27 @@ class HyperLogLog:
                 raise ValueError("The imported register must be a 1-dimensional array.")
             # We have to check if the imported register has the correct length.
             self.m = reg.size
+            if self.m == 0:
+                raise ValueError("The imported register has incorrect size. Expect a power of 2.")
             self.p = _bit_length(self.m) - 1
             if 1 << self.p != self.m:
-                raise ValueError(
-                    "The imported register has \
-                    incorrect size. Expect a power of 2."
-                )
-            # Generally we trust the user to import register that contains
-            # reasonable counter values, so we don't check for every values.
-            self.reg = reg
+                raise ValueError("The imported register has incorrect size. Expect a power of 2.")
+            alpha = self._get_alpha(self.p)
         # Check the hash function.
         if not callable(hashfunc):
             raise ValueError("The hashfunc must be a callable.")
         # Check for use of hashobj and issue warning.
         if hashobj is not None:
             warnings.warn("hashobj is deprecated, use hashfunc instead.", DeprecationWarning, stacklevel=2)
+        if reg is None:
+            self.reg = np.zeros((self.m,), dtype=np.int8)
+        else:
+            # Generally we trust the user to import register that contains
+            # reasonable counter values, so we don't check for every values.
+            self.reg = reg
         self.hashfunc = hashfunc
         # Common settings
-        self.alpha = self._get_alpha(self.p)
+        self.alpha = alpha
         self.max_rank = self._hash_range_bit - self.p
 
     def update(self, b) -> None:
@@ -145,6 +153,45 @@ class HyperLogLog:
         bits = hv >> self.p
         # Update the register
         self.reg[reg_index] = max(self.reg[reg_index], self._get_rank(bits))
+
+    def update_batch(self, b: Iterable) -> None:
+        """Update the HyperLogLog with new data values.
+        The values will be hashed using the hash function specified by
+        the `hashfunc` argument in the constructor.
+
+        Args:
+            b (Iterable): Values to be hashed using the hash function specified.
+
+        Example:
+            To update with an iterable of byte strings (using the default SHA1
+            hash function, which requires bytes as input):
+
+            .. code-block:: python
+
+                hll = HyperLogLog()
+                hll.update_batch([s.encode("utf-8") for s in ["value1", "value2"]])
+
+        """
+        values = iter(b)
+        try:
+            first = next(values)
+        except StopIteration:
+            return
+
+        hashfunc = self.hashfunc
+        mask = self.m - 1
+        p = self.p
+        get_rank = self._get_rank
+        # Stage register updates in a fixed-size O(m) Python list so a
+        # mid-stream hash or rank-overflow error leaves self.reg unchanged.
+        reg = self.reg.tolist()
+        for value in chain((first,), values):
+            hv = hashfunc(value)
+            reg_index = hv & mask
+            rank = get_rank(hv >> p)
+            if rank > reg[reg_index]:
+                reg[reg_index] = rank
+        self.reg[:] = reg
 
     def count(self) -> float:
         """Estimate the cardinality of the data values seen so far.
@@ -249,6 +296,14 @@ class HyperLogLog:
         )
 
     def _get_rank(self, bits):
+        if bits < 0:
+            # The bit length ignores the sign, so signed hash values never look
+            # like they have their top bit set: ranks of 1 are missing, and the
+            # estimate comes out twice as large.
+            raise ValueError(
+                "hashfunc returned a negative value, expecting an unsigned %d-bit integer. "
+                "Some hash functions are signed by default." % self._hash_range_bit
+            )
         rank = self.max_rank - _bit_length(bits) + 1
         if rank <= 0:
             raise ValueError(
@@ -298,22 +353,35 @@ class HyperLogLog:
                 "The buffer does not have enough space\
                     for holding this HyperLogLog."
             )
-        fmt = "B%dB" % self.m
-        struct.pack_into(fmt, buf, 0, self.p, *self.reg)
+        registers = self.reg.astype(np.uint8)
+        if np.any(registers > 127) or not np.array_equal(registers, self.reg):
+            raise ValueError("Register values must be in range [0, 127] for serialization")
+        # Copy the registers as one block. Format "B" would first turn each of
+        # them into a Python integer.
+        struct.pack_into("B%ds" % self.m, buf, 0, self.p, registers.tobytes())
+
+    @staticmethod
+    def _read_registers(buf, m: int) -> np.ndarray:
+        """Read the m registers that follow the precision in a serialized sketch."""
+        fmt, offset = "%ds" % m, struct.calcsize("B")
+        try:
+            data = struct.unpack_from(fmt, buf, offset)[0]
+        except TypeError:
+            data = struct.unpack_from(fmt, memoryview(buf), offset)[0]
+        # Copy, because an array on top of a bytes object is read-only.
+        registers = np.frombuffer(data, dtype=np.int8).copy()
+        if np.any(registers < 0):
+            raise ValueError("The buffer has register values out of range [0, 127]")
+        return registers
 
     @classmethod
     def deserialize(cls, buf):
-        size = struct.calcsize("B")
         try:
             p = struct.unpack_from("B", buf, 0)[0]
         except TypeError:
             p = struct.unpack_from("B", memoryview(buf), 0)[0]
         h = cls(p)
-        offset = size
-        try:
-            h.reg = np.array(struct.unpack_from("%dB" % h.m, buf, offset), dtype=np.int8)
-        except TypeError:
-            h.reg = np.array(struct.unpack_from("%dB" % h.m, memoryview(buf), offset), dtype=np.int8)
+        h.reg = cls._read_registers(buf, h.m)
         return h
 
     def __getstate__(self):
@@ -332,17 +400,12 @@ class HyperLogLog:
             buf, hashfunc = state
         else:
             buf, hashfunc = state, self._default_hashfunc
-        size = struct.calcsize("B")
         try:
             p = struct.unpack_from("B", buf, 0)[0]
         except TypeError:
             p = struct.unpack_from("B", memoryview(buf), 0)[0]
         self.__init__(p=p, hashfunc=hashfunc)
-        offset = size
-        try:
-            self.reg = np.array(struct.unpack_from("%dB" % self.m, buf, offset), dtype=np.int8)
-        except TypeError:
-            self.reg = np.array(struct.unpack_from("%dB" % self.m, memoryview(buf), offset), dtype=np.int8)
+        self.reg = self._read_registers(buf, self.m)
 
 
 class HyperLogLogPlusPlus(HyperLogLog):
@@ -363,7 +426,7 @@ class HyperLogLogPlusPlus(HyperLogLog):
             an existing one.
         hashfunc (Callable): The hash function used by this MinHash.
             It takes the input passed to the `update` method and
-            returns an integer that can be encoded with 64 bits.
+            returns an unsigned integer that can be encoded with 64 bits.
             The default hash function is based on SHA1 from hashlib_.
             Pickling keeps a custom hash function, so it must be picklable
             itself, for example a module-level function rather than a lambda.
