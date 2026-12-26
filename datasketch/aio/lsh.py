@@ -8,6 +8,7 @@ import asyncio
 import pickle
 from contextlib import AsyncExitStack
 from itertools import chain, islice
+from numbers import Integral
 from typing import Optional
 
 from datasketch.aio.storage import (
@@ -39,6 +40,14 @@ async def _gather_or_cancel(coros):
         raise
 
 
+def _reject_fixed_collection(storage_config):
+    if storage_config["type"] == "aiomongo" and "collection_name" in storage_config.get("mongo", {}):
+        raise ValueError(
+            "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
+            "Use collection_prefix instead."
+        )
+
+
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
@@ -48,7 +57,8 @@ class AsyncMinHashLSH:
     :type weights: tuple(float, float)
     :param tuple params: see :class:`datasketch.MinHashLSH`.
     :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
-        connection settings. Defaults to MongoDB on localhost.
+        connection settings. Defaults to MongoDB on localhost. Use
+        ``collection_prefix`` for MongoDB. A fixed ``collection_name`` is rejected.
     :param bool prepickle: Set to False to use raw byte keys. Enable pickling
         only when you trust all writers to the backend.
 
@@ -76,6 +86,7 @@ class AsyncMinHashLSH:
     ):
         if storage_config is None:
             storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+        _reject_fixed_collection(storage_config)
         self._storage_config = storage_config.copy()
         self._storage_config["basename"] = self._storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self._basename = self._storage_config["basename"]
@@ -157,6 +168,8 @@ class AsyncMinHashLSH:
 
     @batch_size.setter
     def batch_size(self, value):
+        if not isinstance(value, Integral) or value < 1:
+            raise ValueError("batch_size must be a positive integer")
         if self.keys is not None:
             self.keys.batch_size = value
         else:
@@ -168,6 +181,8 @@ class AsyncMinHashLSH:
         self._batch_size = value
 
     async def _create_storages(self):
+        # The caller can still change the nested settings until here.
+        _reject_fixed_collection(self._storage_config)
         if self._storage_config["type"] == "aioredis":
             name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
             fs = (

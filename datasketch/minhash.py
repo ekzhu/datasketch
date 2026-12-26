@@ -34,6 +34,8 @@ _hash_range = 1 << 32
 
 # Target size of one CPU permutation matrix, excluding NumPy temporaries.
 _CPU_BLOCK_BYTES = 4 * 1024 * 1024
+# The same for a GPU, where larger blocks save transfers.
+_GPU_BLOCK_BYTES = 256 * 1024 * 1024
 
 # Permutation schemes.
 #
@@ -470,7 +472,7 @@ class MinHash:
 
         Notes:
             - Hashing of input values always runs on CPU.
-            - CPU permutations are reduced in blocks to limit temporary memory.
+            - Permutations are reduced in blocks to limit temporary memory.
             - Permutation application + min-reduction may run on GPU
             depending on `gpu_mode`:
                 'disable' : CPU
@@ -510,25 +512,29 @@ class MinHash:
             b = chain((first,), values)
 
         if self._gpu_mode == "always" or (self._gpu_mode == "detect" and _gpu_available()):
-            hv_list = [self.hashfunc(value) for value in b]
-            if not hv_list:
-                return
-            if self._gpu_mode == "always" and not _gpu_available():
-                raise RuntimeError("GPU mode 'always' requested but CuPy/CUDA device is unavailable.")
-            self._ensure_gpu_caches()
-            if self.scheme == _SCHEME_LEGACY:
-                hv_gpu = cp.asarray(hv_list, dtype=cp.uint64).reshape(-1, 1)
-                phv_gpu = (hv_gpu * self._a_gpu + self._b_gpu) % cp.uint64(_mersenne_prime)
-                phv_gpu = cp.bitwise_and(phv_gpu, cp.uint64(_max_hash))
-            else:
-                # Validate and convert on CPU, then transfer to device.
-                hv_gpu = cp.asarray(self._hash_input_array(hv_list)).reshape(-1, 1)
-                hv_gpu = _fmix(hv_gpu, _SCHEME_WIDTHS[self.scheme])
-                phv_gpu = hv_gpu * self._a_gpu + self._b_gpu
-            base_gpu = cp.asarray(self.hashvalues)
-            # column-wise min without extra vstack
-            col_min = cp.minimum(base_gpu, cp.min(phv_gpu, axis=0))
-            self.hashvalues = cp.asnumpy(col_min).astype(_SCHEME_DTYPES[self.scheme], copy=False)
+            block_size = max(1, min(1_048_576, _GPU_BLOCK_BYTES // self.hashvalues.nbytes))
+            values = iter(b)
+            minima_gpu = None
+            while hv_list := [self.hashfunc(value) for value in islice(values, block_size)]:
+                if minima_gpu is None:
+                    if self._gpu_mode == "always" and not _gpu_available():
+                        raise RuntimeError("GPU mode 'always' requested but CuPy/CUDA device is unavailable.")
+                    self._ensure_gpu_caches()
+                    minima_gpu = cp.asarray(self.hashvalues)
+                if self.scheme == _SCHEME_LEGACY:
+                    hv_gpu = cp.asarray(hv_list, dtype=cp.uint64).reshape(-1, 1)
+                    phv_gpu = (hv_gpu * self._a_gpu + self._b_gpu) % cp.uint64(_mersenne_prime)
+                    phv_gpu = cp.bitwise_and(phv_gpu, cp.uint64(_max_hash))
+                else:
+                    # Validate and convert on CPU, then transfer to device.
+                    hv_gpu = cp.asarray(self._hash_input_array(hv_list)).reshape(-1, 1)
+                    hv_gpu = _fmix(hv_gpu, _SCHEME_WIDTHS[self.scheme])
+                    phv_gpu = hv_gpu * self._a_gpu + self._b_gpu
+                minima_gpu = cp.minimum(minima_gpu, cp.min(phv_gpu, axis=0))
+                del phv_gpu
+            # Keep the sketch unchanged if a later block fails.
+            if minima_gpu is not None:
+                self.hashvalues = cp.asnumpy(minima_gpu).astype(_SCHEME_DTYPES[self.scheme], copy=False)
             return
 
         # Bound both the permutation matrix and the list of Python hashes for narrow sketches.

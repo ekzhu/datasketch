@@ -414,13 +414,17 @@ cancels outstanding reads and raises the error before starting another batch.
 
 To rebuild a named index, finish all write sessions and stop other clients
 using that index before calling ``await lsh.clear()``. Clearing is not
-atomic. If it fails, retry before using the index again. Use separate
-MongoDB collections for each table, or non-overlapping Redis key prefixes.
-Clearing rejects a fixed MongoDB ``collection_name`` and Redis connections
-with ``decode_responses=True``.
+atomic. If it fails, retry before using the index again. For Redis, use
+non-overlapping key prefixes. Clearing rejects ``decode_responses=True``.
 
 MongoDB
 ~~~~~~~
+
+Each band and the keys need a MongoDB collection of their own. Set
+``collection_prefix`` to choose how their names start. A fixed ``collection_name``
+is rejected, because it would mix all records in one collection.
+If you used ``collection_name``, rebuild from the original sketches with
+``collection_prefix``. Verify the new index before retiring the old collection.
 
 Install ``datasketch[aio]`` and start MongoDB on localhost. The MongoDB
 backend expects byte keys by default. Use ``async with`` to close the
