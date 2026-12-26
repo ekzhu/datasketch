@@ -45,7 +45,11 @@
 </div>
         </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
               <ul class="current">
-<li class="toctree-l1 current"><a class="current reference internal" href="#">b-bit MinHash</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">b-bit MinHash</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#sketch-sizes">Sketch sizes</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#accuracy">Accuracy</a></li>
+</ul>
+</li>
 <li class="toctree-l1"><a class="reference internal" href="documentation.html">API Documentation</a></li>
 <li class="toctree-l1"><a class="reference internal" href="hyperloglog.html">HyperLogLog</a></li>
 <li class="toctree-l1"><a class="reference internal" href="hyperloglog.html#hyperloglog-plusplus">HyperLogLog++</a></li>
@@ -86,8 +90,9 @@
 <p><a class="reference external" href="http://research.microsoft.com/pubs/120078/wfc0398-liPS.pdf">b-bit MinHash</a>,
 by Ping Li and Arnd Christian König, reduces the storage of a MinHash by
 keeping only the lowest <code class="docutils literal notranslate"><span class="pre">b</span></code> bits of each minimum hash value. At
-<code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">1</span></code>, a 128-permutation sketch shrinks from 512 bytes of hash values
-to 16 bytes. The price is accuracy: dropping bits makes unrelated minimum
+<code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">1</span></code>, the hash values of a 128-permutation sketch pack into 16 bytes
+instead of 512; see <a class="reference internal" href="#b-bit-minhash-sizes"><span class="std std-ref">Sketch sizes</span></a> for the size of the whole
+sketch. The price is accuracy: dropping bits makes unrelated minimum
 values collide on their remaining bits, and the estimator corrects for
 those collisions at the cost of higher variance. The correction works
 best when the similarities you care about are high; use a larger <code class="docutils literal notranslate"><span class="pre">b</span></code>
@@ -116,19 +121,73 @@ cannot be used with the LSH indexes in this library. It only compares
 with another b-bit MinHash of the same <code class="docutils literal notranslate"><span class="pre">b</span></code>, seed, and permutation
 scheme. Convert a MinHash once it needs no further updates, for example
 right before pickling it for storage.</p>
+<section id="sketch-sizes">
+<span id="b-bit-minhash-sizes"></span><h2>Sketch sizes<a class="headerlink" href="#sketch-sizes" title="Link to this heading"></a></h2>
+<p>A 128-permutation sketch with the default <code class="docutils literal notranslate"><span class="pre">affine32</span></code> scheme has these
+sizes in bytes:</p>
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Sketch</p></th>
+<th class="head"><p>Packed hash values</p></th>
+<th class="head"><p>Serialized, <code class="docutils literal notranslate"><span class="pre">bytesize()</span></code></p></th>
+<th class="head"><p>Array in memory, <code class="docutils literal notranslate"><span class="pre">hashvalues.nbytes</span></code></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><a class="reference internal" href="documentation.html#datasketch.LeanMinHash" title="datasketch.LeanMinHash"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.LeanMinHash</span></code></a></p></td>
+<td><p>512</p></td>
+<td><p>528</p></td>
+<td><p>512</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">1</span></code></p></td>
+<td><p>16</p></td>
+<td><p>38</p></td>
+<td><p>512</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">2</span></code></p></td>
+<td><p>32</p></td>
+<td><p>54</p></td>
+<td><p>512</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">3</span></code></p></td>
+<td><p>64</p></td>
+<td><p>86</p></td>
+<td><p>512</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">4</span></code></p></td>
+<td><p>64</p></td>
+<td><p>86</p></td>
+<td><p>512</p></td>
+</tr>
+</tbody>
+</table>
+<ul class="simple">
+<li><p>The serialized size adds a header with the parameters to the packed hash
+values. Pickle adds the class name and its own framing on top.</p></li>
+<li><p>Hash values are packed in slots of 1, 2, 4, 8, 16 or 32 bits, so
+<code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">3</span></code> takes as much space as <code class="docutils literal notranslate"><span class="pre">b</span> <span class="pre">=</span> <span class="pre">4</span></code>.</p></li>
+<li><p>In memory, each hash value takes 4 bytes for every <code class="docutils literal notranslate"><span class="pre">b</span></code>. A b-bit MinHash
+saves space in storage and in transfer only.</p></li>
+</ul>
+</section>
+<section id="accuracy">
+<h2>Accuracy<a class="headerlink" href="#accuracy" title="Link to this heading"></a></h2>
 <p>The plot below shows the Jaccard estimates of 100 sketches of the same
 pair of sets, each sketch built with a different set of random hash
 functions, for three exact similarities. The runs of each estimator are
 sorted by their estimate, so the vertical span of a line shows the
 spread of that estimator and its crossing of the dashed line shows the
 median; the standard deviation of each estimator is printed in each
-panel. With 128 permutation functions, 2 and 3 bits already track the
-full MinHash closely, while 1 bit shows visibly higher variance.</p>
+panel. LeanMinHash gives the same estimates as the full MinHash. With 128
+permutation functions, 2 and 3 bits already track it closely, while 1 bit
+shows visibly higher variance. The legend repeats the serialized and array
+sizes.</p>
 <figure class="align-center">
 <img alt="b-bit MinHash accuracy" src="_images/b_bit_minhash_benchmark.png" />
 </figure>
 <p>You can reproduce this figure with
 <code class="docutils literal notranslate"><span class="pre">benchmark/sketches/b_bit_minhash_benchmark.py</span></code>.</p>
+</section>
 </section>
 
 
