@@ -307,6 +307,13 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
                 self.assertEqual(mg.minhash_many(X), expected)
                 self.assertEqual(mg.minhash_many(sp.sparse.csr_matrix(X)), expected)
 
+    def test_minhash_many_accepts_narrow_numpy_sample_size(self):
+        rows = np.ones((2, 3))
+        for dtype in (np.int8, np.uint8):
+            with self.subTest(dtype=dtype):
+                generator = WeightedMinHashGenerator(3, dtype(8))
+                self.assertEqual(generator.minhash_many(rows), [generator.minhash(row) for row in rows])
+
     def test_minhash_many_memory_does_not_grow_with_rows(self):
         mg = WeightedMinHashGenerator(100, 128)
         X = sp.sparse.csr_matrix(np.ones((2500, 100), dtype=np.float32))

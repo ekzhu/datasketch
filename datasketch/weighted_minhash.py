@@ -243,7 +243,8 @@ class WeightedMinHashGenerator:
         Note:
             This method yields the same :class:`WeightedMinHash` hash values
             as :meth:`minhash` for non-empty rows. The rows are hashed in
-            batches, so the temporary memory does not grow with their number.
+            batches to limit the size of the intermediate hash arrays. The
+            CSR copy and returned sketches still scale with the input.
 
         Args:
             X (Union[scipy.sparse.spmatrix, scipy.sparse.sparray, numpy.ndarray]): A 2D
@@ -302,7 +303,7 @@ class WeightedMinHashGenerator:
             return result
         _validate_nonnegative_weights(X.data)
 
-        max_batch_nnz = max(1, _BATCH_VALUES // self.sample_size)
+        max_batch_nnz = max(1, _BATCH_VALUES // int(self.sample_size))
         begin = 0
         while begin < X.shape[0]:
             # Take as many rows as fit into the batch, but at least one.
