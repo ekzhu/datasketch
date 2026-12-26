@@ -39,6 +39,22 @@ async def _gather_queries(coros):
         raise
 
 
+async def _open_storages(coros):
+    """Close the storages that opened when one of them fails."""
+    tasks = [asyncio.create_task(coro) for coro in coros]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        async with AsyncExitStack() as cleanup:
+            for storage in results:
+                if not isinstance(storage, BaseException):
+                    cleanup.push_async_callback(storage.close)
+        raise
+
+
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
@@ -189,8 +205,7 @@ class AsyncMinHashLSH:
             )
 
         fs = chain(fs, (async_ordered_storage(self._storage_config, name=name_ordered),))
-        storages = await asyncio.gather(*fs)
-        *self.hashtables, self.keys = storages
+        *self.hashtables, self.keys = await _open_storages(fs)
 
     async def init_storages(self):
         if self.keys is None:
