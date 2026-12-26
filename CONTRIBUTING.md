@@ -19,6 +19,15 @@ Add `--extra bloom` before `python` to include Bloom filter tests.
 Redis, MongoDB and Cassandra tests run in separate CI jobs. Use disposable
 databases if you run them locally. The tests can delete data.
 
+## Optional pre-commit hooks
+
+Run `uvx pre-commit install` once per clone to check staged files with Ruff,
+validate YAML and TOML, and catch leftover merge markers. The hooks leave
+your files unchanged.
+
+Run `uvx pre-commit run --all-files` to check the whole repository, or
+`uvx pre-commit uninstall` to remove the hook.
+
 ## Before opening a pull request
 
 - Keep the change focused. For a bug fix, add a test that fails on the old code.
