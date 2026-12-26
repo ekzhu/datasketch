@@ -635,6 +635,18 @@ class HNSW(MutableMapping):
                     layer[p] = pruned
                 saved_edges.setdefault((layer_idx, key), layer[key])
             self._repair_connections(key, new_point, ef)
+            # Link the new neighbors back to the moved point, as insert() does.
+            # Otherwise only its old neighbors can lead a search to it.
+            for layer_idx, layer in enumerate(self._graphs):
+                if key not in layer:
+                    break
+                layer_m = self._m if layer is not self._graphs[0] else self._m0
+                for neighbor_key, dist in layer[key].items():
+                    old_edges = layer[neighbor_key]
+                    candidates = [(d, p) for p, d in old_edges.items() if p != key] + [(dist, key)]
+                    updated_edges = {p: d for d, p in self._heuristic_prune(candidates, layer_m)}
+                    saved_edges.setdefault((layer_idx, neighbor_key), old_edges)
+                    layer[neighbor_key] = updated_edges
         except BaseException:
             self._nodes[key].point = old_point
             for (layer_idx, node_key), edges in saved_edges.items():

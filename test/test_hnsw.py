@@ -40,6 +40,51 @@ def test_query_returns_k_neighbors_above_ef_construction(k):
 
 
 @pytest.mark.parametrize("reversed_edges", [False, True])
+def test_moved_points_stay_reachable(reversed_edges):
+    random = np.random.RandomState(0)
+    index = HNSW(l2_distance, m=6, ef_construction=40, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(random.rand(200, 4))))
+    points = random.rand(200, 4)
+    index.update(dict(enumerate(points)))
+
+    found = 0
+    for query in random.rand(50, 4):
+        expected = np.argsort(np.linalg.norm(points - query, axis=1))[:10].tolist()
+        found += len(set(expected) & {key for key, _ in index.query(query, k=10)})
+    assert found / 500 > 0.95
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_update_failing_at_any_distance_call_leaves_index_unchanged(reversed_edges):
+    calls_left = [None]
+
+    def flaky_distance(x, y):
+        if calls_left[0] is not None:
+            if calls_left[0] == 0:
+                raise RuntimeError("distance failure mid-update")
+            calls_left[0] -= 1
+        return l2_distance(x, y)
+
+    index = HNSW(flaky_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(np.random.RandomState(0).rand(12, 2))))
+    before = index.copy()
+
+    failures = 0
+    while True:
+        calls_left[0] = failures
+        try:
+            index.insert(3, np.array([2.0, 2.0]))
+        except RuntimeError:
+            calls_left[0] = None
+            assert index == before
+            failures += 1
+        else:
+            break
+    assert failures > 0
+    assert index != before
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
 @pytest.mark.parametrize("initial_state", ["empty", "populated", "cleared"])
 def test_copy_preserves_reversed_edges_when_inserting(reversed_edges, initial_state):
     original = HNSW(l2_distance, reversed_edges=reversed_edges, seed=42)
