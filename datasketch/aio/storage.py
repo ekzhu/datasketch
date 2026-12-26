@@ -36,11 +36,11 @@ except ImportError:
     ReturnDocument = None
 
 try:
-    import redis
-
-    if redis.__version__ < "4.2.0rc1":
-        raise ImportError("Can't use AsyncMinHashLSH module. Redis version should be >=4.2.0rc1")
     import redis.asyncio as redis
+
+    # Redis.aclose() was added in redis-py 5.0.1.
+    if not hasattr(redis.Redis, "aclose"):
+        redis = None
 except ImportError:
     redis = None
 
@@ -59,7 +59,7 @@ async def async_ordered_storage(config, name=None):
         return AsyncMongoListStorage(config, name=name)
     if tp == "aioredis":
         if redis is None:
-            raise RuntimeError("redis is not installed")
+            raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
         return AsyncRedisListStorage(config, name=name)
     raise ValueError('Unknown config ["type"]')
 
@@ -72,7 +72,7 @@ async def async_unordered_storage(config, name=None):
         return AsyncMongoSetStorage(config, name=name)
     if tp == "aioredis":
         if redis is None:
-            raise RuntimeError("redis is not installed")
+            raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
         return AsyncRedisSetStorage(config, name=name)
     raise ValueError('Unknown config ["type"]')
 
@@ -504,11 +504,11 @@ if redis is not None and RedisStorage is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                await self._buffer.srem(redis_key, val)
+                await self._buffer.eval(self._REMOVE_SET_VALUE, 2, redis_key, self._name, val, key)
             else:
                 await self._redis.srem(redis_key, val)
                 if not await self._redis.exists(redis_key):  # type: ignore
-                    await self._redis.hdel(self._name, redis_key)  # type: ignore
+                    await self._redis.hdel(self._name, key)  # type: ignore
 
         async def _insert(self, r, key, *values):
             redis_key = self.redis_key(key)

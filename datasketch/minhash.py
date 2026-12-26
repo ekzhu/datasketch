@@ -275,8 +275,10 @@ class MinHash:
         elif scheme not in _VALID_SCHEMES:
             raise ValueError("scheme must be one of %s, got %r" % (", ".join(_VALID_SCHEMES), scheme))
         self.scheme = scheme
+        parsed_hashvalues = None
         if hashvalues is not None:
-            num_perm = len(hashvalues)
+            parsed_hashvalues = self._parse_hashvalues(hashvalues)
+            num_perm = len(parsed_hashvalues)
         if num_perm < 1:
             raise ValueError("num_perm must be positive")
         if num_perm > _hash_range:
@@ -298,8 +300,8 @@ class MinHash:
         if hashobj is not None:
             warnings.warn("hashobj is deprecated, use hashfunc instead.", DeprecationWarning, stacklevel=2)
         # Initialize hash values
-        if hashvalues is not None:
-            self.hashvalues = self._parse_hashvalues(hashvalues)
+        if parsed_hashvalues is not None:
+            self.hashvalues = parsed_hashvalues
         else:
             self.hashvalues = self._init_hashvalues(num_perm)
         # Initialize permutation function parameters
@@ -376,8 +378,12 @@ class MinHash:
 
     def _parse_hashvalues(self, hashvalues) -> np.ndarray:
         if self.scheme == _SCHEME_LEGACY:
-            return np.array(hashvalues, dtype=np.uint64)
-        return self._to_scheme_array(hashvalues, "hash values")
+            parsed = np.array(hashvalues, dtype=np.uint64)
+        else:
+            parsed = self._to_scheme_array(hashvalues, "hash values")
+        if parsed.ndim != 1:
+            raise ValueError("hashvalues must be a 1-dimensional array")
+        return parsed
 
     def _parse_permutations(self, permutations):
         if self.scheme == _SCHEME_LEGACY:
@@ -798,6 +804,9 @@ class MinHash:
         # and always used the legacy scheme.
         state.setdefault("scheme", _SCHEME_LEGACY)
         self.__dict__.update(state)
+        if self.scheme not in _VALID_SCHEMES:
+            raise ValueError("scheme must be one of %s, got %r" % (", ".join(_VALID_SCHEMES), self.scheme))
+        self.hashvalues = self._parse_hashvalues(self.hashvalues)
         # After unpickling we remain on CPU until update_batch decides backend.
 
     # Caches will be recreated on first GPU use via _ensure_gpu_caches().
