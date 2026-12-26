@@ -235,7 +235,7 @@ class MinHashLSHEnsemble:
         for i, (lower, upper) in enumerate(partitions):
             self.lowers[i], self.uppers[i] = lower, upper
         # Insert into partitions.
-        entries.sort(key=lambda e: e[2])
+        entries = sorted(entries, key=lambda e: e[2])
         curr_part = 0
         for key, minhash, size in entries:
             u = self.uppers[curr_part]
