@@ -1,0 +1,2 @@
+# Unrendered links in the templates, such as href="{{ url }}"
+docs/_templates/.*%7B%7B

@@ -42,7 +42,7 @@ class HyperLogLog:
             an existing one.
         hashfunc (Callable): The hash function used by this MinHash.
             It takes the input passed to the `update` method and
-            returns an integer that can be encoded with 32 bits.
+            returns an unsigned integer that can be encoded with 32 bits.
             The default hash function is based on SHA1 from hashlib_.
             Pickling keeps a custom hash function, so it must be picklable
             itself, for example a module-level function rather than a lambda.
@@ -296,6 +296,14 @@ class HyperLogLog:
         )
 
     def _get_rank(self, bits):
+        if bits < 0:
+            # The bit length ignores the sign, so signed hash values never look
+            # like they have their top bit set: ranks of 1 are missing, and the
+            # estimate comes out twice as large.
+            raise ValueError(
+                "hashfunc returned a negative value, expecting an unsigned %d-bit integer. "
+                "Some hash functions are signed by default." % self._hash_range_bit
+            )
         rank = self.max_rank - _bit_length(bits) + 1
         if rank <= 0:
             raise ValueError(
@@ -345,22 +353,35 @@ class HyperLogLog:
                 "The buffer does not have enough space\
                     for holding this HyperLogLog."
             )
-        fmt = "B%dB" % self.m
-        struct.pack_into(fmt, buf, 0, self.p, *self.reg)
+        registers = self.reg.astype(np.uint8)
+        if np.any(registers > 127) or not np.array_equal(registers, self.reg):
+            raise ValueError("Register values must be in range [0, 127] for serialization")
+        # Copy the registers as one block. Format "B" would first turn each of
+        # them into a Python integer.
+        struct.pack_into("B%ds" % self.m, buf, 0, self.p, registers.tobytes())
+
+    @staticmethod
+    def _read_registers(buf, m: int) -> np.ndarray:
+        """Read the m registers that follow the precision in a serialized sketch."""
+        fmt, offset = "%ds" % m, struct.calcsize("B")
+        try:
+            data = struct.unpack_from(fmt, buf, offset)[0]
+        except TypeError:
+            data = struct.unpack_from(fmt, memoryview(buf), offset)[0]
+        # Copy, because an array on top of a bytes object is read-only.
+        registers = np.frombuffer(data, dtype=np.int8).copy()
+        if np.any(registers < 0):
+            raise ValueError("The buffer has register values out of range [0, 127]")
+        return registers
 
     @classmethod
     def deserialize(cls, buf):
-        size = struct.calcsize("B")
         try:
             p = struct.unpack_from("B", buf, 0)[0]
         except TypeError:
             p = struct.unpack_from("B", memoryview(buf), 0)[0]
         h = cls(p)
-        offset = size
-        try:
-            h.reg = np.array(struct.unpack_from("%dB" % h.m, buf, offset), dtype=np.int8)
-        except TypeError:
-            h.reg = np.array(struct.unpack_from("%dB" % h.m, memoryview(buf), offset), dtype=np.int8)
+        h.reg = cls._read_registers(buf, h.m)
         return h
 
     def __getstate__(self):
@@ -379,17 +400,12 @@ class HyperLogLog:
             buf, hashfunc = state
         else:
             buf, hashfunc = state, self._default_hashfunc
-        size = struct.calcsize("B")
         try:
             p = struct.unpack_from("B", buf, 0)[0]
         except TypeError:
             p = struct.unpack_from("B", memoryview(buf), 0)[0]
         self.__init__(p=p, hashfunc=hashfunc)
-        offset = size
-        try:
-            self.reg = np.array(struct.unpack_from("%dB" % self.m, buf, offset), dtype=np.int8)
-        except TypeError:
-            self.reg = np.array(struct.unpack_from("%dB" % self.m, memoryview(buf), offset), dtype=np.int8)
+        self.reg = self._read_registers(buf, self.m)
 
 
 class HyperLogLogPlusPlus(HyperLogLog):
@@ -410,7 +426,7 @@ class HyperLogLogPlusPlus(HyperLogLog):
             an existing one.
         hashfunc (Callable): The hash function used by this MinHash.
             It takes the input passed to the `update` method and
-            returns an integer that can be encoded with 64 bits.
+            returns an unsigned integer that can be encoded with 64 bits.
             The default hash function is based on SHA1 from hashlib_.
             Pickling keeps a custom hash function, so it must be picklable
             itself, for example a module-level function rather than a lambda.

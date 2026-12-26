@@ -23,5 +23,14 @@ class TestMakeSets(unittest.TestCase):
                 self.assertAlmostEqual(benchmark.exact_jaccard(a, b), expected)
 
 
+class TestSketchSizes(unittest.TestCase):
+    def test_serialized_and_array_bytes(self):
+        # docs/b-bit-minhash.rst shows these numbers.
+        self.assertEqual(
+            benchmark.sketch_sizes(128, [1, 2, 3, 4]),
+            {"lean": (528, 512), 1: (38, 512), 2: (54, 512), 3: (86, 512), 4: (86, 512)},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

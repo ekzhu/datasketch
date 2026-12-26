@@ -426,6 +426,13 @@ is rejected, because it would mix all records in one collection.
 If you used ``collection_name``, rebuild from the original sketches with
 ``collection_prefix``. Verify the new index before retiring the old collection.
 
+The ``aiomongo`` backend uses PyMongo Async (version 4.13 or newer).
+You can reopen indexes created with Motor using the same database and
+collection names. The document layout is unchanged. Remove ``io_loop``
+from ``mongo["args"]`` before opening the index. PyMongo Async uses the
+running event loop and raises ``pymongo.errors.ConfigurationError`` if
+you pass ``io_loop``.
+
 Install ``datasketch[aio]`` and start MongoDB on localhost. The MongoDB
 backend expects byte keys by default. Use ``async with`` to close the
 index even if a query raises an exception.
