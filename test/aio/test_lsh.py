@@ -511,6 +511,30 @@ class TestAsyncMinHashLSH:
             for key in keys_left:
                 assert await lsh.has_key(key)
 
+    @pytest.mark.parametrize("prepickle", [False, True])
+    async def test_delete_session_shared_buckets(self, storage_config, prepickle):
+        sketch = MinHash(num_perm=8)
+        sketch.update(b"apple")
+        async with AsyncMinHashLSH(
+            storage_config=storage_config, num_perm=8, params=(2, 4), prepickle=prepickle
+        ) as lsh:
+            for key in (b"a", b"b", b"c"):
+                await lsh.insert(key, sketch)
+
+            async with lsh.delete_session() as session:
+                await session.remove(b"a")
+            assert set(await lsh.query(sketch)) == {b"b", b"c"}
+            assert all(list(counts.values()) == [2] for counts in await lsh.get_counts())
+
+            async with lsh.delete_session() as session:
+                await asyncio.gather(session.remove(b"b"), session.remove(b"c"))
+            assert not await lsh.query(sketch)
+            assert await lsh.get_counts() == [{}, {}]
+            assert await lsh.is_empty()
+
+            await lsh.insert(b"a", sketch)
+            assert await lsh.query(sketch) == [b"a"]
+
     async def test_count(self, storage_config):
         async with AsyncMinHashLSH(storage_config=storage_config, num_perm=16) as lsh:
             assert await lsh.count() == 0
@@ -874,6 +898,35 @@ class TestAsyncMinHashLSHWithPrepickle:
 
             # Bypass still works with string keys.
             await lsh.insert("k", m, check_duplication=False)
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+@pytest.mark.parametrize("transaction", [False, True])
+async def test_redis_set_storage_buffered_reinsertion(transaction):
+    from datasketch.aio.storage import async_unordered_storage
+
+    config = {**STORAGE_CONFIG_REDIS, "redis_buffer": {"transaction": transaction}}
+    storage = await async_unordered_storage(config, name=b"async_lsh_test_set")
+    bucket = b"\x00\xff"
+    try:
+        await storage.insert(bucket, b"old")
+        await storage.remove_val(bucket, b"old", buffer=True)
+        await storage.insert(bucket, b"new", buffer=True)
+        await storage.empty_buffer()
+        assert await storage.has_key(bucket)
+        assert await storage.get(bucket) == {b"new"}
+
+        await storage.remove_val(bucket, b"new", buffer=True)
+        await storage.empty_buffer()
+        assert not await storage.has_key(bucket)
+        assert await storage.keys() == []
+
+        await storage.insert(bucket, b"last")
+        await storage.remove_val(bucket, b"last")
+        assert not await storage.has_key(bucket)
+    finally:
+        await storage.close()
+        await _clear_redis()
 
 
 @pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
