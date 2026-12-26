@@ -214,20 +214,19 @@ class LeanMinHash(MinHash):
         This is preferred over using `pickle`_ if the serialized lean MinHash needs
         to be used by another program in a different programming language.
 
-        The serialization schema for the ``"legacy"`` scheme (identical to
-        versions before 2.0.0):
-            1. The first 8 bytes is the seed integer
-            2. The next 4 bytes is the number of hash values
-            3. The rest is the serialized hash values, each uses 4 bytes
+        The ``"legacy"`` scheme uses the same layout as versions before 2.0.0.
 
-        The serialization schema for the affine schemes:
-            1. The first 8 bytes is the seed integer
-            2. The next 4 bytes is the **negated** number of hash values
-               (a negative value marks the post-2.0.0 format)
-            3. The next byte is the scheme code (1 for ``"affine32"``,
-               2 for ``"affine64"``)
-            4. The rest is the serialized hash values, each uses 4 bytes
-               for ``"affine32"`` and 8 bytes for ``"affine64"``
+        1. Seed (8 bytes).
+        2. Number of hash values (4 bytes).
+        3. Hash values (4 bytes each).
+
+        The affine schemes use a negative count to distinguish the new format.
+
+        1. Seed (8 bytes).
+        2. **Negated** number of hash values (4 bytes).
+        3. Scheme code (1 byte, 1 for ``"affine32"`` or 2 for ``"affine64"``).
+        4. Hash values (4 bytes each for ``"affine32"`` or 8 bytes each for
+           ``"affine64"``).
 
         Example:
             To serialize a single lean MinHash into a `bytearray`_ buffer.
