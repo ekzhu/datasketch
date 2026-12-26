@@ -70,6 +70,10 @@ useful in parallel processing:
     # This merges the lsh1 with lsh2.
     lsh1.merge(lsh2)
 
+Use ``lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered write sessions before checking the count.
+
 MinHash LSH does not support top-k queries -- see
 :ref:`minhash_lsh_forest` for that. And if your goal is finding sets
 with high *intersection* with the query rather than high Jaccard
@@ -373,8 +377,8 @@ first creating the LSH. For example:
         }
     )
      
-     # For Cassandra.
-     lsh = MinHashLSH(
+    # For Cassandra.
+    lsh = MinHashLSH(
         threshold=0.5, num_perm=128, storage_config={
             'type': 'cassandra',
             'basename': b'unique_name',
@@ -417,7 +421,11 @@ in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
 for clustering tasks,
 and maximize the throughput of your service.
 
-We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
+We currently provide asynchronous MongoDB storage (*PyMongo Async*, pymongo 4.13 or newer) and Redis storage.
+
+Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
+list per sketch in input order. This limits concurrent queries to ten.
+Each query still reads its bands concurrently.
 
 For sharing across different Python
 processes see :ref:`minhash_lsh_at_scale`.
@@ -425,8 +433,19 @@ processes see :ref:`minhash_lsh_at_scale`.
 Use ``await lsh.clear()`` to empty a named index before rebuilding it.
 Finish all sessions and stop other clients using the same basename first.
 Clearing is not atomic. Retry an interrupted clear before resuming use.
-Use dedicated MongoDB collections for each table. A fixed ``collection_name``
-cannot isolate indexes and is rejected by this operation.
+
+Each band and the keys need a MongoDB collection of their own. Set
+``collection_prefix`` to choose how their names start. A fixed ``collection_name``
+is rejected, because it would mix all records in one collection.
+An index that was written with ``collection_name`` cannot be converted. Insert the
+original sketches into a new index with ``collection_prefix``, then drop the old collection.
+
+The ``aiomongo`` backend uses PyMongo Async (``pymongo`` 4.13 or newer) instead of
+Motor. Existing indexes written with Motor keep the same database, collection names,
+and document layout and can be reopened directly. When migrating from Motor, remove
+the Motor-specific ``io_loop`` option from ``mongo["args"]`` if set: PyMongo Async
+uses the running event loop automatically and raises
+``pymongo.errors.ConfigurationError`` for ``io_loop``.
 
 The Asynchronous MongoDB storage option can be configured using:
 
@@ -565,6 +584,7 @@ To bulk-remove keys with an asynchronous delete session:
                 await asyncio.gather(*fs)
 
 For `AsyncMinHashLSH` with redis, put your redis configurations in the storage config under the key `redis`.
+This backend requires redis-py 5.0.1 or newer.
 
 .. code:: python
 

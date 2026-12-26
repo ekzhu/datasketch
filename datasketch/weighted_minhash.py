@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import collections.abc
 import copy
+from itertools import pairwise
 from typing import TYPE_CHECKING, Optional, TypeAlias, Union
 
 import numpy as np
@@ -15,6 +16,10 @@ else:
     # still subclass spmatrix there), so fall back to spmatrix for get_type_hints().
     _SparseArray = getattr(sparse, "sparray", sparse.spmatrix)
 
+# Number of values (samples x weights) that are hashed at once. The temporary
+# arrays then have 256 KiB each and stay in the CPU cache.
+_BLOCK_VALUES = 1 << 16
+
 
 def _validate_nonnegative_weights(values: np.ndarray) -> None:
     """Ensure all input weights are finite and non-negative."""
@@ -22,6 +27,11 @@ def _validate_nonnegative_weights(values: np.ndarray) -> None:
         raise ValueError("Input weights must be finite")
     if np.any(values < 0):
         raise ValueError("Input weights must be non-negative")
+
+
+# Number of values (samples x nonzero weights) that minhash_many() hashes at once.
+# It holds a few float32 arrays of this size, 16 MiB each.
+_BATCH_VALUES = 1 << 22
 
 
 def _narrows_to_float32(values: np.ndarray | sp.sparse.spmatrix | _SparseArray) -> bool:
@@ -167,9 +177,11 @@ class WeightedMinHashGenerator:
             return self._minhash_sparse(v)
         if not isinstance(v, collections.abc.Sized):
             raise TypeError("Input vector must be sized")
-        if not len(v) == self.dim:
-            raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
         v = np.asarray(v)
+        if v.ndim != 1:
+            raise ValueError("Input must be a one-dimensional dense vector")
+        if len(v) != self.dim:
+            raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
         if _narrows_to_float32(v):
             _validate_nonnegative_weights(v)
         v = v.astype(np.float32)
@@ -177,8 +189,10 @@ class WeightedMinHashGenerator:
         vzeros = v == 0
         if vzeros.all():
             raise ValueError("Input is all zeros")
-        v[vzeros] = np.nan
-        vlog = np.log(v)
+        # The log weight of a zero is -inf, which makes its ln_a +inf. It is
+        # never the minimum, because at least one weight is not zero.
+        with np.errstate(divide="ignore"):
+            vlog = np.log(v)
         return self._hash_from_log(vlog, self.rs, self.betas, self.ln_cs)
 
     def _minhash_sparse(self, v) -> WeightedMinHash:
@@ -214,14 +228,18 @@ class WeightedMinHashGenerator:
         ln_cs: np.ndarray,
         cidx: Optional[np.ndarray] = None,
     ) -> WeightedMinHash:
-        hashvalues = np.zeros((self.sample_size, 2), dtype=int)
-        for i in range(self.sample_size):
-            t = np.floor((vlog / rs[i]) + betas[i])
-            ln_y = (t - betas[i]) * rs[i]
-            ln_a = ln_cs[i] - ln_y - rs[i]
-            k = np.nanargmin(ln_a)
-            hashvalues[i][0] = int(cidx[k]) if cidx is not None else k
-            hashvalues[i][1] = int(t[k])
+        hashvalues = np.empty((self.sample_size, 2), dtype=int)
+        # Many samples of a short vector fit in one block. A long vector gets
+        # one sample per block, so the temporary arrays stay small.
+        block_size = max(1, _BLOCK_VALUES // len(vlog))
+        for start in range(0, self.sample_size, block_size):
+            block = slice(start, start + block_size)
+            t = np.floor(vlog / rs[block] + betas[block])
+            ln_y = (t - betas[block]) * rs[block]
+            ln_a = ln_cs[block] - ln_y - rs[block]
+            k = np.argmin(ln_a, axis=1)
+            hashvalues[block, 0] = k if cidx is None else cidx[k]
+            hashvalues[block, 1] = t[np.arange(len(k)), k]
         return WeightedMinHash(self.seed, hashvalues)
 
     def minhash_many(
@@ -234,7 +252,9 @@ class WeightedMinHashGenerator:
 
         Note:
             This method yields the same :class:`WeightedMinHash` hash values
-            as :meth:`minhash` for non-empty rows.
+            as :meth:`minhash` for non-empty rows. The rows are hashed in
+            batches to limit the size of the intermediate hash arrays. The
+            CSR copy and returned sketches still scale with the input.
 
         Args:
             X (Union[scipy.sparse.spmatrix, scipy.sparse.sparray, numpy.ndarray]): A 2D
@@ -293,19 +313,35 @@ class WeightedMinHashGenerator:
             return result
         _validate_nonnegative_weights(X.data)
 
+        max_batch_nnz = max(1, _BATCH_VALUES // int(self.sample_size))
+        begin = 0
+        while begin < X.shape[0]:
+            # Take as many rows as fit into the batch, but at least one.
+            max_indptr = int(X.indptr[begin]) + max_batch_nnz
+            end = max(begin + 1, int(np.searchsorted(X.indptr, max_indptr, side="right")) - 1)
+            result[begin:end] = self._minhash_rows(X, begin, end)
+            begin = end
+        return result
+
+    def _minhash_rows(self, X, begin: int, end: int) -> list[Union[WeightedMinHash, None]]:
+        """Hash the rows from ``begin`` up to ``end`` of a CSR matrix without explicit zeros."""
         # Gather only the columns in this batch and broadcast log weights
         # across the samples instead of repeating the data for each sample.
-        cidx = X.indices
+        batch = slice(X.indptr[begin], X.indptr[end])
+        cidx = X.indices[batch]
         rs_cidx = self.rs[:, cidx]
         betas_cidx = self.betas[:, cidx]
-        log_data = np.log(X.data)
+        log_data = np.log(X.data[batch])
         t = np.floor(log_data / rs_cidx + betas_cidx)
         ln_y = (t - betas_cidx) * rs_cidx
         ln_a = self.ln_cs[:, cidx] - ln_y - rs_cidx
 
+        result: list[Union[WeightedMinHash, None]] = []
         samples = np.arange(self.sample_size)
-        for it_doc, (doc_begin, doc_end) in enumerate(zip(X.indptr[:-1], X.indptr[1:])):
+        indptr = X.indptr[begin : end + 1] - X.indptr[begin]
+        for doc_begin, doc_end in pairwise(indptr):
             if doc_begin == doc_end:
+                result.append(None)
                 continue
 
             doc_argmin = np.argmin(ln_a[:, doc_begin:doc_end], axis=1)
@@ -313,6 +349,5 @@ class WeightedMinHashGenerator:
             hashvalues = np.empty((self.sample_size, 2), dtype=int)
             hashvalues[:, 0] = cidx[positions]
             hashvalues[:, 1] = t[samples, positions]
-            result[it_doc] = WeightedMinHash(self.seed, hashvalues)
-
+            result.append(WeightedMinHash(self.seed, hashvalues))
         return result

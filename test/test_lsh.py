@@ -1,17 +1,40 @@
+import base64
 import os
 import pickle
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import mockredis
 import numpy as np
 
 from datasketch.lsh import MinHashLSH
 from datasketch.minhash import MinHash
-from datasketch.storage import ordered_storage
+from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
 
 DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
+
+# Pickled with version 2.1.0: x holds key "a" (sketch of b"a"), y holds keys "a" and "b" (sketch of b"b").
+# After x.merge(y), index.merge(x) stored both sketches of "a", but only the buckets of the first one.
+MERGED_INDEX_2_1_0 = (
+    b"gASVIgIAAAAAAACMDmRhdGFza2V0Y2gubHNolIwKTWluSGFzaExTSJSTlCmBlH2UKIwMX2J1ZmZlcl9zaXpllE1Qw4wBaJRLBIwBYpRLAowBcpRL"
+    b"AowJcHJlcGlja2xllImME19yZXF1aXJlX2J5dGVzX2tleXOUiYwIaGFzaGZ1bmOUTowCX0iUjAhidWlsdGluc5SMB2dldGF0dHKUk5RoA4wJX2J5"
+    b"dGVzd2FwlIaUUpSMCmhhc2h0YWJsZXOUXZQojBJkYXRhc2tldGNoLnN0b3JhZ2WUjA5EaWN0U2V0U3RvcmFnZZSTlCmBlH2UjAVfZGljdJSMC2Nv"
+    b"bGxlY3Rpb25zlIwLZGVmYXVsdGRpY3SUk5SMCGJ1aWx0aW5zlIwDc2V0lJOUhZRSlChDCJWJVqB+w/rOlI+UKIwBYZSQQwhY3POfIH6+qZSPlCho"
+    b"B5B1c2JoFymBlH2UaBpoHWgghZRSlChDCAq4klZodKB4lI+UKGglkEMIXDXxq2qZZmWUj5QoaAeQdXNiZYwKaGFzaHJhbmdlc5RdlChLAEsChpRL"
+    b"AksEhpRljARrZXlzlGgVjA9EaWN0TGlzdFN0b3JhZ2WUk5QpgZR9lGgaaB1oHowEbGlzdJSTlIWUUpQoaCVdlChoI2gsQwhY3POfIH6+qZRDCFw1"
+    b"8atqmWZllGVoB12UKGgmaC5ldXNijA9fbWluaGFzaF9zY2hlbWWUjAhhZmZpbmUzMpR1Yi4="
+)
+
+# Pickled with version 1.7.0: MinHashLSH(num_perm=4, params=(2, 2)) with key "a" (sketch of b"a").
+INDEX_1_7_0 = (
+    b"gASVuQEAAAAAAACMDmRhdGFza2V0Y2gubHNolIwKTWluSGFzaExTSJSTlCmBlH2UKIwMX2J1ZmZlcl9zaXpllE1Qw4wBaJRLBIwBYpRLAowBcpRLAowJ"
+    b"cHJlcGlja2xllImMCGhhc2hmdW5jlE6MAl9IlIwIYnVpbHRpbnOUjAdnZXRhdHRylJOUaAOMCV9ieXRlc3dhcJSGlFKUjApoYXNodGFibGVzlF2UKIwS"
+    b"ZGF0YXNrZXRjaC5zdG9yYWdllIwORGljdFNldFN0b3JhZ2WUk5QpgZR9lIwFX2RpY3SUjAtjb2xsZWN0aW9uc5SMC2RlZmF1bHRkaWN0lJOUjAhidWls"
+    b"dGluc5SMA3NldJSTlIWUUpRDEAAAAAARvUPTAAAAAIiBnsKUj5QojAFhlJBzc2JoFimBlH2UaBloHGgfhZRSlEMQAAAAAHgFXo0AAAAAda/LsZSPlCho"
+    b"JJBzc2JljApoYXNocmFuZ2VzlF2UKEsASwKGlEsCSwSGlGWMBGtleXOUaBSMD0RpY3RMaXN0U3RvcmFnZZSTlCmBlH2UaBloHGgdjARsaXN0lJOUhZRS"
+    b"lGgkXZQoaCJoKWVzc2J1Yi4="
+)
 
 
 def fake_redis(**kwargs):
@@ -34,6 +57,39 @@ class TestMinHashLSH(unittest.TestCase):
         for params in [(2, 0), (2, -1), (8, -1)]:
             with self.subTest(params=params), self.assertRaisesRegex(ValueError, "rows"):
                 MinHashLSH(num_perm=16, params=params)
+
+    def test_buffer_size_and_sessions_reject_invalid_values(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 4))
+        storages = [lsh.keys, *lsh.hashtables]
+        default = lsh.buffer_size
+        for storage in storages:
+            storage.buffer_size = 7
+
+        invalid_sizes = (0, -1, 1.5, float("nan"), float("inf"), True, False, "10", None)
+        for size in invalid_sizes:
+            with self.subTest(target="setter", size=size):
+                with self.assertRaisesRegex(ValueError, "buffer_size must be a positive integer"):
+                    lsh.buffer_size = size
+                self.assertEqual(lsh.buffer_size, default)
+                self.assertEqual([storage.buffer_size for storage in storages], [7, 7, 7])
+            for session in (lsh.insertion_session, lsh.deletion_session):
+                with self.subTest(target=session.__name__, size=size):
+                    with self.assertRaisesRegex(ValueError, "buffer_size must be a positive integer"):
+                        session(buffer_size=size)
+                    self.assertEqual(lsh.buffer_size, default)
+                    self.assertEqual([storage.buffer_size for storage in storages], [7, 7, 7])
+
+        for valid_size in (1, np.int64(12)):
+            with self.subTest(valid_size=valid_size):
+                with lsh.insertion_session(buffer_size=valid_size):
+                    self.assertEqual(lsh.buffer_size, int(valid_size))
+                    self.assertIs(type(lsh.buffer_size), int)
+                    self.assertEqual([storage.buffer_size for storage in storages], [int(valid_size)] * 3)
+                    self.assertTrue(all(type(storage.buffer_size) is int for storage in storages))
+                with lsh.deletion_session(buffer_size=valid_size):
+                    self.assertEqual(lsh.buffer_size, int(valid_size))
+                    self.assertIs(type(lsh.buffer_size), int)
+                    self.assertEqual([storage.buffer_size for storage in storages], [int(valid_size)] * 3)
 
     def test_init(self):
         lsh = MinHashLSH(threshold=0.8)
@@ -193,6 +249,76 @@ class TestMinHashLSH(unittest.TestCase):
                 self.assertEqual(lsh._query_b(signature, lsh.b), {key})
                 loads.assert_not_called()
 
+    @staticmethod
+    def _repickle_as_old(lsh):
+        # Unpickling restores __dict__ without __init__, so an index pickled
+        # before 1.8.0 has no _require_bytes_keys attribute.
+        lsh.__dict__.pop("_require_bytes_keys", None)
+        return pickle.loads(pickle.dumps(lsh))
+
+    def test_index_pickled_with_1_7_0(self):
+        legacy_a, legacy_b = MinHash.bulk([[b"a"], [b"b"]], num_perm=4, scheme="legacy")
+        affine = MinHash(4)
+        affine.update(b"c")
+
+        old = pickle.loads(base64.b64decode(INDEX_1_7_0))
+        self.assertEqual(old.query(legacy_a), ["a"])
+        # The first insert must not change the scheme of the index.
+        self.assertRaises(ValueError, old.insert, "c", affine)
+        self.assertRaises(ValueError, old.query, affine)
+        self.assertNotIn("c", old)
+        old.insert("b", legacy_b)
+        self.assertEqual(old.query(legacy_a), ["a"])
+        self.assertEqual(old.query(legacy_b), ["b"])
+
+        old.clear()
+        old.insert("c", affine)
+        self.assertEqual(old.query(affine), ["c"])
+
+    def test_merge_index_pickled_with_1_7_0(self):
+        legacy = MinHash(4, scheme="legacy")
+        legacy.update(b"a")
+        affine = MinHash(4)
+        affine.update(b"c")
+        new = MinHashLSH(num_perm=4, params=(2, 2))
+        new.insert("c", affine)
+
+        old = pickle.loads(base64.b64decode(INDEX_1_7_0))
+        self.assertRaises(ValueError, old.merge, new)
+        self.assertRaises(ValueError, new.merge, old)
+        self.assertEqual(list(old.keys), ["a"])
+        self.assertEqual(list(new.keys), ["c"])
+
+        # An empty index takes over the scheme of the old one.
+        empty = MinHashLSH(num_perm=4, params=(2, 2))
+        empty.merge(old)
+        self.assertEqual(empty.query(legacy), ["a"])
+        self.assertRaises(ValueError, empty.insert, "c", affine)
+
+    def test_empty_index_pickled_before_schemes_accepts_any_scheme(self):
+        lsh = MinHashLSH(num_perm=4, params=(2, 2))
+        del lsh._minhash_scheme
+        for scheme in ("affine32", "legacy"):
+            old = pickle.loads(pickle.dumps(lsh))
+            m = MinHash(4, scheme=scheme)
+            m.update(b"a")
+            old.insert("a", m)
+            self.assertEqual(old.query(m), ["a"])
+
+    def test_redis_index_pickled_before_bytes_keys_check_still_works(self):
+        config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
+        m = MinHash(16)
+        m.update(b"a")
+        with patch("redis.Redis", fake_redis):
+            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config, prepickle=True))
+            old.insert("a", m)
+            self.assertEqual(old.query(m), ["a"])
+            # Without pickled keys, only bytes keys are accepted, as in a new index.
+            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config, prepickle=False))
+            self.assertRaises(TypeError, old.insert, "a", m)
+            old.insert(b"a", m)
+            self.assertEqual(old.query(m), [b"a"])
+
     def test_insert_redis(self):
         with patch("redis.Redis", fake_redis):
             lsh = MinHashLSH(
@@ -335,6 +461,69 @@ class TestMinHashLSH(unittest.TestCase):
                 self.assertTrue("a" not in table[H])
                 self.assertTrue("b" not in table[H])
 
+    def test_count(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 8))
+        self.assertEqual(lsh.count(), 0)
+
+        m = MinHash(16)
+        m.update(b"apple")
+        lsh.insert("a", m)
+        lsh.insert("b", m)
+        self.assertEqual(lsh.count(), 2)
+
+        lsh.remove("a")
+        self.assertEqual(lsh.count(), 1)
+
+        lsh.clear()
+        self.assertEqual(lsh.count(), 0)
+
+        with lsh.insertion_session() as session:
+            session.insert("c", m)
+            session.insert("d", m)
+        self.assertEqual(lsh.count(), 2)
+
+        with lsh.deletion_session() as session:
+            session.remove("c")
+        self.assertEqual(lsh.count(), 1)
+
+        other = MinHashLSH(num_perm=16, params=(2, 8))
+        other.insert("e", m)
+        lsh.merge(other)
+        self.assertEqual(lsh.count(), 2)
+
+    def test_count_uses_key_storage_only(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 8))
+        lsh.keys = Mock(size=Mock(return_value=9))
+        bucket = Mock(
+            size=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+            itemcounts=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+            keys=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+        )
+        lsh.hashtables = [bucket, bucket]
+        self.assertEqual(lsh.count(), 9)
+        lsh.keys.size.assert_called_once_with()
+
+    def test_count_redis(self):
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSH(
+                num_perm=16,
+                params=(2, 8),
+                storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
+            )
+            self.assertEqual(lsh.count(), 0)
+
+            m = MinHash(16)
+            m.update(b"apple")
+            lsh.insert(b"a", m)
+            lsh.insert(b"b", m)
+            self.assertEqual(lsh.count(), 2)
+
+            lsh.remove(b"a")
+            self.assertEqual(lsh.count(), 1)
+
+            lsh.clear()
+            self.assertEqual(lsh.count(), 0)
+
     def test_get_counts(self):
         lsh = MinHashLSH(threshold=0.5, num_perm=16)
         m1 = MinHash(16)
@@ -398,6 +587,47 @@ class TestMinHashLSH(unittest.TestCase):
         lsh4.insert("a", m6)
 
         lsh1.merge(lsh4, check_overlap=False)
+
+    def test_merge_shared_key(self):
+        a, b = MinHash(16), MinHash(16)
+        a.update(b"a")
+        b.update(b"b")
+
+        def build(minhash):
+            lsh = MinHashLSH(threshold=0.5, num_perm=16)
+            lsh.insert("a", minhash)
+            return lsh
+
+        for second in (a, b):
+            with self.subTest(equal_sketches=second is a):
+                lsh, copy = build(a), build(a)
+                lsh.merge(build(second))
+                copy.clear()
+                copy.merge(lsh)
+                self.assertEqual(copy.query(a), ["a"])
+                self.assertEqual(copy.query(second), ["a"])
+                self.assertEqual(
+                    [sorted(t.values()) for t in lsh.get_subset_counts("a")],
+                    [sorted(t.values()) for t in lsh.get_counts()],
+                )
+                lsh.remove("a")
+                self.assertEqual(lsh.query(a), [])
+                self.assertEqual(lsh.query(second), [])
+                self.assertTrue(lsh.is_empty())
+
+    def test_remove_from_index_merged_with_2_1_0(self):
+        a, b = MinHash(4), MinHash(4)
+        a.update(b"a")
+        b.update(b"b")
+        for first, second, sketch in (("a", "b", b), ("b", "a", a)):
+            with self.subTest(first=first):
+                lsh = pickle.loads(base64.b64decode(MERGED_INDEX_2_1_0))
+                lsh.remove(first)
+                self.assertNotIn(first, lsh)
+                self.assertEqual(lsh.query(sketch), [second])
+                self.assertEqual([list(counts.values()) for counts in lsh.get_counts()], [[1], [1]])
+                lsh.remove(second)
+                self.assertEqual(lsh.get_counts(), [{}, {}])
 
     def test_merge_rejects_different_band_hash_functions(self):
         minhash = MinHash(16)
@@ -509,6 +739,11 @@ class TestMinHashLSH(unittest.TestCase):
             storage_objects = [lsh.keys, *lsh.hashtables]
             for storage in storage_objects:
                 storage._buffer = storage._redis.pipeline()
+            # 3. Replace EVAL on the hash tables, because mockredis needs a Lua interpreter for it.
+            for table in lsh.hashtables:
+                table._buffer.eval = lambda script, numkeys, redis_key, name, val, key, r=table._redis: r.srem(
+                    redis_key, val
+                )
 
             m1 = MinHash(16)
             m1.update(b"a")
@@ -571,6 +806,33 @@ class TestRedisListStorageRemoveVal(unittest.TestCase):
 
     def test_remove_val_buffered(self):
         self._check_remove_val(buffer=True)
+
+
+@unittest.skipUnless(DO_TEST_REDIS, "DO_TEST_REDIS not set")
+class TestRedisSetStorageRemoveVal(unittest.TestCase):
+    def test_remove_val(self):
+        for buffer in (False, True):
+            with self.subTest(buffer=buffer):
+                storage = unordered_storage({"type": "redis", "redis": {"host": "localhost", "port": 6379}})
+                self.addCleanup(lambda storage=storage: storage.keys() and storage.remove(*storage.keys()))
+                storage.insert(b"k", b"a", b"b")
+                for val, has_key in ((b"a", True), (b"b", False)):
+                    storage.remove_val(b"k", val, buffer=buffer)
+                    if buffer:
+                        storage.empty_buffer()
+                    self.assertEqual(storage.has_key(b"k"), has_key)
+
+
+class TestMissingStorageDriver(unittest.TestCase):
+    def test_error_names_the_extra(self):
+        for storage_type in ("redis", "cassandra"):
+            for storage in (ordered_storage, unordered_storage):
+                with (
+                    self.subTest(storage_type=storage_type, storage=storage.__name__),
+                    patch(f"datasketch.storage.{storage_type}", None),
+                    self.assertRaisesRegex(ImportError, rf"datasketch\[{storage_type}\]"),
+                ):
+                    storage({"type": storage_type, storage_type: {}})
 
 
 class TestWeightedMinHashLSH(unittest.TestCase):
