@@ -158,6 +158,8 @@ class AsyncMinHashLSH:
 
     @batch_size.setter
     def batch_size(self, value):
+        if value < 1:
+            raise ValueError("batch_size must be positive")
         if self.keys is not None:
             self.keys.batch_size = value
         else:

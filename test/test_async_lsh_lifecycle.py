@@ -67,6 +67,24 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(lsh.keys)
         self.assertFalse(lsh._initialized)
 
+    async def test_sessions_reject_nonpositive_batch_size(self):
+        lsh = AsyncMinHashLSH(params=(2, 4))
+        storages = [Mock(batch_size=7) for _ in range(3)]
+        *lsh.hashtables, lsh.keys = storages
+        default = lsh.batch_size
+        for session in (lsh.insertion_session, lsh.delete_session):
+            for size in (0, -1):
+                with self.subTest(session=session.__name__, size=size):
+                    with self.assertRaisesRegex(ValueError, "batch_size must be positive"):
+                        session(batch_size=size)
+                    self.assertEqual(lsh.batch_size, default)
+                    self.assertEqual([storage.batch_size for storage in storages], [7, 7, 7])
+            session(batch_size=1)
+            self.assertEqual([storage.batch_size for storage in storages], [1, 1, 1])
+            lsh.batch_size = default
+            for storage in storages:
+                storage.batch_size = 7
+
     async def test_reenter_after_close_creates_fresh_handles_for_same_index(self):
         created_unordered = []
         created_ordered = []
