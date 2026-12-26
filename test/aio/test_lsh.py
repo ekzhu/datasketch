@@ -902,7 +902,7 @@ class TestAsyncMinHashLSHWithPrepickle:
 
 @pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
 @pytest.mark.parametrize("transaction", [False, True])
-async def test_redis_set_storage_remove_val(transaction):
+async def test_redis_set_storage_buffered_reinsertion(transaction):
     from datasketch.aio.storage import async_unordered_storage
 
     config = {**STORAGE_CONFIG_REDIS, "redis_buffer": {"transaction": transaction}}
@@ -962,6 +962,25 @@ async def test_redis_list_storage_remove_val(buffer):
             await storage.empty_buffer()
             assert await storage.has_key(b"k")
             assert await storage.get(b"k") == [b"new"]
+    finally:
+        await storage.close()
+        await _clear_redis()
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+@pytest.mark.parametrize("buffer", [False, True], ids=["direct", "buffered"])
+async def test_redis_set_storage_remove_val(buffer):
+    from datasketch.aio.storage import async_unordered_storage
+
+    await _clear_redis()
+    storage = await async_unordered_storage(STORAGE_CONFIG_REDIS, name=b"async_lsh_test_remove_val")
+    try:
+        await storage.insert(b"k", b"a", b"b")
+        for val, has_key in ((b"a", True), (b"b", False)):
+            await storage.remove_val(b"k", val, buffer=buffer)
+            if buffer:
+                await storage.empty_buffer()
+            assert await storage.has_key(b"k") == has_key
     finally:
         await storage.close()
         await _clear_redis()

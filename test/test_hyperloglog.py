@@ -31,6 +31,69 @@ class TestHyperLogLog(unittest.TestCase):
             with self.subTest(shape=shape), self.assertRaises(ValueError):
                 self._class(reg=np.zeros(shape, dtype=np.int8), hashfunc=fake_hash_func)
 
+    def test_init_rejects_invalid_p_before_allocation(self):
+        with patch("datasketch.hyperloglog.np.zeros", wraps=np.zeros) as mock_zeros:
+            for p in (-1, 0, 3, 17, 40, 255, 10**6):
+                with (
+                    self.subTest(p=p),
+                    self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+                ):
+                    self._class(p=p)
+            for p in (False, True, 8.0, 8.5, float("nan"), float("inf"), "8", None):
+                with self.subTest(p=p), self.assertRaisesRegex(ValueError, "integer"):
+                    self._class(p=p)
+            with self.assertRaisesRegex(ValueError, "callable"):
+                self._class(p=8, hashfunc="not-callable")
+            mock_zeros.assert_not_called()
+
+    def test_init_accepts_narrow_numpy_int_p_without_overflow(self):
+        for p in (np.int8(4), np.int8(8), np.uint8(8), np.uint8(16), np.int64(8)):
+            with self.subTest(p=p), warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                h = self._class(p=p)
+            self.assertEqual(caught, [])
+            self.assertIs(type(h.p), int)
+            self.assertIs(type(h.m), int)
+            self.assertEqual(h.p, int(p))
+            self.assertEqual(h.m, 1 << int(p))
+            self.assertEqual(len(h.reg), h.m)
+            h.update(b"item")
+            self.assertGreater(h.count(), 0)
+
+    def test_init_from_empty_and_out_of_range_reg(self):
+        for size in (0, 3, 6):
+            with (
+                self.subTest(size=size),
+                self.assertRaisesRegex(ValueError, "power of 2"),
+            ):
+                self._class(reg=np.zeros(size, dtype=np.int8), hashfunc=fake_hash_func)
+        for size in (1, 8, 1 << 17):
+            with (
+                self.subTest(size=size),
+                self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+            ):
+                self._class(reg=np.zeros(size, dtype=np.int8), hashfunc=fake_hash_func)
+        # p is ignored when reg is provided.
+        h = self._class(p=-1, reg=np.zeros(1 << 4, dtype=np.int8), hashfunc=fake_hash_func)
+        self.assertEqual(h.p, 4)
+
+    def test_deserialize_and_unpickle_reject_invalid_p_before_allocation(self):
+        with patch("datasketch.hyperloglog.np.zeros", wraps=np.zeros) as mock_zeros:
+            for p in (0, 3, 17, 40, 255):
+                payload = bytes([p])
+                with (
+                    self.subTest(mode="deserialize", p=p),
+                    self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+                ):
+                    self._class.deserialize(payload)
+                with (
+                    self.subTest(mode="setstate", p=p),
+                    self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+                ):
+                    restored = self._class.__new__(self._class)
+                    restored.__setstate__(payload)
+            mock_zeros.assert_not_called()
+
     def test_count_from_unsigned_reg(self):
         original = self._class(p=10)
         for value in range(10000):

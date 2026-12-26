@@ -490,15 +490,6 @@ if redis is not None and RedisStorage is not None:
             self.batch_size = buffer_size
 
     class AsyncRedisSetStorage(UnorderedStorage, AsyncRedisListStorage):
-        # Check the set at execution time, after any earlier buffered writes.
-        # Redis drops the set itself when its last member is removed.
-        _REMOVE_SET_VALUE = """
-            redis.call('SREM', KEYS[1], ARGV[1])
-            if redis.call('EXISTS', KEYS[1]) == 0 then
-                redis.call('HDEL', KEYS[2], ARGV[2])
-            end
-        """
-
         @staticmethod
         async def _get_items(r, k):
             return await r.smembers(k)
