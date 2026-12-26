@@ -129,6 +129,24 @@
         <span class="p">)</span>
 
 
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">_open_storages</span><span class="p">(</span><span class="n">coros</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Close the storages that opened when one of them fails."""</span>
+    <span class="n">tasks</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">coro</span> <span class="ow">in</span> <span class="n">coros</span><span class="p">:</span>
+            <span class="n">tasks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">asyncio</span><span class="o">.</span><span class="n">create_task</span><span class="p">(</span><span class="n">coro</span><span class="p">))</span>
+        <span class="k">return</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="n">tasks</span><span class="p">)</span>
+    <span class="k">except</span> <span class="ne">BaseException</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">tasks</span><span class="p">:</span>
+            <span class="n">task</span><span class="o">.</span><span class="n">cancel</span><span class="p">()</span>
+        <span class="n">results</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="n">tasks</span><span class="p">,</span> <span class="n">return_exceptions</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="k">async</span> <span class="k">with</span> <span class="n">AsyncExitStack</span><span class="p">()</span> <span class="k">as</span> <span class="n">cleanup</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">storage</span> <span class="ow">in</span> <span class="n">results</span><span class="p">:</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">storage</span><span class="p">,</span> <span class="ne">BaseException</span><span class="p">):</span>
+                    <span class="n">cleanup</span><span class="o">.</span><span class="n">push_async_callback</span><span class="p">(</span><span class="n">storage</span><span class="o">.</span><span class="n">close</span><span class="p">)</span>
+        <span class="k">raise</span>
+
+
 <div class="viewcode-block" id="AsyncMinHashLSH">
 <a class="viewcode-back" href="../../../documentation.html#datasketch.aio.AsyncMinHashLSH">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">AsyncMinHashLSH</span><span class="p">:</span>
@@ -291,9 +309,9 @@
                 <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="p">)</span>
             <span class="p">)</span>
 
-        <span class="n">fs</span> <span class="o">=</span> <span class="n">chain</span><span class="p">(</span><span class="n">fs</span><span class="p">,</span> <span class="p">(</span><span class="n">async_ordered_storage</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_storage_config</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">name_ordered</span><span class="p">),))</span>
-        <span class="n">storages</span> <span class="o">=</span> <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="n">fs</span><span class="p">)</span>
-        <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">hashtables</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span> <span class="o">=</span> <span class="n">storages</span>
+        <span class="c1"># The key storage comes first, so that its coroutine is always awaited.</span>
+        <span class="n">fs</span> <span class="o">=</span> <span class="n">chain</span><span class="p">((</span><span class="n">async_ordered_storage</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_storage_config</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">name_ordered</span><span class="p">),),</span> <span class="n">fs</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="p">,</span> <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">hashtables</span> <span class="o">=</span> <span class="k">await</span> <span class="n">_open_storages</span><span class="p">(</span><span class="n">fs</span><span class="p">)</span>
 
     <span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">init_storages</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
@@ -345,6 +363,7 @@
 <span class="sd">                from datasketch.aio import AsyncMinHashLSH</span>
 <span class="sd">                from datasketch import MinHash</span>
 
+
 <span class="sd">                async def main():</span>
 <span class="sd">                    storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}</span>
 <span class="sd">                    async with AsyncMinHashLSH(</span>
@@ -354,6 +373,7 @@
 <span class="sd">                            m = MinHash(num_perm=16)</span>
 <span class="sd">                            m.update(b"data")</span>
 <span class="sd">                            await session.insert("key", m)</span>
+
 
 <span class="sd">                asyncio.run(main())</span>
 
@@ -378,6 +398,7 @@
 <span class="sd">                from datasketch.aio import AsyncMinHashLSH</span>
 <span class="sd">                from datasketch import MinHash</span>
 
+
 <span class="sd">                async def main():</span>
 <span class="sd">                    storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}</span>
 <span class="sd">                    async with AsyncMinHashLSH(</span>
@@ -391,6 +412,7 @@
 <span class="sd">                        # Delete using session</span>
 <span class="sd">                        async with lsh.delete_session(batch_size=100) as session:</span>
 <span class="sd">                            await session.remove("key1")</span>
+
 
 <span class="sd">                asyncio.run(main())</span>
 
