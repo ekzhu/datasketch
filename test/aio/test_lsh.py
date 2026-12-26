@@ -101,6 +101,17 @@ def test_init_rejects_fixed_collection():
         AsyncMinHashLSH(storage_config=config)
 
 
+async def test_open_rejects_fixed_collection(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", client)
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+    lsh = AsyncMinHashLSH(storage_config=config)
+    config["mongo"]["collection_name"] = "shared"
+    with pytest.raises(ValueError, match="collection_prefix"):
+        await lsh
+    client.assert_not_called()
+
+
 def test_init_optimal_params():
     lsh = AsyncMinHashLSH(threshold=0.5, num_perm=8)
     assert lsh.b >= 1

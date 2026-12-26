@@ -39,6 +39,14 @@ async def _gather_queries(coros):
         raise
 
 
+def _reject_fixed_collection(storage_config):
+    if storage_config["type"] == "aiomongo" and "collection_name" in storage_config.get("mongo", {}):
+        raise ValueError(
+            "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
+            "Use collection_prefix instead."
+        )
+
+
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
@@ -77,11 +85,7 @@ class AsyncMinHashLSH:
     ):
         if storage_config is None:
             storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
-        if storage_config["type"] == "aiomongo" and "collection_name" in storage_config.get("mongo", {}):
-            raise ValueError(
-                "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
-                "Use collection_prefix instead."
-            )
+        _reject_fixed_collection(storage_config)
         self._storage_config = storage_config.copy()
         self._storage_config["basename"] = self._storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self._basename = self._storage_config["basename"]
@@ -174,6 +178,8 @@ class AsyncMinHashLSH:
         self._batch_size = value
 
     async def _create_storages(self):
+        # The caller can still change the nested settings until here.
+        _reject_fixed_collection(self._storage_config)
         if self._storage_config["type"] == "aioredis":
             name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
             fs = (
