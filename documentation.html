@@ -2252,10 +2252,14 @@ identifier of a set, <code class="docutils literal notranslate"><span class="pre
 and <code class="docutils literal notranslate"><span class="pre">size</span></code> is the size or number of unique items in the set.</p>
 </dd>
 <dt class="field-even">Raises<span class="colon">:</span></dt>
-<dd class="field-even"><p><strong>ValueError</strong> – If the index is not empty, <code class="docutils literal notranslate"><span class="pre">entries</span></code> is empty,
+<dd class="field-even"><ul class="simple">
+<li><p><strong>ValueError</strong> – If the index is not empty, <code class="docutils literal notranslate"><span class="pre">entries</span></code> is empty,
     a set size is not positive, a MinHash has the wrong length,
     MinHashes have mixed permutation schemes, or a key appears
-    more than once.</p>
+    more than once.</p></li>
+<li><p><strong>TypeError</strong> – If non-dict storage is configured with
+    <code class="docutils literal notranslate"><span class="pre">prepickle=False</span></code> and a key is not <code class="docutils literal notranslate"><span class="pre">bytes</span></code>.</p></li>
+</ul>
 </dd>
 </dl>
 </dd></dl>
