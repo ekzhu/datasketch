@@ -8,7 +8,7 @@ import numpy as np
 
 from datasketch.lsh import MinHashLSH, integrate
 from datasketch.lshensemble_partition import optimal_partitions
-from datasketch.minhash import MinHash
+from datasketch.minhash import MinHash, _check_scheme_consistency
 from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
 
 logger = logging.getLogger(__name__)
@@ -200,7 +200,8 @@ class MinHashLSHEnsemble:
         Raises:
             ValueError: If the index is not empty, ``entries`` is empty,
                 a set size is not positive, a MinHash has the wrong length,
-                or a key appears more than once.
+                MinHashes have mixed permutation schemes, or a key appears
+                more than once.
 
         """
         if not self.is_empty():
@@ -216,12 +217,15 @@ class MinHashLSHEnsemble:
             raise ValueError("Set size must be positive")
         if len(entries) == 0:
             raise ValueError("entries is empty")
-        # Check keys across all entries: sets of different sizes go to
-        # different partitions, which can't see each other's keys.
+        # Check keys, lengths, and permutation schemes across all entries
+        # before writing partitions: sets of different sizes go to different
+        # partitions, which cannot see each other's keys or schemes.
         keys = set()
+        scheme = None
         for key, minhash, _ in entries:
             if len(minhash) != self.h:
                 raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
+            scheme = _check_scheme_consistency(scheme, minhash)
             if key in keys:
                 raise ValueError("The given key already exists")
             keys.add(key)
@@ -231,7 +235,7 @@ class MinHashLSHEnsemble:
         for i, (lower, upper) in enumerate(partitions):
             self.lowers[i], self.uppers[i] = lower, upper
         # Insert into partitions.
-        entries.sort(key=lambda e: e[2])
+        entries = sorted(entries, key=lambda e: e[2])
         curr_part = 0
         for key, minhash, size in entries:
             u = self.uppers[curr_part]
