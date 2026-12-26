@@ -230,6 +230,8 @@ class MinHashLSH:
         """Insert a key to the index, together with a MinHash or Weighted MinHash
         of the set referenced by the key.
 
+        Redis keys must be nonempty bytes when ``prepickle=False``.
+
         Args:
             key (Hashable): The unique identifier of the set.
             minhash (Union[MinHash, WeightedMinHash]): The MinHash of the set.
@@ -345,12 +347,14 @@ class MinHashLSH:
     ):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self._require_bytes_keys and not isinstance(key, bytes):
             raise TypeError(
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
                 "Either pass bytes keys or use prepickle=True for automatic serialization."
             )
+        if self._require_bytes_keys and not key and getattr(self.keys, "config", {}).get("type") == "redis":
+            raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
+        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self.prepickle:
             key = pickle.dumps(key)
         if check_duplication and key in self.keys:

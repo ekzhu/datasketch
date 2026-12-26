@@ -263,6 +263,30 @@ class TestAsyncMinHashLSH:
             with pytest.raises(TypeError):
                 await lsh.insert(123, m1)
 
+    @pytest.mark.parametrize("prepickle", [False, True])
+    async def test_empty_bytes_key(self, storage_config, prepickle):
+        sketch = MinHash(num_perm=8)
+        sketch.update(b"apple")
+        async with AsyncMinHashLSH(
+            storage_config=storage_config, num_perm=8, params=(2, 4), prepickle=prepickle
+        ) as lsh:
+            if prepickle or storage_config["type"] != "aioredis":
+                await lsh.insert(b"", sketch)
+                assert await lsh.query(sketch) == [b""]
+                return
+
+            with pytest.raises(ValueError, match="nonempty"):
+                await lsh.insert(b"", sketch)
+            async with lsh.insertion_session() as session:
+                with pytest.raises(ValueError, match="nonempty"):
+                    await session.insert(b"", sketch, check_duplication=False)
+
+            assert await lsh.is_empty()
+            assert not await lsh.has_key(b"")
+            assert not await lsh.query(sketch)
+            await lsh.insert(b"\x00", sketch)
+            assert await lsh.query(sketch) == [b"\x00"]
+
     async def test_insert_duplicate_raises(self, storage_config):
         """Re-inserting an existing key must raise ValueError by default."""
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
