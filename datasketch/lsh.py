@@ -8,7 +8,7 @@ from typing import Callable, List, Optional, Union
 
 from scipy.integrate import quad as integrate
 
-from datasketch.minhash import MinHash, _check_scheme_consistency
+from datasketch.minhash import _SCHEME_LEGACY, MinHash, _check_scheme_consistency
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
     _DEFAULT_BUFFER_SIZE,
@@ -213,9 +213,14 @@ class MinHashLSH:
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
+        in_memory = isinstance(self.keys, DictListStorage)
         if "_require_bytes_keys" not in state:
             # Pickled before version 1.8.0: apply the same rule as the constructor.
-            self._require_bytes_keys = not (isinstance(self.keys, DictListStorage) or self.prepickle)
+            self._require_bytes_keys = not (in_memory or self.prepickle)
+        if "_minhash_scheme" not in state:
+            # Pickled before version 2.0.0, when every MinHash used the legacy scheme.
+            # External storage is not read here, it re-learns the scheme on its first insert.
+            self._minhash_scheme = _SCHEME_LEGACY if in_memory and self.keys.size() > 0 else None
 
     @property
     def buffer_size(self) -> int:

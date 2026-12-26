@@ -26,6 +26,16 @@ MERGED_INDEX_2_1_0 = (
     b"8atqmWZllGVoB12UKGgmaC5ldXNijA9fbWluaGFzaF9zY2hlbWWUjAhhZmZpbmUzMpR1Yi4="
 )
 
+# Pickled with version 1.7.0: MinHashLSH(num_perm=4, params=(2, 2)) with key "a" (sketch of b"a").
+INDEX_1_7_0 = (
+    b"gASVuQEAAAAAAACMDmRhdGFza2V0Y2gubHNolIwKTWluSGFzaExTSJSTlCmBlH2UKIwMX2J1ZmZlcl9zaXpllE1Qw4wBaJRLBIwBYpRLAowBcpRLAowJ"
+    b"cHJlcGlja2xllImMCGhhc2hmdW5jlE6MAl9IlIwIYnVpbHRpbnOUjAdnZXRhdHRylJOUaAOMCV9ieXRlc3dhcJSGlFKUjApoYXNodGFibGVzlF2UKIwS"
+    b"ZGF0YXNrZXRjaC5zdG9yYWdllIwORGljdFNldFN0b3JhZ2WUk5QpgZR9lIwFX2RpY3SUjAtjb2xsZWN0aW9uc5SMC2RlZmF1bHRkaWN0lJOUjAhidWls"
+    b"dGluc5SMA3NldJSTlIWUUpRDEAAAAAARvUPTAAAAAIiBnsKUj5QojAFhlJBzc2JoFimBlH2UaBloHGgfhZRSlEMQAAAAAHgFXo0AAAAAda/LsZSPlCho"
+    b"JJBzc2JljApoYXNocmFuZ2VzlF2UKEsASwKGlEsCSwSGlGWMBGtleXOUaBSMD0RpY3RMaXN0U3RvcmFnZZSTlCmBlH2UaBloHGgdjARsaXN0lJOUhZRS"
+    b"lGgkXZQoaCJoKWVzc2J1Yi4="
+)
+
 
 def fake_redis(**kwargs):
     redis = mockredis.mock_redis_client(**kwargs)
@@ -193,20 +203,54 @@ class TestMinHashLSH(unittest.TestCase):
         lsh.__dict__.pop("_require_bytes_keys", None)
         return pickle.loads(pickle.dumps(lsh))
 
-    def test_index_pickled_before_bytes_keys_check_still_works(self):
-        m1, m2, m3 = MinHash.bulk([[b"a"], [b"b"], [b"c"]], num_perm=16)
-        lsh = MinHashLSH(threshold=0.5, num_perm=16)
-        lsh.insert("a", m1)
-        old = self._repickle_as_old(lsh)
-        old.insert("b", m2)
-        self.assertEqual(old.query(m1), ["a"])
-        self.assertEqual(old.query(m2), ["b"])
+    def test_index_pickled_with_1_7_0(self):
+        legacy_a, legacy_b = MinHash.bulk([[b"a"], [b"b"]], num_perm=4, scheme="legacy")
+        affine = MinHash(4)
+        affine.update(b"c")
 
-        new = MinHashLSH(threshold=0.5, num_perm=16)
-        new.insert("c", m3)
-        new.merge(self._repickle_as_old(lsh))
-        self.assertEqual(new.query(m1), ["a"])
-        self.assertEqual(new.query(m3), ["c"])
+        old = pickle.loads(base64.b64decode(INDEX_1_7_0))
+        self.assertEqual(old.query(legacy_a), ["a"])
+        # The first insert must not change the scheme of the index.
+        self.assertRaises(ValueError, old.insert, "c", affine)
+        self.assertRaises(ValueError, old.query, affine)
+        self.assertNotIn("c", old)
+        old.insert("b", legacy_b)
+        self.assertEqual(old.query(legacy_a), ["a"])
+        self.assertEqual(old.query(legacy_b), ["b"])
+
+        old.clear()
+        old.insert("c", affine)
+        self.assertEqual(old.query(affine), ["c"])
+
+    def test_merge_index_pickled_with_1_7_0(self):
+        legacy = MinHash(4, scheme="legacy")
+        legacy.update(b"a")
+        affine = MinHash(4)
+        affine.update(b"c")
+        new = MinHashLSH(num_perm=4, params=(2, 2))
+        new.insert("c", affine)
+
+        old = pickle.loads(base64.b64decode(INDEX_1_7_0))
+        self.assertRaises(ValueError, old.merge, new)
+        self.assertRaises(ValueError, new.merge, old)
+        self.assertEqual(list(old.keys), ["a"])
+        self.assertEqual(list(new.keys), ["c"])
+
+        # An empty index takes over the scheme of the old one.
+        empty = MinHashLSH(num_perm=4, params=(2, 2))
+        empty.merge(old)
+        self.assertEqual(empty.query(legacy), ["a"])
+        self.assertRaises(ValueError, empty.insert, "c", affine)
+
+    def test_empty_index_pickled_before_schemes_accepts_any_scheme(self):
+        lsh = MinHashLSH(num_perm=4, params=(2, 2))
+        del lsh._minhash_scheme
+        for scheme in ("affine32", "legacy"):
+            old = pickle.loads(pickle.dumps(lsh))
+            m = MinHash(4, scheme=scheme)
+            m.update(b"a")
+            old.insert("a", m)
+            self.assertEqual(old.query(m), ["a"])
 
     def test_redis_index_pickled_before_bytes_keys_check_still_works(self):
         config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
