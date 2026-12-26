@@ -74,19 +74,19 @@ class AsyncMinHashLSH:
     :param weights: see :class:`datasketch.MinHashLSH`.
     :type weights: tuple(float, float)
     :param tuple params: see :class:`datasketch.MinHashLSH`.
-    :param dict storage_config: New type of storage service - aiomongo - to use for storing
-                                hashtables and keys are implemented.
-                                If storage_config is None aiomongo storage will be used.
-    :param prepickle (bool, optional): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+    :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
+        connection settings. Defaults to MongoDB on localhost. Use
+        ``collection_prefix`` for MongoDB. A fixed ``collection_name`` is rejected.
+    :param bool prepickle: Set to False to use raw byte keys. Enable pickling
+        only when you trust all writers to the backend.
+
     For example usage see :ref:`minhash_lsh_async`.
 
     Example of supported storage configuration:
 
     .. code-block:: python
 
-        MONGO = {"type": "aiomongo", "basename": "base_name_1", "mongo": {"host": "localhost", "port": 27017}}
+        MONGO = {"type": "aiomongo", "basename": b"base_name_1", "mongo": {"host": "localhost", "port": 27017}}
 
     .. note::
         * For main functionality of LSH algorithm see :class:`datasketch.MinHashLSH`.
@@ -255,7 +255,8 @@ class AsyncMinHashLSH:
     def insertion_session(self, batch_size=10000):
         """Create a asynchronous context manager for fast insertion in index.
 
-        :param int batch_size: the size of chunks to use in insert_session mode (default=10000).
+        :param int batch_size: Buffer limit per table. Redis counts pipeline
+            commands and MongoDB counts documents (default 10000).
 
         :return: datasketch.aio.lsh.AsyncMinHashLSHInsertionSession
 
@@ -407,6 +408,9 @@ class AsyncMinHashLSH:
 
         Finish write sessions and stop concurrent access first. This operation
         is not atomic. Retry after a failure before using the index again.
+
+        :raises ValueError: If MongoDB uses a fixed ``collection_name`` or
+            Redis uses ``decode_responses=True``.
         """
         for table in self.hashtables:
             await table._clear()
@@ -441,7 +445,11 @@ class AsyncMinHashLSH:
         return candidates
 
     async def count(self) -> int:
-        """Return the number of stored key records, excluding pending writes."""
+        """Return the number of stored key records.
+
+        A session can flush some writes early. Wait for it to finish before
+        counting the entire batch.
+        """
         return await self.keys.size()
 
     async def get_counts(self):
