@@ -111,6 +111,30 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
             for storage in storages:
                 storage.batch_size = 7
 
+    async def test_failed_setup_closes_opened_storages(self):
+        # Redis names a band with one byte, so the last one of 257 raises.
+        lsh = AsyncMinHashLSH(
+            num_perm=257,
+            params=(257, 1),
+            storage_config={"type": "aioredis", "basename": b"test_setup"},
+        )
+        opened = []
+
+        async def fake_open(config, name=None):
+            opened.append(_FakeAsyncStorage(name))
+            return opened[-1]
+
+        with (
+            patch("datasketch.aio.lsh.async_unordered_storage", side_effect=fake_open),
+            patch("datasketch.aio.lsh.async_ordered_storage", side_effect=fake_open),
+            self.assertRaisesRegex(ValueError, "bytes must be in range"),
+        ):
+            await lsh
+        # Nothing may open after the failure either.
+        await asyncio.sleep(0)
+        self.assertTrue(all(storage.closed for storage in opened))
+        self.assertIsNone(lsh.keys)
+
     async def test_reenter_after_close_creates_fresh_handles_for_same_index(self):
         created_unordered = []
         created_ordered = []

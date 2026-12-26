@@ -48,6 +48,24 @@ def _reject_fixed_collection(storage_config):
         )
 
 
+async def _open_storages(coros):
+    """Close the storages that opened when one of them fails."""
+    tasks = []
+    try:
+        for coro in coros:
+            tasks.append(asyncio.create_task(coro))
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        async with AsyncExitStack() as cleanup:
+            for storage in results:
+                if not isinstance(storage, BaseException):
+                    cleanup.push_async_callback(storage.close)
+        raise
+
+
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
@@ -202,9 +220,9 @@ class AsyncMinHashLSH:
                 for i in range(self.b)
             )
 
-        fs = chain(fs, (async_ordered_storage(self._storage_config, name=name_ordered),))
-        storages = await asyncio.gather(*fs)
-        *self.hashtables, self.keys = storages
+        # The key storage comes first, so that its coroutine is always awaited.
+        fs = chain((async_ordered_storage(self._storage_config, name=name_ordered),), fs)
+        self.keys, *self.hashtables = await _open_storages(fs)
 
     async def init_storages(self):
         if self.keys is None:
@@ -248,6 +266,7 @@ class AsyncMinHashLSH:
                 from datasketch.aio import AsyncMinHashLSH
                 from datasketch import MinHash
 
+
                 async def main():
                     storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
                     async with AsyncMinHashLSH(
@@ -257,6 +276,7 @@ class AsyncMinHashLSH:
                             m = MinHash(num_perm=16)
                             m.update(b"data")
                             await session.insert("key", m)
+
 
                 asyncio.run(main())
 
@@ -278,6 +298,7 @@ class AsyncMinHashLSH:
                 from datasketch.aio import AsyncMinHashLSH
                 from datasketch import MinHash
 
+
                 async def main():
                     storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
                     async with AsyncMinHashLSH(
@@ -291,6 +312,7 @@ class AsyncMinHashLSH:
                         # Delete using session
                         async with lsh.delete_session(batch_size=100) as session:
                             await session.remove("key1")
+
 
                 asyncio.run(main())
 
