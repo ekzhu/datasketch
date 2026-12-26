@@ -93,6 +93,48 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(lsh.keys)
         self.assertFalse(lsh._initialized)
 
+    async def test_sessions_reject_invalid_batch_size(self):
+        lsh = AsyncMinHashLSH(params=(2, 4))
+        storages = [Mock(batch_size=7) for _ in range(3)]
+        *lsh.hashtables, lsh.keys = storages
+        default = lsh.batch_size
+        for session in (lsh.insertion_session, lsh.delete_session):
+            for size in (0, -1, 1.5, float("nan")):
+                with self.subTest(session=session.__name__, size=size):
+                    with self.assertRaisesRegex(ValueError, "batch_size must be a positive integer"):
+                        session(batch_size=size)
+                    self.assertEqual(lsh.batch_size, default)
+                    self.assertEqual([storage.batch_size for storage in storages], [7, 7, 7])
+            session(batch_size=1)
+            self.assertEqual([storage.batch_size for storage in storages], [1, 1, 1])
+            lsh.batch_size = default
+            for storage in storages:
+                storage.batch_size = 7
+
+    async def test_failed_setup_closes_opened_storages(self):
+        # Redis names a band with one byte, so the last one of 257 raises.
+        lsh = AsyncMinHashLSH(
+            num_perm=257,
+            params=(257, 1),
+            storage_config={"type": "aioredis", "basename": b"test_setup"},
+        )
+        opened = []
+
+        async def fake_open(config, name=None):
+            opened.append(_FakeAsyncStorage(name))
+            return opened[-1]
+
+        with (
+            patch("datasketch.aio.lsh.async_unordered_storage", side_effect=fake_open),
+            patch("datasketch.aio.lsh.async_ordered_storage", side_effect=fake_open),
+            self.assertRaisesRegex(ValueError, "bytes must be in range"),
+        ):
+            await lsh
+        # Nothing may open after the failure either.
+        await asyncio.sleep(0)
+        self.assertTrue(all(storage.closed for storage in opened))
+        self.assertIsNone(lsh.keys)
+
     async def test_reenter_after_close_creates_fresh_handles_for_same_index(self):
         created_unordered = []
         created_ordered = []

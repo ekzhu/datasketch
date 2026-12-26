@@ -81,6 +81,51 @@ async def test_mongo_flush_error_closes_client(monkeypatch):
     client.close.assert_called_once()
 
 
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_mongo_open_waits_for_indexes(monkeypatch, cancel):
+    clients, indexes = [], []
+    requested = asyncio.Event()
+
+    def make_client(*args, **kwargs):
+        client, index = Mock(), asyncio.get_running_loop().create_future()
+        client.get_default_database.return_value.get_collection.return_value.create_index.return_value = index
+        clients.append(client)
+        indexes.append(index)
+        if len(indexes) % 3 == 0:
+            requested.set()
+        return client
+
+    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", make_client)
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+    lsh = AsyncMinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    async with asyncio.timeout(5):
+        opening = asyncio.ensure_future(lsh)
+        await requested.wait()
+        indexes[0].set_result("key_1")
+        await asyncio.sleep(0)
+        assert not opening.done()
+
+        if cancel:
+            opening.cancel()
+        else:
+            indexes[1].set_exception(OSError("index failed"))
+        with pytest.raises(asyncio.CancelledError if cancel else OSError):
+            await opening
+        assert indexes[2].cancelled()
+        assert [client.close.call_count for client in clients] == [1, 1, 1]
+        assert lsh.keys is None
+
+        # The same index can be opened again.
+        requested.clear()
+        opening = asyncio.ensure_future(lsh)
+        await requested.wait()
+        for index in indexes[3:]:
+            index.set_result("key_1")
+        await opening
+        assert lsh.keys is not None
+        await lsh.close()
+
+
 @pytest.mark.parametrize("params", [(0, 4), (2, 0), (-1, 4), (2, -1), (0, 0)])
 def test_init_rejects_nonpositive_params(params):
     # Storage is only opened on await, so this needs no Mongo or Redis.
@@ -93,6 +138,23 @@ def test_init_accepts_positive_params(params):
     lsh = AsyncMinHashLSH(num_perm=8, params=params)
     assert (lsh.b, lsh.r) == params
     assert len(lsh.hashranges) == params[0]
+
+
+def test_init_rejects_fixed_collection():
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017, "collection_name": "shared"}}
+    with pytest.raises(ValueError, match="collection_prefix"):
+        AsyncMinHashLSH(storage_config=config)
+
+
+async def test_open_rejects_fixed_collection(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", client)
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+    lsh = AsyncMinHashLSH(storage_config=config)
+    config["mongo"]["collection_name"] = "shared"
+    with pytest.raises(ValueError, match="collection_prefix"):
+        await lsh
+    client.assert_not_called()
 
 
 def test_init_optimal_params():
@@ -630,20 +692,21 @@ class TestAsyncMinHashLSH:
         await database.client.drop_database(database.name)
 
     @pytest.mark.skipif(not DO_TEST_MONGO, reason="MongoDB-specific test")
-    async def test_arbitrary_collection(self):
+    async def test_collection_prefix(self):
         config = STORAGE_CONFIG_MONGO.copy()
         config["mongo"] = config["mongo"].copy()
-        config["mongo"]["collection_name"] = "unit_test_collection"
-        async with AsyncMinHashLSH(storage_config=config, threshold=0.5, num_perm=16) as lsh:
+        config["mongo"]["collection_prefix"] = "unit_test_"
+        async with AsyncMinHashLSH(storage_config=config, num_perm=16, params=(2, 8)) as lsh:
             m1 = MinHash(16)
             m1.update(b"a")
             await lsh.insert(b"a", m1)
+            assert await lsh.count() == 1
+            assert [sum(table.values()) for table in await lsh.get_counts()] == [1, 1]
+            assert await lsh.query(m1) == [b"a"]
 
         dsn = MONGO_URL or "mongodb://{host}:{port}/{db}".format(**config["mongo"])
-        collection = AsyncIOMotorClient(dsn).get_default_database("lsh_test").get_collection("unit_test_collection")
-        count = await collection.count_documents({})
-
-        assert count >= 1
+        names = await AsyncIOMotorClient(dsn).get_default_database("lsh_test").list_collection_names()
+        assert sum(name.startswith("unit_test_") for name in names) == 3
         _clear_mongo()
 
 
