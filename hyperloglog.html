@@ -134,6 +134,13 @@ keeps counting the same way. A custom hash function must therefore be
 picklable, for example a module-level function rather than a lambda.
 <code class="docutils literal notranslate"><span class="pre">serialize</span></code> and <code class="docutils literal notranslate"><span class="pre">deserialize</span></code> store only the registers: a
 deserialized sketch uses the default hash function.</p>
+<p>Custom hash functions must return unsigned integers. If your function
+uses <code class="docutils literal notranslate"><span class="pre">int.from_bytes</span></code>, pass <code class="docutils literal notranslate"><span class="pre">signed=False</span></code>. For example, convert a
+four-byte digest with <code class="docutils literal notranslate"><span class="pre">int.from_bytes(digest,</span> <span class="pre">&quot;big&quot;,</span> <span class="pre">signed=False)</span></code> for
+HyperLogLog, or use an eight-byte digest for HyperLogLog++.</p>
+<p>If you built sketches with a signed hash function, rebuild them from
+the original inputs with the unsigned function before merging them
+with new sketches. Stored registers do not contain the original hashes.</p>
 </section>
 <section id="hyperloglog-plusplus">
 <span id="id2"></span><h1>HyperLogLog++<a class="headerlink" href="#hyperloglog-plusplus" title="Link to this heading"></a></h1>

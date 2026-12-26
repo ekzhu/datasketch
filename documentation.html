@@ -2336,7 +2336,7 @@ This argument is for initializing the HyperLogLog from
 an existing one.</p></li>
 <li><p><strong>hashfunc</strong> (<em>Callable</em>) – The hash function used by this MinHash.
 It takes the input passed to the <cite>update</cite> method and
-returns an integer that can be encoded with 32 bits.
+returns an unsigned integer that can be encoded with 32 bits.
 The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.
 Pickling keeps a custom hash function, so it must be picklable
 itself, for example a module-level function rather than a lambda.</p></li>
@@ -2536,7 +2536,7 @@ This argument is for initializing the HyperLogLog from
 an existing one.</p></li>
 <li><p><strong>hashfunc</strong> (<em>Callable</em>) – The hash function used by this MinHash.
 It takes the input passed to the <cite>update</cite> method and
-returns an integer that can be encoded with 64 bits.
+returns an unsigned integer that can be encoded with 64 bits.
 The default hash function is based on SHA1 from <a class="reference external" href="https://docs.python.org/3.5/library/hashlib.html">hashlib</a>.
 Pickling keeps a custom hash function, so it must be picklable
 itself, for example a module-level function rather than a lambda.</p></li>
