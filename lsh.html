@@ -578,7 +578,8 @@ insertion session:</p>
             <span class="k">await</span> <span class="n">asyncio</span><span class="o">.</span><span class="n">gather</span><span class="p">(</span><span class="o">*</span><span class="n">fs</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>For <cite>AsyncMinHashLSH</cite> with redis, put your redis configurations in the storage config under the key <cite>redis</cite>.</p>
+<p>For <cite>AsyncMinHashLSH</cite> with redis, put your redis configurations in the storage config under the key <cite>redis</cite>.
+This backend requires redis-py 5.0.1 or newer.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">_storage</span> <span class="o">=</span> <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="s1">'aioredis'</span><span class="p">,</span> <span class="s1">'redis'</span><span class="p">:</span> <span class="p">{</span><span class="s1">'host'</span><span class="p">:</span> <span class="s1">'127.0.0.1'</span><span class="p">,</span> <span class="s1">'port'</span><span class="p">:</span> <span class="s1">'6379'</span><span class="p">}}</span>
 </pre></div>
 </div>
