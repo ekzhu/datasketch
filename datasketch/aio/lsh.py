@@ -8,6 +8,7 @@ import asyncio
 import pickle
 from contextlib import AsyncExitStack
 from itertools import chain, islice
+from numbers import Integral
 from typing import Optional
 
 from datasketch.aio.storage import (
@@ -158,6 +159,8 @@ class AsyncMinHashLSH:
 
     @batch_size.setter
     def batch_size(self, value):
+        if not isinstance(value, Integral) or value < 1:
+            raise ValueError("batch_size must be a positive integer")
         if self.keys is not None:
             self.keys.batch_size = value
         else:
