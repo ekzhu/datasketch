@@ -303,6 +303,16 @@ class TestHyperLogLog(unittest.TestCase):
                 self._class(reg=reg).serialize(buf)
             self.assertEqual(bytes(buf), before)
 
+    def test_serialize_rejects_unsigned_registers_above_127(self):
+        for value in (128, 255):
+            h = self._class(reg=np.full(16, value, dtype=np.uint8))
+            buf = bytearray(b"\x5a" * h.bytesize())
+            with self.subTest(value=value):
+                before = bytes(buf)
+                with self.assertRaisesRegex(ValueError, r"\[0, 127\]"):
+                    h.serialize(buf)
+                self.assertEqual(bytes(buf), before)
+
     def test_deserialize(self):
         h = self._class(4, hashfunc=fake_hash_func)
         h.update(123)

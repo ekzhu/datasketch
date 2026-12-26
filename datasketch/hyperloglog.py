@@ -346,8 +346,8 @@ class HyperLogLog:
                     for holding this HyperLogLog."
             )
         registers = self.reg.astype(np.uint8)
-        if not np.array_equal(registers, self.reg):
-            raise ValueError("Register values must be in range [0, 255] for serialization")
+        if np.any(registers > 127) or not np.array_equal(registers, self.reg):
+            raise ValueError("Register values must be in range [0, 127] for serialization")
         # Copy the registers as one block. Format "B" would first turn each of
         # them into a Python integer.
         struct.pack_into("B%ds" % self.m, buf, 0, self.p, registers.tobytes())
