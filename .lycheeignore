@@ -1,2 +1,2 @@
-# Jinja expressions in docs/_templates
+# Unrendered links in docs/_templates, such as href="{{ url }}"
 %7B%7B
