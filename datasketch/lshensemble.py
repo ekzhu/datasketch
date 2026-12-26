@@ -202,6 +202,8 @@ class MinHashLSHEnsemble:
                 a set size is not positive, a MinHash has the wrong length,
                 MinHashes have mixed permutation schemes, or a key appears
                 more than once.
+            TypeError: If non-dict storage is configured with
+                ``prepickle=False`` and a key is not ``bytes``.
 
         """
         if not self.is_empty():
@@ -220,12 +222,18 @@ class MinHashLSHEnsemble:
         # Check keys, lengths, and permutation schemes across all entries
         # before writing partitions: sets of different sizes go to different
         # partitions, which cannot see each other's keys or schemes.
+        require_bytes_keys = getattr(next(iter(self.indexes[0].values())), "_require_bytes_keys", False)
         keys = set()
         scheme = None
         for key, minhash, _ in entries:
             if len(minhash) != self.h:
                 raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
             scheme = _check_scheme_consistency(scheme, minhash)
+            if require_bytes_keys and not isinstance(key, bytes):
+                raise TypeError(
+                    f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
+                    "Either pass bytes keys or use prepickle=True for automatic serialization."
+                )
             if key in keys:
                 raise ValueError("The given key already exists")
             keys.add(key)
