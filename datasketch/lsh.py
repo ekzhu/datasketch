@@ -4,6 +4,7 @@ import itertools
 import pickle
 import struct
 from collections.abc import Hashable
+from numbers import Integral
 from typing import Callable, List, Optional, Union
 
 from scipy.integrate import quad as integrate
@@ -216,6 +217,9 @@ class MinHashLSH:
 
     @buffer_size.setter
     def buffer_size(self, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+            raise ValueError("buffer_size must be a positive integer")
+        value = int(value)
         self.keys.buffer_size = value
         for t in self.hashtables:
             t.buffer_size = value
