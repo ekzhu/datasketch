@@ -33,6 +33,12 @@ except ImportError:
     c_concurrent = None
 
 
+def _require_driver(tp: str) -> None:
+    """Raise if the driver of an optional storage type could not be imported."""
+    if {"redis": redis, "cassandra": cassandra}[tp] is None:
+        raise ImportError(f"The {tp} driver could not be imported, did you `pip install datasketch[{tp}]`?")
+
+
 def ordered_storage(config, name=None) -> "OrderedStorage":
     """Return ordered storage system based on the specified config.
 
@@ -66,8 +72,10 @@ def ordered_storage(config, name=None) -> "OrderedStorage":
     if tp == "dict":
         return DictListStorage(config)
     if tp == "redis":
+        _require_driver(tp)
         return RedisListStorage(config, name=name)
     if tp == "cassandra":
+        _require_driver(tp)
         return CassandraListStorage(config, name=name)
     raise ValueError(f"Unknown storage type: {tp}")
 
@@ -104,8 +112,10 @@ def unordered_storage(config, name=None) -> "UnorderedStorage":
     if tp == "dict":
         return DictSetStorage(config)
     if tp == "redis":
+        _require_driver(tp)
         return RedisSetStorage(config, name=name)
     if tp == "cassandra":
+        _require_driver(tp)
         return CassandraSetStorage(config, name=name)
     raise ValueError(f"Unknown storage type: {tp}")
 
