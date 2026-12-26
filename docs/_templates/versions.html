@@ -1,10 +1,10 @@
 {# The sidebar selector of sphinx_rtd_theme, filled by _link_versions() in conf.py. #}
 {%- if version_links %}
-<div class="rst-versions" data-toggle="rst-versions" role="note" aria-label="Versions">
-  <span class="rst-current-version" data-toggle="rst-current-version">
+<details class="rst-versions" data-toggle="rst-versions" aria-label="Versions">
+  <summary class="rst-current-version">
     <span class="fa fa-book"> Version: {{ version_name }}</span>
     <span class="fa fa-caret-down"></span>
-  </span>
+  </summary>
   <div class="rst-other-versions">
     <dl>
       <dt>Versions</dt>
@@ -13,5 +13,5 @@
       {%- endfor %}
     </dl>
   </div>
-</div>
+</details>
 {%- endif %}
