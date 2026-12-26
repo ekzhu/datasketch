@@ -1,7 +1,7 @@
 """Asynchronous MinHash LSH implementation.
 
 This module provides AsyncMinHashLSH for use with async storage backends
-like MongoDB (via motor) and Redis (via redis.asyncio).
+like MongoDB (via PyMongo Async) and Redis (via redis.asyncio).
 """
 
 import asyncio

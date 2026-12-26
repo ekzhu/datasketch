@@ -1,15 +1,17 @@
 import asyncio
+import importlib.util
 import os
 import pickle
 import random
 import string
+import sys
 from itertools import chain, islice
 from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
-from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import MongoClient
+from pymongo import AsyncMongoClient, MongoClient
+from pymongo.errors import ConfigurationError
 
 from datasketch.aio import AsyncMinHashLSH
 from datasketch.minhash import MinHash
@@ -73,12 +75,207 @@ async def test_mongo_flush_error_closes_client(monkeypatch):
     from datasketch.aio.storage import AsyncMongoListStorage
 
     client = Mock()
-    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", Mock(return_value=client))
+    client.close = AsyncMock()
+    monkeypatch.setattr("pymongo.AsyncMongoClient", Mock(return_value=client))
     storage = AsyncMongoListStorage({"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}})
     storage._buffer.execute = AsyncMock(side_effect=OSError("flush"))
     with pytest.raises(OSError, match="flush"):
         await storage.close()
-    client.close.assert_called_once()
+    client.close.assert_awaited_once()
+
+
+async def test_mongo_itemcounts_awaits_aggregate_cursor(monkeypatch):
+    from datasketch.aio.storage import AsyncMongoListStorage
+
+    docs = [{"_id": b"bucket_a", "count": 2}, {"_id": b"bucket_b", "count": 1}]
+    cursor_closed = False
+
+    class _FakeAsyncCommandCursor:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            nonlocal cursor_closed
+            cursor_closed = True
+
+        def __aiter__(self):
+            async def _gen():
+                for doc in docs:
+                    yield doc
+
+            return _gen()
+
+    client = Mock()
+    client.close = AsyncMock()
+    collection = client.get_default_database.return_value.get_collection.return_value
+    collection.aggregate = AsyncMock(return_value=_FakeAsyncCommandCursor())
+    monkeypatch.setattr("pymongo.AsyncMongoClient", Mock(return_value=client))
+
+    storage = AsyncMongoListStorage({"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}})
+    counts = await storage.itemcounts()
+
+    assert counts == {b"bucket_a": 2, b"bucket_b": 1}
+    assert cursor_closed
+    collection.aggregate.assert_awaited_once_with([{"$group": {"_id": "$key", "count": {"$sum": 1}}}])
+    await storage.close()
+    client.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("version_tuple", "has_async_client"),
+    [
+        ((4, 8, 0), False),
+        ((4, 12, 1), True),
+        ((4, 13, 0, "b0"), True),
+        ((4, 13, 0, ".dev0"), True),
+    ],
+)
+async def test_mongo_client_below_4_13_is_rejected(monkeypatch, version_tuple, has_async_client):
+    """PyMongo below 4.13 (including 4.12.1 with beta AsyncMongoClient) must fail at setup."""
+    from datasketch.aio import storage as aio_storage
+
+    monkeypatch.setattr(aio_storage.pymongo, "version_tuple", version_tuple)
+    if not has_async_client:
+        monkeypatch.delattr(aio_storage.pymongo, "AsyncMongoClient")
+    spec = importlib.util.spec_from_file_location("storage_with_old_pymongo", aio_storage.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.pymongo is None
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+    for open_storage in (module.async_ordered_storage, module.async_unordered_storage):
+        with pytest.raises(RuntimeError, match=r"pymongo 4\.13 or newer"):
+            await open_storage(config, name="test_storage")
+
+
+@pytest.mark.parametrize(
+    "version_tuple",
+    [
+        (4, 13, 0),
+        (4, 13, 0, ".post1"),
+        (4, 13, 1),
+        (5, 0, 0),
+    ],
+)
+async def test_mongo_client_4_13_and_newer_is_accepted(monkeypatch, version_tuple):
+    """PyMongo 4.13 and newer with AsyncMongoClient passes the version guard."""
+    from datasketch.aio import storage as aio_storage
+
+    monkeypatch.setattr(aio_storage.pymongo, "version_tuple", version_tuple)
+    spec = importlib.util.spec_from_file_location("storage_with_supported_pymongo", aio_storage.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.pymongo is not None
+    client = Mock()
+    client.close = AsyncMock()
+    collection = client.get_default_database.return_value.get_collection.return_value
+    collection.create_index = AsyncMock(return_value="key_1")
+    monkeypatch.setattr(module.pymongo, "AsyncMongoClient", Mock(return_value=client))
+
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+    storage = await module.async_ordered_storage(config, name="supported_version")
+    await storage.close()
+    client.close.assert_awaited_once()
+
+
+async def test_mongo_rejects_motor_io_loop_arg():
+    """Motor's io_loop option in mongo.args is rejected by PyMongo Async with ConfigurationError."""
+    from datasketch.aio.storage import AsyncMongoListStorage, AsyncMongoSetStorage
+
+    config = {
+        "type": "aiomongo",
+        "mongo": {"host": "localhost", "port": 27017, "args": {"io_loop": object()}},
+    }
+    for storage_cls in (AsyncMongoListStorage, AsyncMongoSetStorage):
+        with pytest.raises(ConfigurationError, match="io_loop"):
+            storage_cls(config, name="io_loop_test")
+
+    lsh = AsyncMinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    with pytest.raises(ConfigurationError, match="io_loop"):
+        await lsh
+    assert lsh.keys is None
+    assert lsh.hashtables is None
+
+
+async def test_mongo_storage_loads_without_motor(monkeypatch):
+    """The aiomongo backend must not require motor to be installed."""
+    from datasketch.aio import storage as aio_storage
+
+    monkeypatch.setitem(sys.modules, "motor", None)
+    monkeypatch.setitem(sys.modules, "motor.motor_asyncio", None)
+    spec = importlib.util.spec_from_file_location("storage_without_motor", aio_storage.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    client = Mock()
+    client.close = AsyncMock()
+    collection = client.get_default_database.return_value.get_collection.return_value
+    collection.create_index = AsyncMock(return_value="key_1")
+    monkeypatch.setattr(module.pymongo, "AsyncMongoClient", Mock(return_value=client))
+
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+    storage = await module.async_ordered_storage(config, name="no_motor_keys")
+    assert storage._collection_name == "lsh_no_motor_keys"
+    await storage.close()
+    client.close.assert_awaited_once()
+
+
+async def test_mongo_collection_names_and_document_schema(monkeypatch):
+    """Collection names and BSON document layout stay identical after switching to PyMongo Async."""
+    created_collections = []
+    inserted_docs = {}
+
+    def make_client(*args, **kwargs):
+        client = Mock()
+        client.close = AsyncMock()
+
+        def get_database(default_db):
+            db = Mock()
+
+            def get_collection(name):
+                created_collections.append((default_db, name))
+                inserted_docs[name] = []
+                coll = Mock()
+                coll.create_index = AsyncMock(return_value="key_1")
+                coll.find_one = AsyncMock(return_value=None)
+
+                async def insert_one(*, document):
+                    inserted_docs[name].append(document)
+
+                coll.insert_one = AsyncMock(side_effect=insert_one)
+                return coll
+
+            db.get_collection.side_effect = get_collection
+            return db
+
+        client.get_default_database.side_effect = get_database
+        return client
+
+    monkeypatch.setattr("pymongo.AsyncMongoClient", make_client)
+    config = {
+        "type": "aiomongo",
+        "basename": b"compat",
+        "mongo": {"host": "localhost", "port": 27017, "db": "lsh_db"},
+    }
+    m = MinHash(num_perm=8)
+    m.update(b"sample")
+
+    async with AsyncMinHashLSH(num_perm=8, params=(2, 4), storage_config=config, prepickle=False) as lsh:
+        await lsh.insert(b"doc1", m)
+
+    assert created_collections == [
+        ("lsh_db", "lsh_compat_keys"),
+        ("lsh_db", "lsh_compat_bucket_0"),
+        ("lsh_db", "lsh_compat_bucket_1"),
+    ]
+    key_docs = inserted_docs["lsh_compat_keys"]
+    assert len(key_docs) == 1
+    assert key_docs[0]["key"] == b"doc1"
+    band_hashes = key_docs[0]["vals"]
+    assert len(band_hashes) == 2
+    assert inserted_docs["lsh_compat_bucket_0"] == [{"key": band_hashes[0], "vals": b"doc1"}]
+    assert inserted_docs["lsh_compat_bucket_1"] == [{"key": band_hashes[1], "vals": b"doc1"}]
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -88,6 +285,7 @@ async def test_mongo_open_waits_for_indexes(monkeypatch, cancel):
 
     def make_client(*args, **kwargs):
         client, index = Mock(), asyncio.get_running_loop().create_future()
+        client.close = AsyncMock()
         client.get_default_database.return_value.get_collection.return_value.create_index.return_value = index
         clients.append(client)
         indexes.append(index)
@@ -95,7 +293,7 @@ async def test_mongo_open_waits_for_indexes(monkeypatch, cancel):
             requested.set()
         return client
 
-    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", make_client)
+    monkeypatch.setattr("pymongo.AsyncMongoClient", make_client)
     config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
     lsh = AsyncMinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
     async with asyncio.timeout(5):
@@ -112,7 +310,7 @@ async def test_mongo_open_waits_for_indexes(monkeypatch, cancel):
         with pytest.raises(asyncio.CancelledError if cancel else OSError):
             await opening
         assert indexes[2].cancelled()
-        assert [client.close.call_count for client in clients] == [1, 1, 1]
+        assert [client.close.await_count for client in clients] == [1, 1, 1]
         assert lsh.keys is None
 
         # The same index can be opened again.
@@ -124,6 +322,7 @@ async def test_mongo_open_waits_for_indexes(monkeypatch, cancel):
         await opening
         assert lsh.keys is not None
         await lsh.close()
+        assert [client.close.await_count for client in clients[3:]] == [1, 1, 1]
 
 
 @pytest.mark.parametrize("params", [(0, 4), (2, 0), (-1, 4), (2, -1), (0, 0)])
@@ -148,7 +347,7 @@ def test_init_rejects_fixed_collection():
 
 async def test_open_rejects_fixed_collection(monkeypatch):
     client = Mock()
-    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", client)
+    monkeypatch.setattr("pymongo.AsyncMongoClient", client)
     config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
     lsh = AsyncMinHashLSH(storage_config=config)
     config["mongo"]["collection_name"] = "shared"
@@ -686,10 +885,11 @@ class TestAsyncMinHashLSH:
             m1.update(b"a")
             await lsh.insert(b"a", m1)
 
-        database = AsyncIOMotorClient(config["mongo"]["url"]).get_default_database("lsh_test")
-        collection_names = await database.list_collection_names()
-        assert len(collection_names) > 0
-        await database.client.drop_database(database.name)
+        async with AsyncMongoClient(config["mongo"]["url"]) as client:
+            database = client.get_default_database("lsh_test")
+            collection_names = await database.list_collection_names()
+            assert len(collection_names) > 0
+            await client.drop_database(database.name)
 
     @pytest.mark.skipif(not DO_TEST_MONGO, reason="MongoDB-specific test")
     async def test_collection_prefix(self):
@@ -705,9 +905,69 @@ class TestAsyncMinHashLSH:
             assert await lsh.query(m1) == [b"a"]
 
         dsn = MONGO_URL or "mongodb://{host}:{port}/{db}".format(**config["mongo"])
-        names = await AsyncIOMotorClient(dsn).get_default_database("lsh_test").list_collection_names()
+        async with AsyncMongoClient(dsn) as client:
+            names = await client.get_default_database("lsh_test").list_collection_names()
         assert sum(name.startswith("unit_test_") for name in names) == 3
         _clear_mongo()
+
+    @pytest.mark.skipif(not DO_TEST_MONGO, reason="MongoDB-specific test")
+    async def test_mongo_stored_layout_and_reopen_compatibility(self):
+        """Verify collection names, stored documents, buffered deletion, and reopening an existing index."""
+        config = {
+            "type": "aiomongo",
+            "basename": b"compat_idx",
+            "mongo": STORAGE_CONFIG_MONGO["mongo"].copy(),
+        }
+        m1, m2, m3 = MinHash(16), MinHash(16), MinHash(16)
+        m1.update(b"alpha")
+        m2.update(b"beta")
+        m3.update(b"gamma")
+
+        async with AsyncMinHashLSH(storage_config=config, num_perm=16, params=(2, 8), prepickle=False) as lsh:
+            await lsh.insert(b"k1", m1)
+            async with lsh.insertion_session(batch_size=2) as session:
+                await session.insert(b"k2", m2)
+                await session.insert(b"k3", m3)
+
+        dsn = MONGO_URL or "mongodb://{host}:{port}".format(**config["mongo"])
+        db_name = config["mongo"].get("db", "db_0")
+        with MongoClient(dsn) as sync_client:
+            db = sync_client.get_default_database(db_name)
+            names = set(db.list_collection_names())
+            expected_names = {"lsh_compat_idx_keys", "lsh_compat_idx_bucket_0", "lsh_compat_idx_bucket_1"}
+            assert expected_names <= names
+            for coll_name in expected_names:
+                assert "key_1" in db[coll_name].index_information()
+
+            key_doc = db["lsh_compat_idx_keys"].find_one({"key": b"k1"}, {"_id": False})
+            assert key_doc is not None
+            assert isinstance(key_doc["vals"], list)
+            assert len(key_doc["vals"]) == 2
+            for band_idx, band_hash in enumerate(key_doc["vals"]):
+                bucket_doc = db[f"lsh_compat_idx_bucket_{band_idx}"].find_one(
+                    {"key": band_hash, "vals": b"k1"},
+                    {"_id": False},
+                )
+                assert bucket_doc == {"key": band_hash, "vals": b"k1"}
+
+        # Reopen the existing index with a fresh AsyncMinHashLSH instance.
+        async with AsyncMinHashLSH(storage_config=config, num_perm=16, params=(2, 8), prepickle=False) as reopened:
+            assert await reopened.count() == 3
+            assert await reopened.has_key(b"k1")
+            assert b"k1" in await reopened.query(m1)
+            assert b"k2" in await reopened.query(m2)
+            assert [sum(table.values()) for table in await reopened.get_counts()] == [3, 3]
+
+            async with reopened.delete_session(batch_size=2) as session:
+                await session.remove(b"k2")
+                await session.remove(b"k3")
+
+            assert await reopened.count() == 1
+            assert await reopened.has_key(b"k1")
+            assert not await reopened.has_key(b"k2")
+            assert not await reopened.has_key(b"k3")
+            assert await reopened.query(m1) == [b"k1"]
+            assert [sum(table.values()) for table in await reopened.get_counts()] == [1, 1]
 
 
 class TestWeightedMinHashLSH:

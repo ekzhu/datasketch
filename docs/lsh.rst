@@ -404,7 +404,7 @@ in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
 for clustering tasks,
 and maximize the throughput of your service.
 
-We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
+We currently provide asynchronous MongoDB storage (*PyMongo Async*, pymongo 4.13 or newer) and Redis storage.
 
 Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
 list per sketch in input order. This limits concurrent queries to ten.
@@ -422,6 +422,13 @@ Each band and the keys need a MongoDB collection of their own. Set
 is rejected, because it would mix all records in one collection.
 An index that was written with ``collection_name`` cannot be converted. Insert the
 original sketches into a new index with ``collection_prefix``, then drop the old collection.
+
+The ``aiomongo`` backend uses PyMongo Async (``pymongo`` 4.13 or newer) instead of
+Motor. Existing indexes written with Motor keep the same database, collection names,
+and document layout and can be reopened directly. When migrating from Motor, remove
+the Motor-specific ``io_loop`` option from ``mongo["args"]`` if set: PyMongo Async
+uses the running event loop automatically and raises
+``pymongo.errors.ConfigurationError`` for ``io_loop``.
 
 The Asynchronous MongoDB storage option can be configured using:
 
