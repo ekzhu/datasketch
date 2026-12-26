@@ -6,13 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 DOCS = Path(__file__).resolve().parent.parent / "docs"
+PAGES = {"dev": ["index", "lsh", "b-bit-minhash"], "v1.10.0": ["index", "lsh"]}
 
 
 class TestVersionLinks(unittest.TestCase):
-    PAGES = {"dev": ["index", "lsh", "b-bit-minhash"], "v1.10.0": ["index", "lsh"]}
-
     def _links(self, version, pagename):
-        env = {"DOCS_VERSION": version, "DOCS_PAGES": json.dumps(self.PAGES)}
+        env = {"DOCS_VERSION": version, "DOCS_PAGES": json.dumps(PAGES)}
         with patch.dict(os.environ, env):
             conf = runpy.run_path(str(DOCS / "conf.py"))
         # Sphinx gives the path from the current page to the root of its version.
