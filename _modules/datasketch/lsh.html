@@ -90,12 +90,13 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">scipy.integrate</span><span class="w"> </span><span class="kn">import</span> <span class="n">quad</span> <span class="k">as</span> <span class="n">integrate</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHash</span><span class="p">,</span> <span class="n">_check_scheme_consistency</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">_SCHEME_LEGACY</span><span class="p">,</span> <span class="n">MinHash</span><span class="p">,</span> <span class="n">_check_scheme_consistency</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.storage</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_BUCKET_NAME_SUFFIX</span><span class="p">,</span>
     <span class="n">_DEFAULT_BUFFER_SIZE</span><span class="p">,</span>
     <span class="n">_KEYS_NAME_SUFFIX</span><span class="p">,</span>
     <span class="n">_RANDOM_NAME_LENGTH</span><span class="p">,</span>
+    <span class="n">DictListStorage</span><span class="p">,</span>
     <span class="n">OrderedStorage</span><span class="p">,</span>
     <span class="n">UnorderedStorage</span><span class="p">,</span>
     <span class="n">_random_name</span><span class="p">,</span>
@@ -296,6 +297,17 @@
         <span class="c1"># storage (e.g. Redis) re-learns the scheme on its first insert.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_minhash_scheme</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span></div>
 
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">__setstate__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">state</span><span class="p">:</span> <span class="nb">dict</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
+        <span class="n">in_memory</span> <span class="o">=</span> <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="p">,</span> <span class="n">DictListStorage</span><span class="p">)</span>
+        <span class="k">if</span> <span class="s2">"_require_bytes_keys"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">state</span><span class="p">:</span>
+            <span class="c1"># Pickled before version 1.8.0: apply the same rule as the constructor.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_require_bytes_keys</span> <span class="o">=</span> <span class="ow">not</span> <span class="p">(</span><span class="n">in_memory</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">prepickle</span><span class="p">)</span>
+        <span class="k">if</span> <span class="s2">"_minhash_scheme"</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">state</span><span class="p">:</span>
+            <span class="c1"># Pickled before version 2.0.0, when every MinHash used the legacy scheme.</span>
+            <span class="c1"># External storage is not read here, it re-learns the scheme on its first insert.</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_minhash_scheme</span> <span class="o">=</span> <span class="n">_SCHEME_LEGACY</span> <span class="k">if</span> <span class="n">in_memory</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">keys</span><span class="o">.</span><span class="n">size</span><span class="p">()</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="k">else</span> <span class="kc">None</span>
 
     <span class="nd">@property</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">buffer_size</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">int</span><span class="p">:</span>

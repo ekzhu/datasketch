@@ -940,6 +940,8 @@
         <span class="c1"># MinHash pickled before version 2.0.0 predates permutation schemes</span>
         <span class="c1"># and always used the legacy scheme.</span>
         <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"scheme"</span><span class="p">,</span> <span class="n">_SCHEME_LEGACY</span><span class="p">)</span>
+        <span class="c1"># MinHash pickled before version 1.8.0 predates gpu_mode.</span>
+        <span class="n">state</span><span class="o">.</span><span class="n">setdefault</span><span class="p">(</span><span class="s2">"_gpu_mode"</span><span class="p">,</span> <span class="s2">"disable"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">state</span><span class="p">)</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">_VALID_SCHEMES</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"scheme must be one of </span><span class="si">%s</span><span class="s2">, got </span><span class="si">%r</span><span class="s2">"</span> <span class="o">%</span> <span class="p">(</span><span class="s2">", "</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">_VALID_SCHEMES</span><span class="p">),</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">))</span>
