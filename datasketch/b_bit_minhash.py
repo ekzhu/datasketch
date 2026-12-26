@@ -215,9 +215,12 @@ class bBitMinHash:
             # we have A1(r1, b1) = A2(r2, b2) = A,
             # then the limits for both C1 and C2 are A.
             return a1, a2
-        div = 1 / (r1 + r2)
-        c1 = (a1 * r2 + a2 * r1) * div
-        c2 = (a1 * r1 + a2 * r2) * div
+        # Normalize the weights before using them: 1 / (r1 + r2) overflows
+        # when both ratios are subnormal.
+        w1 = r1 / (r1 + r2)
+        w2 = r2 / (r1 + r2)
+        c1 = a1 * w2 + a2 * w1
+        c2 = a1 * w1 + a2 * w2
         return c1, c2
 
     def _find_slot_size(self, b):
