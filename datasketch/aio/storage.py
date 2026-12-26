@@ -36,11 +36,11 @@ except ImportError:
     ReturnDocument = None
 
 try:
-    import redis
-
-    if redis.__version__ < "4.2.0rc1":
-        raise ImportError("Can't use AsyncMinHashLSH module. Redis version should be >=4.2.0rc1")
     import redis.asyncio as redis
+
+    # Redis.aclose() was added in redis-py 5.0.1.
+    if not hasattr(redis.Redis, "aclose"):
+        redis = None
 except ImportError:
     redis = None
 
@@ -51,15 +51,25 @@ __all__ = [
 ]
 
 
+async def _create_key_index(storage):
+    """Wait for the index of a MongoDB storage. Close the storage on failure."""
+    try:
+        await storage._collection.create_index("key", background=True)
+    except BaseException:
+        await storage.close()
+        raise
+    return storage
+
+
 async def async_ordered_storage(config, name=None):
     tp = config["type"]
     if tp == "aiomongo":
         if motor is None:
             raise RuntimeError("motor is not installed")
-        return AsyncMongoListStorage(config, name=name)
+        return await _create_key_index(AsyncMongoListStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
-            raise RuntimeError("redis is not installed")
+            raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
         return AsyncRedisListStorage(config, name=name)
     raise ValueError('Unknown config ["type"]')
 
@@ -69,10 +79,10 @@ async def async_unordered_storage(config, name=None):
     if tp == "aiomongo":
         if motor is None:
             raise RuntimeError("motor is not installed")
-        return AsyncMongoSetStorage(config, name=name)
+        return await _create_key_index(AsyncMongoSetStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
-            raise RuntimeError("redis is not installed")
+            raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
         return AsyncRedisSetStorage(config, name=name)
     raise ValueError('Unknown config ["type"]')
 
@@ -184,7 +194,6 @@ if motor is not None and ReturnDocument is not None:
             self._batch_size = 1000
             self._mongo_client = motor.motor_asyncio.AsyncIOMotorClient(dsn, **additional_args)
             self._collection = self._mongo_client.get_default_database(db_lsh).get_collection(self._collection_name)
-            self._collection.create_index("key", background=True)
 
             self._initialized = True
             self._buffer = AsyncMongoBuffer(self._collection, self._batch_size)
@@ -504,11 +513,11 @@ if redis is not None and RedisStorage is not None:
             buffer = kwargs.pop("buffer", False)
             redis_key = self.redis_key(key)
             if buffer:
-                await self._buffer.srem(redis_key, val)
+                await self._buffer.eval(self._REMOVE_SET_VALUE, 2, redis_key, self._name, val, key)
             else:
                 await self._redis.srem(redis_key, val)
                 if not await self._redis.exists(redis_key):  # type: ignore
-                    await self._redis.hdel(self._name, redis_key)  # type: ignore
+                    await self._redis.hdel(self._name, key)  # type: ignore
 
         async def _insert(self, r, key, *values):
             redis_key = self.redis_key(key)

@@ -28,6 +28,17 @@ def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
 
 
+@pytest.mark.parametrize("k", [50, 100])
+def test_query_returns_k_neighbors_above_ef_construction(k):
+    points = np.random.RandomState(0).rand(100, 2)
+    index = HNSW(l2_distance, ef_construction=10, seed=0)
+    for i, point in enumerate(points):
+        index.insert(i, point)
+    query = np.zeros(2)
+    expected = np.argsort(np.linalg.norm(points - query, axis=1))[:k].tolist()
+    assert [key for key, _ in index.query(query, k=k)] == expected
+
+
 @pytest.mark.parametrize("reversed_edges", [False, True])
 @pytest.mark.parametrize("initial_state", ["empty", "populated", "cleared"])
 def test_copy_preserves_reversed_edges_when_inserting(reversed_edges, initial_state):
@@ -189,6 +200,52 @@ def test_insert_rejects_negative_level(reversed_edges):
     index.insert("b", np.zeros(2), level=0)
     index.insert("c", np.full(2, 2.0))
     assert {key for key, _ in index.query(np.zeros(2), k=3)} == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize("m", [1, 0, -1, -16, False, True, 1.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m(m):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="m"):
+            HNSW(l2_distance, m=m)
+    assert caught == []
+
+
+@pytest.mark.parametrize("m0", [0, -1, -8, False, True, 0.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m0(m0):
+    with pytest.raises(ValueError, match="m0"):
+        HNSW(l2_distance, m0=m0)
+
+
+@pytest.mark.parametrize("m0", [None, 1, np.int64(2)])
+def test_init_accepts_minimum_valid_neighbor_limits(m0):
+    index = HNSW(l2_distance, m=2, m0=m0, seed=7)
+    assert type(index._m) is int
+    assert type(index._m0) is int
+    assert index._m0 == (4 if m0 is None else int(m0))
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
+    assert list(index) == ["a", "b"]
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_init_converts_narrow_numpy_int_m_without_overflow(reversed_edges):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        index = HNSW(l2_distance, m=np.uint8(128), seed=7, reversed_edges=reversed_edges)
+    assert caught == []
+    assert type(index._m) is int
+    assert type(index._m0) is int
+    assert index._m == 128
+    assert index._m0 == 256
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
 
 
 class TestHNSW(unittest.TestCase):

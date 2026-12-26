@@ -21,6 +21,11 @@ Philippe Flajolet, Éric Fusy, Olivier Gandouet and Frédéric Meunier.
       h.update(d.encode('utf8'))
     print("Estimated cardinality is", h.count())
 
+    # Or update with an iterable of values in one call.
+    h_batch = HyperLogLog()
+    h_batch.update_batch(d.encode('utf8') for d in data1)
+    print("Estimated cardinality is", h_batch.count())
+
     s1 = set(data1)
     print("Actual cardinality is", len(s1))
 

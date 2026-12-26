@@ -1,8 +1,10 @@
 import os
+import tempfile
 import unittest
 from glob import glob
 
 import numpy as np
+import pytest
 
 from datasketch.lsh_bloom import BloomTable, MinHashLSHBloom
 from datasketch.minhash import MinHash
@@ -27,6 +29,17 @@ _SKIP_REASON = "pybloomfilter not installed (pip install datasketch[bloom])"
 
 @unittest.skipUnless(BLOOM_AVAILABLE, _SKIP_REASON)
 class TestBloomTable(unittest.TestCase):
+    def test_init_rejects_nonpositive_band_size(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for band_size in (0, -1):
+                fname = os.path.join(tmpdir, f"band-{band_size}.bf")
+                with (
+                    self.subTest(band_size=band_size),
+                    self.assertRaisesRegex(ValueError, "band_size must be positive"),
+                ):
+                    BloomTable(10, 0.01, band_size=band_size, fname=fname)
+                self.assertFalse(os.path.exists(fname))
+
     def test_insert(self):
         r = 3
         x = np.array([2, 3, 31], dtype=np.uint32)
@@ -148,6 +161,14 @@ class TestMinHashLSHBloom(unittest.TestCase):
 
         with self.assertWarns(RuntimeWarning):
             lsh.sync()
+
+
+@pytest.mark.parametrize("params", [(2, 0), (2, -1), (8, -1), (-2, -1)])
+def test_minhash_lsh_bloom_init_rejects_nonpositive_rows(tmp_path, params):
+    save_dir = tmp_path / "bloom"
+    with pytest.raises(ValueError, match="rows"):
+        MinHashLSHBloom(num_perm=16, n=10, fp=0.01, params=params, save_dir=str(save_dir))
+    assert not save_dir.exists()
 
 
 if __name__ == "__main__":
