@@ -89,7 +89,7 @@
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.lsh</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHashLSH</span><span class="p">,</span> <span class="n">integrate</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.lshensemble_partition</span><span class="w"> </span><span class="kn">import</span> <span class="n">optimal_partitions</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHash</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHash</span><span class="p">,</span> <span class="n">_check_scheme_consistency</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.storage</span><span class="w"> </span><span class="kn">import</span> <span class="n">_RANDOM_NAME_LENGTH</span><span class="p">,</span> <span class="n">_random_name</span>
 
 <span class="n">logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
@@ -288,7 +288,8 @@
 <span class="sd">        Raises:</span>
 <span class="sd">            ValueError: If the index is not empty, ``entries`` is empty,</span>
 <span class="sd">                a set size is not positive, a MinHash has the wrong length,</span>
-<span class="sd">                or a key appears more than once.</span>
+<span class="sd">                MinHashes have mixed permutation schemes, or a key appears</span>
+<span class="sd">                more than once.</span>
 
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_empty</span><span class="p">():</span>
@@ -304,12 +305,15 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Set size must be positive"</span><span class="p">)</span>
         <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">entries</span><span class="p">)</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"entries is empty"</span><span class="p">)</span>
-        <span class="c1"># Check keys across all entries: sets of different sizes go to</span>
-        <span class="c1"># different partitions, which can't see each other's keys.</span>
+        <span class="c1"># Check keys, lengths, and permutation schemes across all entries</span>
+        <span class="c1"># before writing partitions: sets of different sizes go to different</span>
+        <span class="c1"># partitions, which cannot see each other's keys or schemes.</span>
         <span class="n">keys</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+        <span class="n">scheme</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">minhash</span><span class="p">,</span> <span class="n">_</span> <span class="ow">in</span> <span class="n">entries</span><span class="p">:</span>
             <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">minhash</span><span class="p">)</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">h</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Expecting minhash with length </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">h</span><span class="si">}</span><span class="s2">, got </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">minhash</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+            <span class="n">scheme</span> <span class="o">=</span> <span class="n">_check_scheme_consistency</span><span class="p">(</span><span class="n">scheme</span><span class="p">,</span> <span class="n">minhash</span><span class="p">)</span>
             <span class="k">if</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">keys</span><span class="p">:</span>
                 <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"The given key already exists"</span><span class="p">)</span>
             <span class="n">keys</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
