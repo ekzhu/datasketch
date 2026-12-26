@@ -77,6 +77,11 @@ class AsyncMinHashLSH:
     ):
         if storage_config is None:
             storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+        if storage_config["type"] == "aiomongo" and "collection_name" in storage_config.get("mongo", {}):
+            raise ValueError(
+                "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
+                "Use collection_prefix instead."
+            )
         self._storage_config = storage_config.copy()
         self._storage_config["basename"] = self._storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self._basename = self._storage_config["basename"]

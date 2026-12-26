@@ -95,6 +95,12 @@ def test_init_accepts_positive_params(params):
     assert len(lsh.hashranges) == params[0]
 
 
+def test_init_rejects_fixed_collection():
+    config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017, "collection_name": "shared"}}
+    with pytest.raises(ValueError, match="collection_prefix"):
+        AsyncMinHashLSH(storage_config=config)
+
+
 def test_init_optimal_params():
     lsh = AsyncMinHashLSH(threshold=0.5, num_perm=8)
     assert lsh.b >= 1
@@ -630,20 +636,21 @@ class TestAsyncMinHashLSH:
         await database.client.drop_database(database.name)
 
     @pytest.mark.skipif(not DO_TEST_MONGO, reason="MongoDB-specific test")
-    async def test_arbitrary_collection(self):
+    async def test_collection_prefix(self):
         config = STORAGE_CONFIG_MONGO.copy()
         config["mongo"] = config["mongo"].copy()
-        config["mongo"]["collection_name"] = "unit_test_collection"
-        async with AsyncMinHashLSH(storage_config=config, threshold=0.5, num_perm=16) as lsh:
+        config["mongo"]["collection_prefix"] = "unit_test_"
+        async with AsyncMinHashLSH(storage_config=config, num_perm=16, params=(2, 8)) as lsh:
             m1 = MinHash(16)
             m1.update(b"a")
             await lsh.insert(b"a", m1)
+            assert await lsh.count() == 1
+            assert [sum(table.values()) for table in await lsh.get_counts()] == [1, 1]
+            assert await lsh.query(m1) == [b"a"]
 
         dsn = MONGO_URL or "mongodb://{host}:{port}/{db}".format(**config["mongo"])
-        collection = AsyncIOMotorClient(dsn).get_default_database("lsh_test").get_collection("unit_test_collection")
-        count = await collection.count_documents({})
-
-        assert count >= 1
+        names = await AsyncIOMotorClient(dsn).get_default_database("lsh_test").list_collection_names()
+        assert sum(name.startswith("unit_test_") for name in names) == 3
         _clear_mongo()
 
 
