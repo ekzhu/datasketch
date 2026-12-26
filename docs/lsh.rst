@@ -416,8 +416,12 @@ processes see :ref:`minhash_lsh_at_scale`.
 Use ``await lsh.clear()`` to empty a named index before rebuilding it.
 Finish all sessions and stop other clients using the same basename first.
 Clearing is not atomic. Retry an interrupted clear before resuming use.
-Use dedicated MongoDB collections for each table. A fixed ``collection_name``
-cannot isolate indexes and is rejected by this operation.
+
+Each band and the keys need a MongoDB collection of their own. Set
+``collection_prefix`` to choose how their names start. A fixed ``collection_name``
+is rejected, because it would mix all records in one collection.
+An index that was written with ``collection_name`` cannot be converted. Insert the
+original sketches into a new index with ``collection_prefix``, then drop the old collection.
 
 The Asynchronous MongoDB storage option can be configured using:
 
