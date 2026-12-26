@@ -15,6 +15,10 @@ else:
     # still subclass spmatrix there), so fall back to spmatrix for get_type_hints().
     _SparseArray = getattr(sparse, "sparray", sparse.spmatrix)
 
+# Number of values (samples x weights) that are hashed at once. The temporary
+# arrays then have 256 KiB each and stay in the CPU cache.
+_BLOCK_VALUES = 1 << 16
+
 
 def _validate_nonnegative_weights(values: np.ndarray) -> None:
     """Ensure all input weights are finite and non-negative."""
@@ -179,8 +183,10 @@ class WeightedMinHashGenerator:
         vzeros = v == 0
         if vzeros.all():
             raise ValueError("Input is all zeros")
-        v[vzeros] = np.nan
-        vlog = np.log(v)
+        # The log weight of a zero is -inf, which makes its ln_a +inf. It is
+        # never the minimum, because at least one weight is not zero.
+        with np.errstate(divide="ignore"):
+            vlog = np.log(v)
         return self._hash_from_log(vlog, self.rs, self.betas, self.ln_cs)
 
     def _minhash_sparse(self, v) -> WeightedMinHash:
@@ -216,14 +222,18 @@ class WeightedMinHashGenerator:
         ln_cs: np.ndarray,
         cidx: Optional[np.ndarray] = None,
     ) -> WeightedMinHash:
-        hashvalues = np.zeros((self.sample_size, 2), dtype=int)
-        for i in range(self.sample_size):
-            t = np.floor((vlog / rs[i]) + betas[i])
-            ln_y = (t - betas[i]) * rs[i]
-            ln_a = ln_cs[i] - ln_y - rs[i]
-            k = np.nanargmin(ln_a)
-            hashvalues[i][0] = int(cidx[k]) if cidx is not None else k
-            hashvalues[i][1] = int(t[k])
+        hashvalues = np.empty((self.sample_size, 2), dtype=int)
+        # Many samples of a short vector fit in one block. A long vector gets
+        # one sample per block, so the temporary arrays stay small.
+        block_size = max(1, _BLOCK_VALUES // len(vlog))
+        for start in range(0, self.sample_size, block_size):
+            block = slice(start, start + block_size)
+            t = np.floor(vlog / rs[block] + betas[block])
+            ln_y = (t - betas[block]) * rs[block]
+            ln_a = ln_cs[block] - ln_y - rs[block]
+            k = np.argmin(ln_a, axis=1)
+            hashvalues[block, 0] = k if cidx is None else cidx[k]
+            hashvalues[block, 1] = t[np.arange(len(k)), k]
         return WeightedMinHash(self.seed, hashvalues)
 
     def minhash_many(

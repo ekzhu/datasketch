@@ -107,6 +107,15 @@ def test_index_rejects_nonpositive_sizes_without_mutating_index(container, size,
     assert list(lsh.query(minhash, 1)) == ["valid"]
 
 
+def test_index_keeps_order_of_entries():
+    entries = [("large", MinHash(), 50), ("small", MinHash(), 5), ("medium", MinHash(), 20)]
+    before = list(entries)
+    lsh = MinHashLSHEnsemble(threshold=0.8, num_part=2)
+    lsh.index(entries)
+    assert entries == before
+    assert all(key in lsh for key, _, _ in entries)
+
+
 @pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
 @pytest.mark.parametrize("sizes", [(1, 10), (1, 1)], ids=["different-partitions", "same-partition"])
 def test_index_rejects_duplicate_keys_without_mutating_index(container, sizes):
