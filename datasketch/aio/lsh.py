@@ -149,10 +149,7 @@ class AsyncMinHashLSH:
         self._initialized = False
 
     async def __async_init(self):
-        async with self._lock:
-            if not self._initialized:
-                await self.init_storages()
-            self._initialized = True
+        await self.init_storages()
         return self
 
     def __await__(self):
@@ -202,31 +199,24 @@ class AsyncMinHashLSH:
         # The caller can still change the nested settings until here.
         _reject_fixed_collection(self._storage_config)
         if self._storage_config["type"] == "aioredis":
-            name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
-            fs = (
-                async_unordered_storage(
-                    config=self._storage_config,
-                    name=b"".join([self._basename, _BUCKET_NAME_SUFFIX, bytes([i])]),
-                )
-                for i in range(self.b)
-            )
+            name_ordered = self._basename + _KEYS_NAME_SUFFIX
+            names = (self._basename + _BUCKET_NAME_SUFFIX + bytes([i]) for i in range(self.b))
         else:
-            name_ordered = "".join([self._basename.decode("utf-8"), _KEYS_NAME_SUFFIX.decode("utf-8")])
-            fs = (
-                async_unordered_storage(
-                    config=self._storage_config,
-                    name="".join([self._basename.decode("utf-8"), _BUCKET_NAME_SUFFIX.decode("utf-8"), str(i)]),
-                )
-                for i in range(self.b)
-            )
+            name_ordered = (self._basename + _KEYS_NAME_SUFFIX).decode("utf-8")
+            prefix = (self._basename + _BUCKET_NAME_SUFFIX).decode("utf-8")
+            names = (prefix + str(i) for i in range(self.b))
 
         # The key storage comes first, so that its coroutine is always awaited.
+        fs = (async_unordered_storage(self._storage_config, name=name) for name in names)
         fs = chain((async_ordered_storage(self._storage_config, name=name_ordered),), fs)
         self.keys, *self.hashtables = await _open_storages(fs)
+        self.batch_size = self._batch_size
 
     async def init_storages(self):
-        if self.keys is None:
-            await self._create_storages()
+        async with self._lock:
+            if self.keys is None:
+                await self._create_storages()
+            self._initialized = True
 
     async def close(self):
         """Release the storage handles. Finish pending operations before closing.
