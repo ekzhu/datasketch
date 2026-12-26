@@ -436,6 +436,8 @@ if cassandra is not None:
             else:
                 self._statements_and_parameters = []
                 self._select_statements_and_parameters_with_decoders = []
+            # Results of buffered selects that this storage has not collected yet
+            self._select_results = []
 
             # Both bucket tables and keys tables use byte strings as keys and values.
             # Since prepickle=False requires bytes, we use one Cassandra table for both types.
@@ -673,30 +675,31 @@ if cassandra is not None:
             :param iterable[byte|str] keys: the keys
             """
             statements_and_parameters_with_decoders = [
-                ((self._stmt_get, (key,)), (lambda x: x, lambda x: x)) for key in keys
+                ((self._stmt_get, (key,)), (lambda x: x, lambda x: x), self._select_results) for key in keys
             ]
             self._select_statements_and_parameters_with_decoders.extend(statements_and_parameters_with_decoders)
 
         def collect_select_buffer(self):
             """Perform buffered select queries.
 
+            Note: a shared buffer also contains the queries of other storages. They run in the
+                same batch and their results are kept until the other storages collect them.
+
             :return: list of list of query results
             """
-            if not self._select_statements_and_parameters_with_decoders:
-                return []
             # copy the underlying list in a python2/3 compatible way
             buffer = list(self._select_statements_and_parameters_with_decoders)
             # delete the actual elements in a python2/3 compatible way
             del self._select_statements_and_parameters_with_decoders[:]
-            statements_and_parameters, decoders = zip(*buffer)
 
-            query_results = self._select(statements_and_parameters)
-            ret = []
-            for rows, (_key_decoder, val_decoder) in zip(query_results, decoders):
+            query_results = self._select(statement for statement, _, _ in buffer)
+            for rows, (_, (_key_decoder, val_decoder), results) in zip(query_results, buffer):
                 values = []
                 for row in rows:
                     values.append((val_decoder(row.value), row.ts))
-                ret.append([x[0] for x in sorted(values, key=operator.itemgetter(1))])
+                results.append([x[0] for x in sorted(values, key=operator.itemgetter(1))])
+            ret = list(self._select_results)
+            del self._select_results[:]
             return ret
 
         def select(self, keys):

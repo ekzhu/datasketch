@@ -131,6 +131,30 @@ def test_cassandra_storage_passes_its_kind_to_the_client(storage_kind):
     client.assert_called_once_with({}, b"example", 100, storage_kind)
 
 
+@pytest.mark.skipif(not hasattr(storage_module, "CassandraClient"), reason="cassandra-driver is unavailable")
+def test_cassandra_shared_select_buffer_returns_results_per_table():
+    def execute_concurrent(_session, statements, concurrency):
+        # Each row names the table and the key of its query.
+        return [(True, [SimpleNamespace(value=(query.split()[5], key), ts=0)]) for query, (key,) in statements]
+
+    session = Mock()
+    session.prepare.side_effect = lambda query: query
+    with (
+        patch.object(storage_module.CassandraSharedSession, "get_session", return_value=session),
+        patch.object(storage_module.CassandraClient, "_validate_table_schema"),
+        patch.object(storage_module.c_concurrent, "execute_concurrent", side_effect=execute_concurrent) as execute,
+    ):
+        one = storage_module.CassandraClient({"shared_buffer": True}, b"one", 100)
+        two = storage_module.CassandraClient({"shared_buffer": True}, b"two", 100)
+        one.add_to_select_buffer([b"a"])
+        two.add_to_select_buffer([b"b"])
+        one.add_to_select_buffer([b"c"])
+        assert one.collect_select_buffer() == [[("lsh_one", b"a")], [("lsh_one", b"c")]]
+        assert two.collect_select_buffer() == [[("lsh_two", b"b")]]
+        assert one.collect_select_buffer() == two.collect_select_buffer() == []
+    execute.assert_called_once()
+
+
 @pytest.mark.skipif(not DO_TEST_CASSANDRA, reason="DO_TEST_CASSANDRA not set")
 def test_cassandra_legacy_ordering_and_new_storage_semantics():
     config = {
