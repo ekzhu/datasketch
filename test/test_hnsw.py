@@ -55,7 +55,24 @@ def test_moved_points_stay_reachable(reversed_edges):
 
 
 @pytest.mark.parametrize("reversed_edges", [False, True])
-def test_update_failing_at_any_distance_call_leaves_index_unchanged(reversed_edges):
+def test_update_refreshes_incoming_edge_distances(reversed_edges):
+    index = HNSW(l2_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(np.random.RandomState(0).rand(5, 2))))
+
+    index.insert(1, np.array([3.0, 3.0]))
+
+    # Node 2 points to node 1, but is neither an old nor a new neighbor of it.
+    assert 1 in index._graphs[0][2]
+    assert 2 not in index._graphs[0][1]
+    for layer in index._graphs:
+        for key in layer:
+            for neighbor, distance in layer[key].items():
+                assert distance == pytest.approx(l2_distance(index[key], index[neighbor]))
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("key", [1, 3])
+def test_update_failing_at_any_distance_call_leaves_index_unchanged(key, reversed_edges):
     calls_left = [None]
 
     def flaky_distance(x, y):
@@ -73,7 +90,7 @@ def test_update_failing_at_any_distance_call_leaves_index_unchanged(reversed_edg
     while True:
         calls_left[0] = failures
         try:
-            index.insert(3, np.array([2.0, 2.0]))
+            index.insert(key, np.array([2.0, 2.0]))
         except RuntimeError:
             calls_left[0] = None
             assert index == before

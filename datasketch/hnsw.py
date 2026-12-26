@@ -647,6 +647,13 @@ class HNSW(MutableMapping):
                     updated_edges = {p: d for d, p in self._heuristic_prune(candidates, layer_m)}
                     saved_edges.setdefault((layer_idx, neighbor_key), old_edges)
                     layer[neighbor_key] = updated_edges
+                # The old and new neighbors have current distances by now. Any
+                # other node that points to the moved point needs a new one.
+                stale_keys = [p for p in layer.get_reverse_edges(key) if (layer_idx, p) not in saved_edges]
+                for p in stale_keys:
+                    dist = self._distance_func(new_point, self._nodes[p].point)
+                    saved_edges[(layer_idx, p)] = layer[p]
+                    layer[p] = {**layer[p], key: dist}
         except BaseException:
             self._nodes[key].point = old_point
             for (layer_idx, node_key), edges in saved_edges.items():
