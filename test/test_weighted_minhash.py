@@ -1,4 +1,5 @@
 import pickle
+import tracemalloc
 import typing
 import unittest
 import warnings
@@ -319,6 +320,42 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
                 self.assertEqual(actual, expected)
                 self.assertEqual(matrix.dtype, dtype)
                 np.testing.assert_array_equal(matrix.data, [count, count])
+
+    def test_minhash_many_batches_match_minhash(self):
+        mg = WeightedMinHashGenerator(40, 16, seed=7)
+        rng = np.random.RandomState(5)
+        X = np.where(rng.uniform(size=(30, 40)) < 0.3, rng.uniform(0.01, 9, (30, 40)), 0)
+        # Empty rows at the start, in the middle and at the end, and one full row.
+        X[[0, 1, 9, 10, 11, 20, 29]] = 0
+        X[15] = 3
+        expected = [mg.minhash(row) if row.any() else None for row in X]
+        # From one row per batch to all rows in one batch.
+        for batch_values in (1, 16 * 13, 16 * 39, 16 * 40, 16 * 41, 16 * 200, 1 << 22):
+            with (
+                self.subTest(batch_values=batch_values),
+                patch("datasketch.weighted_minhash._BATCH_VALUES", batch_values),
+            ):
+                self.assertEqual(mg.minhash_many(X), expected)
+                self.assertEqual(mg.minhash_many(sp.sparse.csr_matrix(X)), expected)
+
+    def test_minhash_many_accepts_narrow_numpy_sample_size(self):
+        rows = np.ones((2, 3))
+        for dtype in (np.int8, np.uint8):
+            with self.subTest(dtype=dtype):
+                generator = WeightedMinHashGenerator(3, dtype(8))
+                self.assertEqual(generator.minhash_many(rows), [generator.minhash(row) for row in rows])
+
+    def test_minhash_many_memory_does_not_grow_with_rows(self):
+        mg = WeightedMinHashGenerator(100, 128)
+        X = sp.sparse.csr_matrix(np.ones((2500, 100), dtype=np.float32))
+        tracemalloc.start()
+        try:
+            mg.minhash_many(X)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # One float32 array for all rows and samples has 128 MB, and several are needed.
+        self.assertLess(peak, 200e6)
 
     def test_minhash_many_empty_batches(self):
         mg = WeightedMinHashGenerator(3, 32, 17)
