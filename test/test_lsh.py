@@ -48,6 +48,39 @@ class TestMinHashLSH(unittest.TestCase):
             with self.subTest(params=params), self.assertRaisesRegex(ValueError, "rows"):
                 MinHashLSH(num_perm=16, params=params)
 
+    def test_buffer_size_and_sessions_reject_invalid_values(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 4))
+        storages = [lsh.keys, *lsh.hashtables]
+        default = lsh.buffer_size
+        for storage in storages:
+            storage.buffer_size = 7
+
+        invalid_sizes = (0, -1, 1.5, float("nan"), float("inf"), True, False, "10", None)
+        for size in invalid_sizes:
+            with self.subTest(target="setter", size=size):
+                with self.assertRaisesRegex(ValueError, "buffer_size must be a positive integer"):
+                    lsh.buffer_size = size
+                self.assertEqual(lsh.buffer_size, default)
+                self.assertEqual([storage.buffer_size for storage in storages], [7, 7, 7])
+            for session in (lsh.insertion_session, lsh.deletion_session):
+                with self.subTest(target=session.__name__, size=size):
+                    with self.assertRaisesRegex(ValueError, "buffer_size must be a positive integer"):
+                        session(buffer_size=size)
+                    self.assertEqual(lsh.buffer_size, default)
+                    self.assertEqual([storage.buffer_size for storage in storages], [7, 7, 7])
+
+        for valid_size in (1, np.int64(12)):
+            with self.subTest(valid_size=valid_size):
+                with lsh.insertion_session(buffer_size=valid_size):
+                    self.assertEqual(lsh.buffer_size, int(valid_size))
+                    self.assertIs(type(lsh.buffer_size), int)
+                    self.assertEqual([storage.buffer_size for storage in storages], [int(valid_size)] * 3)
+                    self.assertTrue(all(type(storage.buffer_size) is int for storage in storages))
+                with lsh.deletion_session(buffer_size=valid_size):
+                    self.assertEqual(lsh.buffer_size, int(valid_size))
+                    self.assertIs(type(lsh.buffer_size), int)
+                    self.assertEqual([storage.buffer_size for storage in storages], [int(valid_size)] * 3)
+
     def test_init(self):
         lsh = MinHashLSH(threshold=0.8)
         self.assertTrue(lsh.is_empty())
