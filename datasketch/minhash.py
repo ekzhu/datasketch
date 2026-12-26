@@ -809,6 +809,8 @@ class MinHash:
         # MinHash pickled before version 2.0.0 predates permutation schemes
         # and always used the legacy scheme.
         state.setdefault("scheme", _SCHEME_LEGACY)
+        # MinHash pickled before version 1.8.0 predates gpu_mode.
+        state.setdefault("_gpu_mode", "disable")
         self.__dict__.update(state)
         if self.scheme not in _VALID_SCHEMES:
             raise ValueError("scheme must be one of %s, got %r" % (", ".join(_VALID_SCHEMES), self.scheme))
