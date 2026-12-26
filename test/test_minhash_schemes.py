@@ -10,6 +10,7 @@ import base64
 import pickle
 import struct
 import unittest
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 
@@ -21,6 +22,7 @@ from datasketch import (
     MinHashLSHForest,
     WeightedMinHashGenerator,
 )
+from datasketch.aio import AsyncMinHashLSH
 from datasketch.b_bit_minhash import bBitMinHash
 from datasketch.hashfunc import sha1_hash32, sha1_hash64
 from datasketch.minhash import _fmix
@@ -396,6 +398,17 @@ class TestLSHSchemeGuards(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.insert("z", self._mh("legacy"))
 
+    def test_legacy_indexes_cannot_bypass_the_merge_scheme_check(self):
+        first = MinHashLSH(num_perm=128)
+        first.insert("affine", self._mh("affine32"))
+        second = MinHashLSH(num_perm=128)
+        second.insert("legacy", self._mh("legacy"))
+        del first._minhash_hashfunc
+        del second._minhash_hashfunc
+        for destination, source in [(first, second), (second, first)]:
+            with self.assertRaisesRegex(ValueError, "scheme"):
+                destination.merge(source)
+
     def test_lsh_pickle_preserves_learned_scheme(self):
         lsh = MinHashLSH(threshold=0.5, num_perm=128)
         lsh.insert("k", self._mh("affine32"))
@@ -403,6 +416,68 @@ class TestLSHSchemeGuards(unittest.TestCase):
         with self.assertRaises(ValueError):
             restored.query(self._mh("legacy"))
         self.assertIn("k", restored.query(self._mh("affine32")))
+
+    def test_custom_functions_without_ids_are_not_retained_by_indexes(self):
+        first = MinHash(16, hashfunc=lambda value: value)
+        other = MinHash(16, hashfunc=lambda value: value)
+        other.update(2)
+        second = MinHash(16, hashfunc=lambda value: value, hashfunc_id="v1")
+        first.update(2)
+        second.update(2)
+        self.assertEqual(first.jaccard(other), 1.0)
+        self.assertEqual(first.jaccard(second), 1.0)
+        second.merge(first)
+        lsh = MinHashLSH(num_perm=16, params=(4, 4))
+        lsh.insert("first", first)
+        restored = pickle.loads(pickle.dumps(lsh))
+        self.assertEqual(restored.query(second), ["first"])
+        self.assertEqual(restored.query(LeanMinHash(first)), ["first"])
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            restored.query(MinHash(16))
+        # Queries and rejected inserts must not teach the index a new ID.
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            restored.insert("first", second)
+        third = MinHash(16, hashfunc=fake_hash_func, hashfunc_id="v2")
+        restored.insert("third", third)
+        restored.insert("unknown", first)
+        restored.insert("lean", LeanMinHash(first))
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            restored.query(second)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            restored.add_to_query_buffer(second)
+        restored.clear()
+        restored.insert("second", second)
+
+    def test_merge_retains_known_custom_id_in_either_order(self):
+        for left_id, right_id in [(None, "v1"), ("v1", None)]:
+            left = MinHashLSH(num_perm=16, params=(4, 4))
+            right = MinHashLSH(num_perm=16, params=(4, 4))
+            left.insert("left", MinHash(16, hashfunc=fake_hash_func, hashfunc_id=left_id))
+            right.insert("right", MinHash(16, hashfunc=fake_hash_func, hashfunc_id=right_id))
+            left.merge(right)
+            other = MinHash(16, hashfunc=fake_hash_func, hashfunc_id="v2")
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                left.query(other)
+            conflict = MinHashLSH(num_perm=16, params=(4, 4))
+            conflict.insert("conflict", other)
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                left.merge(conflict)
+            self.assertNotIn("conflict", left)
+
+    def test_forest_and_ensemble_reject_known_hash_mismatches(self):
+        first = MinHash(128)
+        other = MinHash(128, hashfunc=fake_hash_func)
+        forest = MinHashLSHForest(num_perm=128)
+        forest.add("first", first)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            forest.add("second", other)
+        forest.index()
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            forest.query_ranked(other, 1)
+        ensemble = MinHashLSHEnsemble(num_perm=128, num_part=2)
+        ensemble.index([("first", first, 3)])
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            list(ensemble.query(other, 3))
 
     def test_lshforest_mixed_scheme_raises(self):
         forest = MinHashLSHForest(num_perm=128)
@@ -428,6 +503,41 @@ class TestLSHSchemeGuards(unittest.TestCase):
         lsh = MinHashLSH(threshold=0.5, num_perm=128)
         lsh.insert("w1", gen.minhash(v))
         self.assertIn("w1", lsh.query(gen.minhash(v)))
+
+
+class TestAsyncLSHCompatibility(unittest.IsolatedAsyncioTestCase):
+    async def test_async_lsh_rejects_incompatible_hash_functions(self):
+        first = MinHash(16, hashfunc=fake_hash_func)
+        incompatible = MinHash(16)
+        lsh = AsyncMinHashLSH(
+            num_perm=16,
+            params=(4, 4),
+            storage_config={"type": "aiomongo"},
+            prepickle=False,
+        )
+        lsh.keys = Mock(
+            has_key=AsyncMock(return_value=False),
+            insert=AsyncMock(),
+        )
+        lsh.hashtables = [
+            Mock(
+                insert=AsyncMock(),
+                get=AsyncMock(return_value=[b"first"]),
+                has_key=AsyncMock(return_value=True),
+            )
+            for _ in range(lsh.b)
+        ]
+
+        with self.assertRaises(TypeError):
+            await lsh._insert("invalid", incompatible)
+        await lsh._insert(b"first", first)
+        restored = pickle.loads(pickle.dumps(lsh))
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            await restored.query(incompatible)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            await lsh.query(incompatible)
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            await lsh._query_b(incompatible, lsh.b)
 
 
 class TestFrozenFormat(unittest.TestCase):
