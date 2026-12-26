@@ -1,3 +1,4 @@
+import importlib.util
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -7,7 +8,7 @@ from datasketch.aio import storage as aio_storage
 
 pytestmark = pytest.mark.skipif(
     aio_storage.redis is None or aio_storage.RedisStorage is None,
-    reason="redis.asyncio>=4.2.0rc1 is required for async Redis storage tests",
+    reason="redis>=5.0.1 is required for async Redis storage tests",
 )
 
 STORAGE_CONFIG_REDIS = {
@@ -104,3 +105,15 @@ async def test_empty_buffer_leaves_client_open_on_execute_error(monkeypatch):
 
     assert first_client.aclose.await_count == 0
     assert storage._redis is first_client
+
+
+async def test_redis_client_without_aclose_is_rejected(monkeypatch):
+    """redis-py before 5.0.1 must fail at setup, not when the index is closed."""
+    monkeypatch.delattr(aio_storage.redis.Redis, "aclose")
+    spec = importlib.util.spec_from_file_location("storage_with_old_redis", aio_storage.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    for open_storage in (module.async_ordered_storage, module.async_unordered_storage):
+        with pytest.raises(RuntimeError, match=r"redis-py 5\.0\.1 or newer"):
+            await open_storage(STORAGE_CONFIG_REDIS, name=b"test_storage")
