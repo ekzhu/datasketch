@@ -1,13 +1,30 @@
+import base64
+import os
 import pickle
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import mockredis
 import numpy as np
 
 from datasketch.lsh import MinHashLSH
 from datasketch.minhash import MinHash
+from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
+
+DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
+
+# Pickled with version 2.1.0: x holds key "a" (sketch of b"a"), y holds keys "a" and "b" (sketch of b"b").
+# After x.merge(y), index.merge(x) stored both sketches of "a", but only the buckets of the first one.
+MERGED_INDEX_2_1_0 = (
+    b"gASVIgIAAAAAAACMDmRhdGFza2V0Y2gubHNolIwKTWluSGFzaExTSJSTlCmBlH2UKIwMX2J1ZmZlcl9zaXpllE1Qw4wBaJRLBIwBYpRLAowBcpRL"
+    b"AowJcHJlcGlja2xllImME19yZXF1aXJlX2J5dGVzX2tleXOUiYwIaGFzaGZ1bmOUTowCX0iUjAhidWlsdGluc5SMB2dldGF0dHKUk5RoA4wJX2J5"
+    b"dGVzd2FwlIaUUpSMCmhhc2h0YWJsZXOUXZQojBJkYXRhc2tldGNoLnN0b3JhZ2WUjA5EaWN0U2V0U3RvcmFnZZSTlCmBlH2UjAVfZGljdJSMC2Nv"
+    b"bGxlY3Rpb25zlIwLZGVmYXVsdGRpY3SUk5SMCGJ1aWx0aW5zlIwDc2V0lJOUhZRSlChDCJWJVqB+w/rOlI+UKIwBYZSQQwhY3POfIH6+qZSPlCho"
+    b"B5B1c2JoFymBlH2UaBpoHWgghZRSlChDCAq4klZodKB4lI+UKGglkEMIXDXxq2qZZmWUj5QoaAeQdXNiZYwKaGFzaHJhbmdlc5RdlChLAEsChpRL"
+    b"AksEhpRljARrZXlzlGgVjA9EaWN0TGlzdFN0b3JhZ2WUk5QpgZR9lGgaaB1oHowEbGlzdJSTlIWUUpQoaCVdlChoI2gsQwhY3POfIH6+qZRDCFw1"
+    b"8atqmWZllGVoB12UKGgmaC5ldXNijA9fbWluaGFzaF9zY2hlbWWUjAhhZmZpbmUzMpR1Yi4="
+)
 
 
 def fake_redis(**kwargs):
@@ -26,6 +43,11 @@ def second_band_hash(data):
 
 
 class TestMinHashLSH(unittest.TestCase):
+    def test_init_rejects_nonpositive_rows(self):
+        for params in [(2, 0), (2, -1), (8, -1)]:
+            with self.subTest(params=params), self.assertRaisesRegex(ValueError, "rows"):
+                MinHashLSH(num_perm=16, params=params)
+
     def test_init(self):
         lsh = MinHashLSH(threshold=0.8)
         self.assertTrue(lsh.is_empty())
@@ -303,6 +325,69 @@ class TestMinHashLSH(unittest.TestCase):
                 self.assertTrue("a" not in table[H])
                 self.assertTrue("b" not in table[H])
 
+    def test_count(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 8))
+        self.assertEqual(lsh.count(), 0)
+
+        m = MinHash(16)
+        m.update(b"apple")
+        lsh.insert("a", m)
+        lsh.insert("b", m)
+        self.assertEqual(lsh.count(), 2)
+
+        lsh.remove("a")
+        self.assertEqual(lsh.count(), 1)
+
+        lsh.clear()
+        self.assertEqual(lsh.count(), 0)
+
+        with lsh.insertion_session() as session:
+            session.insert("c", m)
+            session.insert("d", m)
+        self.assertEqual(lsh.count(), 2)
+
+        with lsh.deletion_session() as session:
+            session.remove("c")
+        self.assertEqual(lsh.count(), 1)
+
+        other = MinHashLSH(num_perm=16, params=(2, 8))
+        other.insert("e", m)
+        lsh.merge(other)
+        self.assertEqual(lsh.count(), 2)
+
+    def test_count_uses_key_storage_only(self):
+        lsh = MinHashLSH(num_perm=16, params=(2, 8))
+        lsh.keys = Mock(size=Mock(return_value=9))
+        bucket = Mock(
+            size=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+            itemcounts=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+            keys=Mock(side_effect=AssertionError("count() must not inspect buckets")),
+        )
+        lsh.hashtables = [bucket, bucket]
+        self.assertEqual(lsh.count(), 9)
+        lsh.keys.size.assert_called_once_with()
+
+    def test_count_redis(self):
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSH(
+                num_perm=16,
+                params=(2, 8),
+                storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
+            )
+            self.assertEqual(lsh.count(), 0)
+
+            m = MinHash(16)
+            m.update(b"apple")
+            lsh.insert("a", m)
+            lsh.insert("b", m)
+            self.assertEqual(lsh.count(), 2)
+
+            lsh.remove("a")
+            self.assertEqual(lsh.count(), 1)
+
+            lsh.clear()
+            self.assertEqual(lsh.count(), 0)
+
     def test_get_counts(self):
         lsh = MinHashLSH(threshold=0.5, num_perm=16)
         m1 = MinHash(16)
@@ -366,6 +451,47 @@ class TestMinHashLSH(unittest.TestCase):
         lsh4.insert("a", m6)
 
         lsh1.merge(lsh4, check_overlap=False)
+
+    def test_merge_shared_key(self):
+        a, b = MinHash(16), MinHash(16)
+        a.update(b"a")
+        b.update(b"b")
+
+        def build(minhash):
+            lsh = MinHashLSH(threshold=0.5, num_perm=16)
+            lsh.insert("a", minhash)
+            return lsh
+
+        for second in (a, b):
+            with self.subTest(equal_sketches=second is a):
+                lsh, copy = build(a), build(a)
+                lsh.merge(build(second))
+                copy.clear()
+                copy.merge(lsh)
+                self.assertEqual(copy.query(a), ["a"])
+                self.assertEqual(copy.query(second), ["a"])
+                self.assertEqual(
+                    [sorted(t.values()) for t in lsh.get_subset_counts("a")],
+                    [sorted(t.values()) for t in lsh.get_counts()],
+                )
+                lsh.remove("a")
+                self.assertEqual(lsh.query(a), [])
+                self.assertEqual(lsh.query(second), [])
+                self.assertTrue(lsh.is_empty())
+
+    def test_remove_from_index_merged_with_2_1_0(self):
+        a, b = MinHash(4), MinHash(4)
+        a.update(b"a")
+        b.update(b"b")
+        for first, second, sketch in (("a", "b", b), ("b", "a", a)):
+            with self.subTest(first=first):
+                lsh = pickle.loads(base64.b64decode(MERGED_INDEX_2_1_0))
+                lsh.remove(first)
+                self.assertNotIn(first, lsh)
+                self.assertEqual(lsh.query(sketch), [second])
+                self.assertEqual([list(counts.values()) for counts in lsh.get_counts()], [[1], [1]])
+                lsh.remove(second)
+                self.assertEqual(lsh.get_counts(), [{}, {}])
 
     def test_merge_rejects_different_band_hash_functions(self):
         minhash = MinHash(16)
@@ -472,6 +598,11 @@ class TestMinHashLSH(unittest.TestCase):
             storage_objects = [lsh.keys, *lsh.hashtables]
             for storage in storage_objects:
                 storage._buffer = storage._redis.pipeline()
+            # 3. Replace EVAL on the hash tables, because mockredis needs a Lua interpreter for it.
+            for table in lsh.hashtables:
+                table._buffer.eval = lambda script, numkeys, redis_key, name, val, key, r=table._redis: r.srem(
+                    redis_key, val
+                )
 
             m1 = MinHash(16)
             m1.update(b"a")
@@ -503,6 +634,52 @@ class TestMinHashLSH(unittest.TestCase):
                     items = table[H]
                     self.assertTrue("a".encode("utf8") not in items)
                     self.assertTrue("b".encode("utf8") not in items)
+
+
+@unittest.skipUnless(DO_TEST_REDIS, "DO_TEST_REDIS not set")
+class TestRedisListStorageRemoveVal(unittest.TestCase):
+    def _check_remove_val(self, buffer):
+        storage = ordered_storage({"type": "redis", "redis": {"host": "localhost", "port": 6379}})
+        self.addCleanup(lambda: storage.keys() and storage.remove(*storage.keys()))
+        storage.insert(b"k", b"a", b"v", b"v", b"b")
+
+        def remove_val(val):
+            storage.remove_val(b"k", val, buffer=buffer)
+            if buffer:
+                storage.empty_buffer()
+
+        # Only one occurrence of a repeated value is removed per call.
+        remove_val(b"v")
+        self.assertEqual(storage.get(b"k"), [b"a", b"v", b"b"])
+        remove_val(b"v")
+        self.assertEqual(storage.get(b"k"), [b"a", b"b"])
+
+        remove_val(b"a")
+        remove_val(b"b")
+        self.assertEqual(storage.get(b"k"), [])
+        self.assertNotIn(b"k", storage.keys())
+        self.assertFalse(storage.has_key(b"k"))
+
+    def test_remove_val(self):
+        self._check_remove_val(buffer=False)
+
+    def test_remove_val_buffered(self):
+        self._check_remove_val(buffer=True)
+
+
+@unittest.skipUnless(DO_TEST_REDIS, "DO_TEST_REDIS not set")
+class TestRedisSetStorageRemoveVal(unittest.TestCase):
+    def test_remove_val(self):
+        for buffer in (False, True):
+            with self.subTest(buffer=buffer):
+                storage = unordered_storage({"type": "redis", "redis": {"host": "localhost", "port": 6379}})
+                self.addCleanup(lambda storage=storage: storage.keys() and storage.remove(*storage.keys()))
+                storage.insert(b"k", b"a", b"b")
+                for val, has_key in ((b"a", True), (b"b", False)):
+                    storage.remove_val(b"k", val, buffer=buffer)
+                    if buffer:
+                        storage.empty_buffer()
+                    self.assertEqual(storage.has_key(b"k"), has_key)
 
 
 class TestWeightedMinHashLSH(unittest.TestCase):

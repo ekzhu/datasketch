@@ -4,6 +4,7 @@ import heapq
 from collections import OrderedDict
 from collections.abc import Hashable, Iterable, Iterator, Mapping, MutableMapping
 from itertools import count
+from numbers import Integral
 from typing import (
     Any,
     Callable,
@@ -161,16 +162,22 @@ class HNSW(MutableMapping):
     Args:
         distance_func: A function that takes two vectors and returns a float
             representing the distance between them.
-        m (int): The number of neighbors to keep for each node.
+        m (int): The number of neighbors to keep for each node. Must be an
+            integer greater than 1.
         ef_construction (int): The number of neighbors to consider during
             construction.
         m0 (Optional[int]): The number of neighbors to keep for each node at
-            the 0th level. If None, defaults to 2 * m.
+            the 0th level. If None, defaults to 2 * m. Must be a positive
+            integer if provided.
         seed (Optional[int]): The random seed to use for the random number
             generator.
         reverse_edges (bool): Whether to maintain reverse edges in the graph.
             This speeds up hard remove (:meth:`remove`) but increases memory
             usage and slows down :meth:`insert`.
+
+    Raises:
+        ValueError: If ``m`` is not an integer greater than 1, or if ``m0`` is
+            provided and is not a positive integer.
 
     Examples:
         Create an HNSW index with Euclidean distance and insert 1000 random
@@ -222,11 +229,17 @@ class HNSW(MutableMapping):
         seed: Optional[int] = None,
         reversed_edges: bool = False,
     ) -> None:
+        if isinstance(m, bool) or not isinstance(m, Integral) or m <= 1:
+            raise ValueError("m must be an integer greater than 1.")
+        if m0 is not None and (isinstance(m0, bool) or not isinstance(m0, Integral) or m0 <= 0):
+            raise ValueError("m0 must be a positive integer.")
+        m = int(m)
+        m0 = 2 * m if m0 is None else int(m0)
         self._nodes: OrderedDict[Hashable, _Node] = OrderedDict()
         self._distance_func = distance_func
         self._m = m
         self._ef_construction = ef_construction
-        self._m0 = 2 * m if m0 is None else m0
+        self._m0 = m0
         self._level_mult = 1 / np.log(m)
         self._graphs: list[_Layer] = []
         self._entry_point = None
@@ -278,6 +291,10 @@ class HNSW(MutableMapping):
         soft-removed.
         """
         return (key for key in self._nodes if not self._nodes[key].is_deleted)
+
+    def __reversed__(self) -> Iterator[Hashable]:
+        """Iterate over live keys in reverse insertion order."""
+        return self.reversed()
 
     def reversed(self) -> Iterator[Hashable]:
         """Return a reverse iterator over the keys of the index that were not
@@ -484,55 +501,82 @@ class HNSW(MutableMapping):
         Args:
             key (Hashable): The key of the new point. If the key already exists in the
                 index, the point will be updated and the index will be repaired.
+                The key cannot be None, which the index uses to mark that it has
+                no entry point.
             new_point (np.ndarray): The new point to add to the index.
             ef (Optional[int]): The number of neighbors to consider during insertion.
                 If None, use the construction ef.
             level (Optional[int]): The level at which to insert the new point.
-                If None, the level will be chosen automatically.
+                If None, the level will be chosen automatically. It cannot be
+                negative.
 
         """
+        if key is None:
+            raise ValueError("The key cannot be None.")
+        if level is not None and level < 0:
+            raise ValueError("The level cannot be negative.")
         if ef is None:
             ef = self._ef_construction
         if key in self._nodes:
-            if self._nodes[key].is_deleted:
+            was_deleted = self._nodes[key].is_deleted
+            old_point = self._nodes[key].point
+            if was_deleted:
                 self._nodes[key].is_deleted = False
-            self._update(key, new_point, ef)
+            try:
+                self._update(key, new_point, ef)
+            except BaseException:
+                self._nodes[key].point = old_point
+                self._nodes[key].is_deleted = was_deleted
+                raise
             return
+        random_state = None
         # level is the level at which we insert the element.
         if level is None:
+            random_state = self._random.get_state()
             level = int(-np.log(self._random.random_sample()) * self._level_mult)
+        staged_updates: list[tuple[_Layer, dict[Hashable, float], dict[Hashable, dict[Hashable, float]]]] = []
         self._nodes[key] = _Node(key, new_point)
-        if self._entry_point is not None:  # The HNSW is not empty, we have an entry point
-            dist = self._distance_func(new_point, self._nodes[self._entry_point].point)
-            point = self._entry_point
-            # For all levels in which we dont have to insert elem,
-            # we search for the closest neighbor using greedy search.
-            for layer in reversed(self._graphs[level + 1 :]):
-                point, dist = self._search_ef1(new_point, point, dist, layer, allow_soft_deleted=True)
-            # Entry points for search at each level to insert.
-            entry_points = [(-dist, point)]
-            for layer in reversed(self._graphs[: level + 1]):
-                # Maximum number of neighbors to keep at this level.
-                level_m = self._m if layer is not self._graphs[0] else self._m0
-                # Search this layer for neighbors to insert, and update entry points
-                # for the next level.
-                entry_points = self._search_base_layer(new_point, entry_points, layer, ef, allow_soft_deleted=True)
-                # Insert the new node into the graph with out-going edges.
-                # We prune the out-going edges to keep only the top level_m neighbors.
-                layer[key] = {
-                    p: d for d, p in self._heuristic_prune([(-mdist, p) for mdist, p in entry_points], level_m)
-                }
-                # For each neighbor of the new node, we insert the new node as a neighbor.
-                for neighbor_key, dist in layer[key].items():
-                    layer[neighbor_key] = {
-                        p: d
-                        # We prune the edges to keep only the top level_m neighbors
-                        # based on heuristic.
-                        for d, p in self._heuristic_prune(
-                            [(d, p) for p, d in layer[neighbor_key].items()] + [(dist, key)],
-                            level_m,
-                        )
+        try:
+            if self._entry_point is not None:  # The HNSW is not empty, we have an entry point
+                dist = self._distance_func(new_point, self._nodes[self._entry_point].point)
+                point = self._entry_point
+                # For all levels in which we dont have to insert elem,
+                # we search for the closest neighbor using greedy search.
+                for layer in reversed(self._graphs[level + 1 :]):
+                    point, dist = self._search_ef1(new_point, point, dist, layer, allow_soft_deleted=True)
+                # Entry points for search at each level to insert.
+                entry_points = [(-dist, point)]
+                for layer in reversed(self._graphs[: level + 1]):
+                    # Maximum number of neighbors to keep at this level.
+                    level_m = self._m if layer is not self._graphs[0] else self._m0
+                    # Search this layer for neighbors to insert, and update entry points
+                    # for the next level.
+                    entry_points = self._search_base_layer(new_point, entry_points, layer, ef, allow_soft_deleted=True)
+                    # Stage the new node's out-going edges and each neighbor's updated
+                    # edges so a distance error on any layer leaves the graph intact.
+                    new_edges = {
+                        p: d for d, p in self._heuristic_prune([(-mdist, p) for mdist, p in entry_points], level_m)
                     }
+                    neighbor_updates = {
+                        neighbor_key: {
+                            p: d
+                            for d, p in self._heuristic_prune(
+                                [(d, p) for p, d in layer[neighbor_key].items()] + [(dist, key)],
+                                level_m,
+                            )
+                        }
+                        for neighbor_key, dist in new_edges.items()
+                    }
+                    staged_updates.append((layer, new_edges, neighbor_updates))
+        except BaseException:
+            del self._nodes[key]
+            if random_state is not None:
+                self._random.set_state(random_state)
+            raise
+        for layer, new_edges, neighbor_updates in staged_updates:
+            layer[key] = new_edges
+            for neighbor_key, updated_edges in neighbor_updates.items():
+                layer[neighbor_key] = updated_edges
         # For all levels above the current level, we create an empty graph.
         for _ in range(len(self._graphs), level + 1):
             self._graphs.append(self._layer_class(key))
@@ -553,38 +597,49 @@ class HNSW(MutableMapping):
         """
         if key not in self._nodes:
             raise KeyError(key)
+        old_point = self._nodes[key].point
         # Update the point.
         self._nodes[key].point = new_point
         # If the entry point is the only point in the index, we do not need to
         # update the index.
         if self._entry_point == key and len(self._nodes) == 1:
             return
-        for layer in self._graphs:
-            if key not in layer:
-                break
-            layer_m = self._m if layer is not self._graphs[0] else self._m0
-            # Create a set of points in the 2nd-degree neighborhood of the key.
-            neighborhood_keys = set([key])
-            for p in layer[key]:
-                neighborhood_keys.add(p)
-                for p2 in layer[p]:
-                    neighborhood_keys.add(p2)
-            for p in layer[key]:
-                # For each neighbor of the key, we connects it with the top ef
-                # neighbors in the 2nd-degree neighborhood of the key.
-                cands = []
-                tie_breaker = count()
-                elem_to_keep = min(ef, len(neighborhood_keys) - 1)
-                for candidate_key in neighborhood_keys:
-                    if candidate_key == p:
-                        continue
-                    dist = self._distance_func(self._nodes[candidate_key].point, self._nodes[p].point)
-                    if len(cands) < elem_to_keep:
-                        heapq.heappush(cands, (-dist, next(tie_breaker), candidate_key))
-                    elif dist < -cands[0][0]:
-                        heapq.heappushpop(cands, (-dist, next(tie_breaker), candidate_key))
-                layer[p] = {p2: d2 for d2, p2 in self._heuristic_prune([(-md, p) for md, _, p in cands], layer_m)}
-        self._repair_connections(key, new_point, ef)
+        saved_edges: dict[tuple[int, Hashable], dict[Hashable, float]] = {}
+        try:
+            for layer_idx, layer in enumerate(self._graphs):
+                if key not in layer:
+                    break
+                layer_m = self._m if layer is not self._graphs[0] else self._m0
+                # Create a set of points in the 2nd-degree neighborhood of the key.
+                neighborhood_keys = set([key])
+                for p in layer[key]:
+                    neighborhood_keys.add(p)
+                    for p2 in layer[p]:
+                        neighborhood_keys.add(p2)
+                for p in layer[key]:
+                    # For each neighbor of the key, we connects it with the top ef
+                    # neighbors in the 2nd-degree neighborhood of the key.
+                    cands = []
+                    tie_breaker = count()
+                    elem_to_keep = min(ef, len(neighborhood_keys) - 1)
+                    for candidate_key in neighborhood_keys:
+                        if candidate_key == p:
+                            continue
+                        dist = self._distance_func(self._nodes[candidate_key].point, self._nodes[p].point)
+                        if len(cands) < elem_to_keep:
+                            heapq.heappush(cands, (-dist, next(tie_breaker), candidate_key))
+                        elif dist < -cands[0][0]:
+                            heapq.heappushpop(cands, (-dist, next(tie_breaker), candidate_key))
+                    pruned = {p2: d2 for d2, p2 in self._heuristic_prune([(-md, p) for md, _, p in cands], layer_m)}
+                    saved_edges.setdefault((layer_idx, p), layer[p])
+                    layer[p] = pruned
+                saved_edges.setdefault((layer_idx, key), layer[key])
+            self._repair_connections(key, new_point, ef)
+        except BaseException:
+            self._nodes[key].point = old_point
+            for (layer_idx, node_key), edges in saved_edges.items():
+                self._graphs[layer_idx][node_key] = edges
+            raise
 
     def _repair_connections(
         self,
@@ -640,7 +695,7 @@ class HNSW(MutableMapping):
             k (Optional[int]): The number of neighbors to return. If None, return
                 all neighbors found.
             ef (Optional[int]): The number of neighbors to consider during search.
-                If None, use the construction ef.
+                If None, use the larger of the construction ef and k.
 
         Returns:
             list[Tuple[Hashable, float]]: A list of (key, distance) pairs for the k
@@ -651,7 +706,7 @@ class HNSW(MutableMapping):
 
         """
         if ef is None:
-            ef = self._ef_construction
+            ef = self._ef_construction if k is None else max(self._ef_construction, k)
         if self._entry_point is None:
             raise ValueError("Entry point not found.")
         entry_point_dist = self._distance_func(query_point, self._nodes[self._entry_point].point)

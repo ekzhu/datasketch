@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import pickle
 import struct
 from collections.abc import Hashable
@@ -171,6 +172,8 @@ class MinHashLSH:
         self.h = num_perm
         if params is not None:
             self.b, self.r = params
+            if self.r < 1:
+                raise ValueError("The number of rows in params must be positive")
             if self.b * self.r > num_perm:
                 raise ValueError(
                     "The product of b and r in params is "
@@ -387,7 +390,7 @@ class MinHashLSH:
             for key in other.keys:
                 Hs = other.keys.get(key)
                 self.keys.insert(key, *Hs, buffer=buffer)
-                for H, hashtable in zip(Hs, self.hashtables):
+                for H, hashtable in zip(Hs, itertools.cycle(self.hashtables)):
                     hashtable.insert(H, key, buffer=buffer)
         else:
             if type(self) is not type(other):
@@ -550,7 +553,10 @@ class MinHashLSH:
             key = pickle.dumps(key)
         if key not in self.keys:
             raise ValueError("The given key does not exist")
-        for H, hashtable in zip(self.keys[key], self.hashtables):
+        # A merged key holds b hashes per merged entry, so hash i is in band i % b.
+        # In an index merged with version 2.1.0 or earlier, the key can be missing from some buckets.
+        for i, H in dict.fromkeys((i % self.b, H) for i, H in enumerate(self.keys[key])):
+            hashtable = self.hashtables[i]
             hashtable.remove_val(H, key, buffer=buffer)
             if not hashtable.get(H):
                 hashtable.remove(H, buffer=buffer)
@@ -599,6 +605,10 @@ class MinHashLSH:
             return {pickle.loads(key) for key in candidates}
         return candidates
 
+    def count(self) -> int:
+        """Return the number of stored key records, excluding pending writes."""
+        return self.keys.size()
+
     def get_counts(self) -> list[dict[Hashable, int]]:
         """Returns a list of length :attr:`b` (i.e., number of hash tables) with
         each element a dictionary mapping hash table bucket key to the number
@@ -626,7 +636,7 @@ class MinHashLSH:
         hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
         Hss = self.keys.getmany(*key_set)
         for key, Hs in zip(key_set, Hss):
-            for H, hashtable in zip(Hs, hashtables):
+            for H, hashtable in zip(Hs, itertools.cycle(hashtables)):
                 hashtable.insert(H, key)
         return [hashtable.itemcounts() for hashtable in hashtables]
 

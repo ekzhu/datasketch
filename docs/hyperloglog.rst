@@ -21,6 +21,11 @@ Philippe Flajolet, Éric Fusy, Olivier Gandouet and Frédéric Meunier.
       h.update(d.encode('utf8'))
     print("Estimated cardinality is", h.count())
 
+    # Or update with an iterable of values in one call.
+    h_batch = HyperLogLog()
+    h_batch.update_batch(d.encode('utf8') for d in data1)
+    print("Estimated cardinality is", h_batch.count())
+
     s1 = set(data1)
     print("Actual cardinality is", len(s1))
 
@@ -50,6 +55,12 @@ HyperLogLog.
     h1.merge(h2)
     # This will return the cardinality of the union
     h1.count()
+
+A pickled HyperLogLog keeps its hash function, so a restored sketch
+keeps counting the same way. A custom hash function must therefore be
+picklable, for example a module-level function rather than a lambda.
+``serialize`` and ``deserialize`` store only the registers: a
+deserialized sketch uses the default hash function.
 
 .. _hyperloglog_plusplus:
 

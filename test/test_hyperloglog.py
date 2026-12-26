@@ -26,6 +26,74 @@ class TestHyperLogLog(unittest.TestCase):
         h2 = self._class(p=4, hashfunc=fake_hash_func)
         self.assertEqual(h.p, h2.p)
 
+    def test_init_from_multidimensional_reg(self):
+        for shape in [(4, 4), (16, 1), (1, 16)]:
+            with self.subTest(shape=shape), self.assertRaises(ValueError):
+                self._class(reg=np.zeros(shape, dtype=np.int8), hashfunc=fake_hash_func)
+
+    def test_init_rejects_invalid_p_before_allocation(self):
+        with patch("datasketch.hyperloglog.np.zeros", wraps=np.zeros) as mock_zeros:
+            for p in (-1, 0, 3, 17, 40, 255, 10**6):
+                with (
+                    self.subTest(p=p),
+                    self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+                ):
+                    self._class(p=p)
+            for p in (False, True, 8.0, 8.5, float("nan"), float("inf"), "8", None):
+                with self.subTest(p=p), self.assertRaisesRegex(ValueError, "integer"):
+                    self._class(p=p)
+            with self.assertRaisesRegex(ValueError, "callable"):
+                self._class(p=8, hashfunc="not-callable")
+            mock_zeros.assert_not_called()
+
+    def test_init_accepts_narrow_numpy_int_p_without_overflow(self):
+        for p in (np.int8(4), np.int8(8), np.uint8(8), np.uint8(16), np.int64(8)):
+            with self.subTest(p=p), warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                h = self._class(p=p)
+            self.assertEqual(caught, [])
+            self.assertIs(type(h.p), int)
+            self.assertIs(type(h.m), int)
+            self.assertEqual(h.p, int(p))
+            self.assertEqual(h.m, 1 << int(p))
+            self.assertEqual(len(h.reg), h.m)
+            h.update(b"item")
+            self.assertGreater(h.count(), 0)
+
+    def test_init_from_empty_and_out_of_range_reg(self):
+        for size in (0, 3, 6):
+            with (
+                self.subTest(size=size),
+                self.assertRaisesRegex(ValueError, "power of 2"),
+            ):
+                self._class(reg=np.zeros(size, dtype=np.int8), hashfunc=fake_hash_func)
+        for size in (1, 8, 1 << 17):
+            with (
+                self.subTest(size=size),
+                self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+            ):
+                self._class(reg=np.zeros(size, dtype=np.int8), hashfunc=fake_hash_func)
+        # p is ignored when reg is provided.
+        h = self._class(p=-1, reg=np.zeros(1 << 4, dtype=np.int8), hashfunc=fake_hash_func)
+        self.assertEqual(h.p, 4)
+
+    def test_deserialize_and_unpickle_reject_invalid_p_before_allocation(self):
+        with patch("datasketch.hyperloglog.np.zeros", wraps=np.zeros) as mock_zeros:
+            for p in (0, 3, 17, 40, 255):
+                payload = bytes([p])
+                with (
+                    self.subTest(mode="deserialize", p=p),
+                    self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+                ):
+                    self._class.deserialize(payload)
+                with (
+                    self.subTest(mode="setstate", p=p),
+                    self.assertRaisesRegex(ValueError, r"should be in range \[4 : 16\]"),
+                ):
+                    restored = self._class.__new__(self._class)
+                    restored.__setstate__(payload)
+            mock_zeros.assert_not_called()
+
     def test_count_from_unsigned_reg(self):
         original = self._class(p=10)
         for value in range(10000):
@@ -51,6 +119,89 @@ class TestHyperLogLog(unittest.TestCase):
         h.update(0x000000F5)
         self.assertEqual(h.reg[5], self._class._hash_range_bit - 4 - 3)
 
+    def test_update_batch_matches_update(self):
+        values = [b"apple", b"pear", b"apple", b"banana", b"cherry", b"pear"]
+        expected = self._class(p=8)
+        for v in values:
+            expected.update(v)
+
+        batch = self._class(p=8)
+        batch.update_batch(iter(values))
+        self.assertEqual(batch, expected)
+        np.testing.assert_array_equal(batch.reg, expected.reg)
+        self.assertEqual(batch.count(), expected.count())
+
+        more = [b"date", b"apple", b"elderberry"]
+        for v in more:
+            expected.update(v)
+        batch.update_batch(v for v in more)
+        self.assertEqual(batch, expected)
+        np.testing.assert_array_equal(batch.reg, expected.reg)
+
+    def test_update_batch_custom_hashfunc(self):
+        high_bit_val = (1 << self._class._hash_range_bit) - 0xF
+        values = [0b00011111, high_bit_val, 0x000000F5, 0b00011111, 0x00000005]
+        expected = self._class(4, hashfunc=fake_hash_func)
+        for v in values:
+            expected.update(v)
+
+        batch = self._class(4, hashfunc=fake_hash_func)
+        batch.update_batch(iter(values))
+        self.assertEqual(batch, expected)
+        np.testing.assert_array_equal(batch.reg, expected.reg)
+
+    def test_update_batch_empty_iterable(self):
+        empty = self._class(4)
+        empty.update_batch([])
+        empty.update_batch(iter(()))
+        self.assertTrue(empty.is_empty())
+
+        populated = self._class(4)
+        populated.update(b"apple")
+        before = populated.digest()
+        populated.update_batch([])
+        populated.update_batch(iter(()))
+        np.testing.assert_array_equal(populated.reg, before)
+
+    def test_update_batch_error_leaves_registers_unchanged(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(0b00011111)
+        before = h.digest()
+        overflow = 1 << self._class._hash_range_bit
+        with self.assertRaises(ValueError):
+            h.update_batch(iter([0x000000F5, overflow, 0x000000A7]))
+        np.testing.assert_array_equal(h.reg, before)
+
+        def failing_hash(value):
+            if value == "bad":
+                raise RuntimeError("boom")
+            return fake_hash_func(value)
+
+        h2 = self._class(4, hashfunc=failing_hash)
+        h2.update(0b00011111)
+        before2 = h2.digest()
+        with self.assertRaisesRegex(RuntimeError, "boom"):
+            h2.update_batch(iter([0x000000F5, "bad"]))
+        np.testing.assert_array_equal(h2.reg, before2)
+
+    def test_update_batch_preserves_writable_unsigned_reg(self):
+        reg = np.zeros(1 << 4, dtype=np.uint8)
+        h = self._class(reg=reg, hashfunc=fake_hash_func)
+        h.update_batch([0b00011111, 0x000000F5])
+        self.assertIs(h.reg, reg)
+        self.assertEqual(h.reg.dtype, np.uint8)
+        self.assertEqual(h.reg[0b1111], self._class._hash_range_bit - 4)
+        self.assertEqual(h.reg[5], self._class._hash_range_bit - 4 - 3)
+
+    def test_update_batch_readonly_reg(self):
+        reg = np.zeros(1 << 4, dtype=np.int8)
+        reg.setflags(write=False)
+        h = self._class(reg=reg, hashfunc=fake_hash_func)
+        h.update_batch([])
+        with self.assertRaises(ValueError):
+            h.update_batch([0b00011111])
+        self.assertTrue(h.is_empty())
+
     def test_merge(self):
         h1 = self._class(4, hashfunc=fake_hash_func)
         h2 = self._class(4, hashfunc=fake_hash_func)
@@ -59,6 +210,20 @@ class TestHyperLogLog(unittest.TestCase):
         h1.merge(h2)
         self.assertEqual(h1.reg[0b1111], self._class._hash_range_bit - 4)
         self.assertEqual(h1.reg[1], 1)
+
+    def test_merge_and_union_reject_different_hash_widths(self):
+        other_class = HyperLogLog if self._class is HyperLogLogPlusPlus else HyperLogLogPlusPlus
+        h1 = self._class(4, hashfunc=fake_hash_func)
+        h2 = other_class(4, hashfunc=fake_hash_func)
+        h1.update(0b00011111)
+        h2.update(0x000000F5)
+        before = h1.digest()
+        with self.assertRaisesRegex(ValueError, "hash widths"):
+            h1.merge(h2)
+        np.testing.assert_array_equal(h1.reg, before)
+        for sketches in ((h1, h2), (h2, h1), (h2, h2)):
+            with self.subTest(sketches=sketches), self.assertRaisesRegex(ValueError, "hash widths"):
+                self._class.union(*sketches)
 
     def test_count(self):
         h = self._class(4, hashfunc=fake_hash_func)
@@ -75,6 +240,22 @@ class TestHyperLogLog(unittest.TestCase):
         buf = bytearray(h.bytesize())
         h.serialize(buf)
         self.assertEqual(h.p, struct.unpack_from("B", bytes(buf), 0)[0])
+
+    def test_serialize_multibyte_buffer(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(123)
+        h.update(0xFFFFFFF1)
+        size = h.bytesize()
+        expected = bytearray(size)
+        h.serialize(expected)
+        # 17 bytes for p=4 fit in five 4-byte items, which is fewer than 17 items.
+        buf = np.zeros((size + 3) // 4, dtype=np.uint32)
+        h.serialize(buf)
+        self.assertEqual(memoryview(buf).cast("B")[:size], expected)
+        hd = self._class.deserialize(buf)
+        self.assertEqual(hd, h)
+        with self.assertRaises(ValueError):
+            h.serialize(np.zeros(size // 4, dtype=np.uint32))
 
     def test_deserialize(self):
         h = self._class(4, hashfunc=fake_hash_func)
@@ -98,6 +279,36 @@ class TestHyperLogLog(unittest.TestCase):
         p = pickle.loads(pickle.dumps(h))
         self.assertEqual(p.m, h.m)
         self.assertEqual(p.p, h.p)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_pickle_keeps_hashfunc(self):
+        h = self._class(4, hashfunc=fake_hash_func)
+        h.update(17)
+        p = pickle.loads(pickle.dumps(h))
+        self.assertIs(p.hashfunc, fake_hash_func)
+        h.update(23)
+        p.update(23)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_pickle_default_hashfunc(self):
+        h = self._class(4)
+        h.update(b"apple")
+        # The state stays the buffer alone, as in earlier versions.
+        self.assertIsInstance(h.__getstate__(), bytearray)
+        p = pickle.loads(pickle.dumps(h))
+        self.assertIs(p.hashfunc, h.hashfunc)
+        self.assertTrue(np.array_equal(p.reg, h.reg))
+
+    def test_unpickle_buffer_state(self):
+        # Earlier versions pickled only the buffer.
+        h = self._class(4)
+        h.update(b"apple")
+        buf = bytearray(h.bytesize())
+        h.serialize(buf)
+        p = self._class.__new__(self._class)
+        p.__setstate__(buf)
+        self.assertEqual(p.p, h.p)
+        self.assertIs(p.hashfunc, h.hashfunc)
         self.assertTrue(np.array_equal(p.reg, h.reg))
 
     def test_union(self):
