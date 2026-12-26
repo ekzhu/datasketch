@@ -1,13 +1,14 @@
-import unittest
-import struct
 import pickle
+import unittest
+from array import array
+
 import numpy as np
-from datasketch import MinHash
-from datasketch import LeanMinHash
+
+from datasketch import LeanMinHash, MinHash
 from test.utils import fake_hash_func
 
-class TestLeanMinHash(unittest.TestCase):
 
+class TestLeanMinHash(unittest.TestCase):
     def test_init(self):
         m1 = MinHash(4, 1, hashfunc=fake_hash_func)
         m2 = MinHash(4, 1, hashfunc=fake_hash_func)
@@ -16,8 +17,8 @@ class TestLeanMinHash(unittest.TestCase):
         self.assertTrue(np.array_equal(lm1.hashvalues, lm2.hashvalues))
         self.assertTrue(np.array_equal(lm1.seed, lm2.seed))
 
-        lm1 = LeanMinHash(seed=m1.seed, hashvalues=m1.hashvalues)
-        lm2 = LeanMinHash(seed=m2.seed, hashvalues=m2.hashvalues)
+        lm1 = LeanMinHash(seed=m1.seed, hashvalues=m1.hashvalues, scheme=m1.scheme)
+        lm2 = LeanMinHash(seed=m2.seed, hashvalues=m2.hashvalues, scheme=m2.scheme)
         self.assertTrue(np.array_equal(lm1.hashvalues, lm2.hashvalues))
         self.assertTrue(np.array_equal(lm1.seed, lm2.seed))
 
@@ -35,6 +36,25 @@ class TestLeanMinHash(unittest.TestCase):
             pass
         else:
             raise Exception
+
+    def test_update_batch(self):
+        for scheme in ("affine32", "affine64", "legacy"):
+            with self.subTest(scheme=scheme):
+                m1 = MinHash(4, 1, hashfunc=fake_hash_func, scheme=scheme)
+                lm1 = LeanMinHash(m1)
+                before = lm1.hashvalues.copy()
+
+                with self.assertRaisesRegex(TypeError, "Cannot update a LeanMinHash"):
+                    lm1.update_batch([12, 24])
+
+                with self.assertRaisesRegex(TypeError, "Cannot update a LeanMinHash"):
+                    lm1.update_batch([])
+
+                tokens = iter([12, 24])
+                with self.assertRaisesRegex(TypeError, "Cannot update a LeanMinHash"):
+                    lm1.update_batch(tokens)
+                self.assertEqual(next(tokens), 12)
+                np.testing.assert_array_equal(lm1.hashvalues, before)
 
     def test_jaccard(self):
         m1 = MinHash(4, 1, hashfunc=fake_hash_func)
@@ -68,9 +88,15 @@ class TestLeanMinHash(unittest.TestCase):
         self.assertTrue(u.jaccard(lm2) == 1.0)
 
     def test_bytesize(self):
-        m1 = MinHash(4, 1, hashfunc=fake_hash_func)
+        m1 = MinHash(4, 1, hashfunc=fake_hash_func, scheme="legacy")
         lm1 = LeanMinHash(m1)
-        self.assertTrue(lm1.bytesize() == (4*4)+4+8)
+        self.assertTrue(lm1.bytesize() == (4 * 4) + 4 + 8)
+        # The affine formats add one scheme code byte (shown here with "<",
+        # which has no alignment padding).
+        m2 = MinHash(4, 1, hashfunc=fake_hash_func, scheme="affine32")
+        self.assertEqual(LeanMinHash(m2).bytesize("<"), (4 * 4) + 4 + 8 + 1)
+        m3 = MinHash(4, 1, hashfunc=fake_hash_func, scheme="affine64")
+        self.assertEqual(LeanMinHash(m3).bytesize("<"), (8 * 4) + 4 + 8 + 1)
 
     def test_serialize(self):
         m1 = MinHash(2, 1, hashfunc=fake_hash_func)
@@ -82,7 +108,7 @@ class TestLeanMinHash(unittest.TestCase):
         m2 = MinHash(2, 1, hashfunc=fake_hash_func)
         lm2 = LeanMinHash(m2)
         size = lm1.bytesize()
-        buf = bytearray(size*2)
+        buf = bytearray(size * 2)
         lm1.serialize(buf)
         lm2.serialize(buf[size:])
 
@@ -98,8 +124,7 @@ class TestLeanMinHash(unittest.TestCase):
         lm1d = LeanMinHash.deserialize(buf)
         self.assertEqual(lm1d.seed, lm1.seed)
         self.assertEqual(len(lm1d.hashvalues), len(lm1.hashvalues))
-        self.assertTrue(all(hvd == hv for hv, hvd in zip(lm1.hashvalues,
-                lm1d.hashvalues)))
+        self.assertTrue(all(hvd == hv for hv, hvd in zip(lm1.hashvalues, lm1d.hashvalues)))
 
     def test_deserialize_byteorder(self):
         for byteorder in "@=<>!":
@@ -114,8 +139,7 @@ class TestLeanMinHash(unittest.TestCase):
             lm1d = LeanMinHash.deserialize(buf, byteorder)
             self.assertEqual(lm1d.seed, lm1.seed)
             self.assertEqual(len(lm1d.hashvalues), len(lm1.hashvalues))
-            self.assertTrue(all(hvd == hv for hv, hvd in zip(lm1.hashvalues,
-                    lm1d.hashvalues)))
+            self.assertTrue(all(hvd == hv for hv, hvd in zip(lm1.hashvalues, lm1d.hashvalues)))
 
     def test_pickle(self):
         m = MinHash(4, 1, hashfunc=fake_hash_func)
@@ -184,7 +208,41 @@ class TestLeanMinHash(unittest.TestCase):
         d[lm1] = True
         self.assertTrue(d[lm2])
 
+    def test_serialize_multibyte_buffer(self):
+        for scheme in ("legacy", "affine32", "affine64"):
+            lm = LeanMinHash(seed=1, hashvalues=[1, 2, 3, 4], scheme=scheme)
+            for byteorder in "@=<>!":
+                size = lm.bytesize(byteorder)
+                expected = bytearray(size)
+                lm.serialize(expected, byteorder)
+                for kind in ("array", "memoryview", "bytearray"):
+                    with self.subTest(scheme=scheme, byteorder=byteorder, kind=kind):
+                        itemsize = array("I").itemsize
+                        backing = array("I", [0] * ((size + itemsize - 1) // itemsize))
+                        buf = backing if kind == "array" else memoryview(backing)
+                        if kind == "bytearray":
+                            buf = bytearray(size)
+                        lm.serialize(buf, byteorder)
+                        self.assertEqual(memoryview(buf).cast("B")[:size], expected)
+                        restored = LeanMinHash.deserialize(buf, byteorder)
+                        self.assertEqual(restored, lm)
+
+    def test_serialize_insufficient_buffer_bytes(self):
+        for scheme in ("legacy", "affine32", "affine64"):
+            lm = LeanMinHash(seed=1, hashvalues=[1, 2, 3, 4], scheme=scheme)
+            for byteorder in "@=<>!":
+                size = lm.bytesize(byteorder)
+                for kind in ("array", "memoryview", "bytearray"):
+                    with self.subTest(scheme=scheme, byteorder=byteorder, kind=kind):
+                        backing = array("I", [0] * ((size - 1) // array("I").itemsize))
+                        buf = backing if kind == "array" else memoryview(backing)
+                        if kind == "bytearray":
+                            buf = bytearray(size - 1)
+                        before = bytes(buf)
+                        with self.assertRaisesRegex(ValueError, "not have enough space"):
+                            lm.serialize(buf, byteorder)
+                        self.assertEqual(bytes(buf), before)
+
 
 if __name__ == "__main__":
     unittest.main()
-

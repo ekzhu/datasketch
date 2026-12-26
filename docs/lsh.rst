@@ -4,13 +4,13 @@ MinHash LSH
 ===========
 
 Suppose you have a very large collection of
-`sets <https://en.wikipedia.org/wiki/Set_(mathematics)>`__. Giving a
+`sets <https://en.wikipedia.org/wiki/Set_(mathematics)>`__. Given a
 query, which is also a set, you want to find sets in your collection
-that have Jaccard similarities above certain threshold, and you want to
-do it with many other queries. To do this efficiently, you can create a
-MinHash for every set, and when a query comes, you compute the Jaccard
-similarities between the query MinHash and all the MinHash of your
-collection, and return the sets that satisfy your threshold.
+that have Jaccard similarities above a certain threshold -- and you want
+to answer many such queries. One way is to create a MinHash for every
+set, and at query time compute the Jaccard estimate between the query's
+MinHash and every MinHash in the collection, returning the sets that
+meet the threshold.
 
 The said approach is still an O(n) algorithm, meaning the query cost
 increases linearly with respect to the number of sets. A popular
@@ -18,7 +18,7 @@ alternative is to use Locality Sensitive Hashing (LSH) index. LSH can be
 used with MinHash to achieve sub-linear query cost - that is a huge
 improvement. The details of the algorithm can be found in `Chapter 3,
 Mining of Massive
-Datasets <http://infolab.stanford.edu/~ullman/mmds/ch3.pdf>`__.
+Datasets <https://doi.org/10.1017/9781108684163.004>`__.
 
 This package includes the classic version of MinHash LSH. It is
 important to note that the query does not give you the exact result, due
@@ -59,49 +59,148 @@ likely to get returned than the rest.
         result = lsh.query(m1)
         print("Approximate neighbours with Jaccard similarity > 0.5", result)
 
-The Jaccard similarity threshold must be set at initialization, and
-cannot be changed. So does the number of permutation functions (``num_perm``) parameter. 
-Similar to MinHash, more permutation functions improves the accuracy,
-but also increases query cost, since more processing is required as the
-MinHash gets bigger. 
-I experimented with the `20 News Group
-Dataset <http://scikit-learn.org/stable/datasets/twenty_newsgroups.html>`__,
-which has an average cardinality of 193 (3-shingles). The average
-recall, average precision, and 90 percentile query time vs. number of permutation 
-functions
-are plotted below. 
-See the `benchmark` 
-directory in the source code repository for more experiment and 
-plotting code.
-
-.. figure:: /_static/lsh_benchmark.png
-   :alt: MinHashLSH Benchmark
-
-You can merge two MinHashLSH indexes to create a union index using the ``merge`` method. This
-makes MinHashLSH useful in parallel processing.
+The Jaccard similarity threshold and the number of permutation
+functions (``num_perm``) must both be set at initialization and cannot
+be changed afterwards. You can, however, merge two MinHashLSH indexes
+into a union index with the ``merge`` method, which makes MinHashLSH
+useful in parallel processing:
 
 .. code:: python
 
     # This merges the lsh1 with lsh2.
     lsh1.merge(lsh2)
 
-There are other optional parameters that can be used to tune the index.
-See the documentation of :class:`datasketch.MinHashLSH` for details.
+Use ``lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered write sessions before checking the count.
 
-MinHash LSH does not support Top-K queries.
-See :ref:`minhash_lsh_forest` for an alternative.
-In addition, Jaccard similarity may not be the best measure if your intention is to
-find sets having high intersection with the query.
-For intersection search, see :ref:`minhash_lsh_ensemble`.
+MinHash LSH does not support top-k queries -- see
+:ref:`minhash_lsh_forest` for that. And if your goal is finding sets
+with high *intersection* with the query rather than high Jaccard
+similarity, see :ref:`minhash_lsh_ensemble`. Other optional tuning
+parameters are described in the :class:`datasketch.MinHashLSH` API
+documentation.
+
+Benchmarks
+----------
+
+What ``threshold`` and ``num_perm`` buy depends on where a corpus
+places pairs relative to the threshold, so the benchmark below runs the
+same experiment on two synthetic corpora at opposite extremes
+(``benchmark/indexes/lsh_synthetic_benchmark.py``; queries are held out
+of the index, the linear scan thresholds the MinHash estimate of every
+indexed set, and the x-tick labels carry the ``(b, r)`` the optimizer
+chose at each ``num_perm`` -- identical for both corpora, since the
+choice depends only on the threshold and ``num_perm``):
+
+- a *near-duplicate* corpus, the deduplication shape: each query has
+  1--3 planted near-duplicates (Jaccard 0.6--0.95) among
+  otherwise-disjoint sets, so no pair sits near the threshold of 0.5;
+- a *clustering* corpus, the borderline-heavy shape: 10,000 heavily
+  overlapping sets spread pair similarities across the whole range (506
+  of the 1,000 queries have qualifying neighbours, a median of about
+  3,600 each, many of them borderline).
+
+.. figure:: /_static/lsh_neardup_benchmark.png
+   :alt: MinHashLSH accuracy and query time on the near-duplicate corpus
+   :align: center
+
+.. figure:: /_static/lsh_clustering_benchmark.png
+   :alt: MinHashLSH accuracy and query time on the clustering corpus
+   :align: center
+
+The figures share axes, and the same index behaves very differently:
+
+- **Near-duplicate corpus.** Precision and recall sit in the 0.92--1.0
+  band at every ``num_perm``: the threshold falls in an empty stretch
+  of the similarity distribution, so the soft threshold has almost
+  nothing to be wrong about. Buckets are nearly empty, so queries
+  return in ~0.03 ms or less -- over 100x faster than the linear scan.
+- **Clustering corpus.** With similarity mass right at the threshold,
+  the soft threshold's errors show (LSH precision 0.69--0.77, recall
+  0.69--0.84), and neither improves monotonically with ``num_perm``:
+  accuracy tracks the optimizer's discrete ``(b, r)`` steps visible in
+  the tick labels -- each bump of ``r`` (at ``num_perm`` 96 and 192)
+  shifts the retrieval curve right, trading recall for precision,
+  until the growing ``b`` pulls it back. Buckets are crowded, so query
+  time rises with the band count (0.4 ms to about 1 ms), though it
+  stays about 6x under the scan -- whose cost, unlike the index's, is
+  linear in the collection size.
+
+The next section explains the mechanics that produce both pictures.
+
+Retrieval characteristics and parameter tuning
+----------------------------------------------
+
+Internally, :class:`datasketch.MinHashLSH` splits each signature's
+``num_perm`` hash values into ``b`` *bands* of ``r`` values
+(``b * r <= num_perm``); a stored set becomes a candidate for a query if
+it agrees on *all* ``r`` values of at least one band. A set whose true
+Jaccard similarity to the query is ``s`` is therefore returned with
+probability
+
+.. math::
+
+    P(s) = 1 - (1 - s^r)^b
+
+an S-curve that jumps from near 0 to near 1 around a similarity
+determined by ``(b, r)``. The constructor searches all ``(b, r)``
+combinations to place this transition at your ``threshold``, minimizing
+the weighted false-positive area below it and false-negative area above
+it. The figure below measures the actual retrieval probability with
+neighbours planted at controlled similarities (solid) against the
+:math:`P(s)` curve for the chosen ``(b, r)`` (dashed) -- they agree
+closely. See ``benchmark/indexes/lsh_similarity_benchmark.py``.
+
+.. figure:: /_static/lsh_characteristics.png
+   :alt: MinHashLSH retrieval probability vs. true Jaccard similarity
+   :align: center
+
+   Probability that ``lsh.query`` returns a neighbour, as a function of
+   the neighbour's true Jaccard similarity to the query.
+
+**Threshold (left panel).** The optimizer trades bands for rows to move
+the transition: at ``num_perm=128`` it picks ``(b=37, r=3)`` for
+threshold 0.3, ``(25, 5)`` for 0.5, ``(14, 9)`` for 0.7 and ``(5, 25)``
+for 0.9 -- fewer, longer bands are more selective. Note the curve is a
+*soft* threshold: sets slightly below it are still returned sometimes,
+and sets slightly above it are occasionally missed.
+
+**num_perm (middle panel).** More permutations allow finer ``(b, r)``
+choices, so the transition sharpens: at threshold 0.5, ``num_perm=32``
+(``b=8, r=4``) still returns some sets near similarity 0.2 and misses
+some near 0.8, while ``num_perm=512`` (``b=73, r=7``) is much closer to a
+step function. The price is linear in ``num_perm``: bigger signatures,
+more hash tables, and proportionally slower inserts. Query cost grows
+too in principle, but stays negligible next to a linear scan -- in the
+benchmark above the LSH query time remains well under a millisecond at
+every ``num_perm``.
+
+**weights (right panel).** ``weights = (false_positive_weight,
+false_negative_weight)`` skews the optimizer. Penalizing false negatives
+(``(0.1, 0.9)`` -> ``b=32, r=4``) shifts the curve left of the threshold:
+borderline true neighbours are rarely missed, at the cost of more
+below-threshold candidates. Penalizing false positives (``(0.9, 0.1)`` ->
+``b=16, r=8``) shifts it right: results are more precise, but borderline
+neighbours are dropped. Use the former when you post-filter results
+anyway, the latter when every returned candidate is expensive to verify.
+
+Two further notes. You can bypass the optimizer entirely with
+``params=(b, r)`` to pin the curve yourself (``threshold`` and
+``weights`` are then ignored). And because ``query`` returns *candidates*
+-- everything that collided in some band, unranked -- applications that
+need the threshold enforced exactly should verify candidates against the
+query, e.g. with ``MinHash.jaccard`` or the exact similarity of the
+original sets; the left tail of the curves above is precisely the set of
+false candidates such a check removes.
 
 .. _minhash_lsh_at_scale:
 
 MinHash LSH at scale
 --------------------
-MinHash LSH supports using Redis as the storage layer for handling large index and 
-providing optional persistence as part of
-a production environment. 
-The Redis storage option can be configured using:
+MinHash LSH supports using Redis as the storage layer for handling
+large indexes and providing optional persistence in a production
+environment. The Redis storage option can be configured using:
 
 .. code:: python
 
@@ -132,6 +231,25 @@ inconsistency.
 MinHash LSH also supports a Cassandra cluster as a storage layer. Using a long-term
 storage for your LSH addresses all use cases where the application needs to continuously update
 the LSH object (for example when you use MinHash LSH to incrementally cluster documents).
+
+.. note::
+
+    On Python 3.12 and newer, a Cassandra driver installation without a working
+    event loop can raise ``Unable to load a default connection class`` when
+    importing ``datasketch``. Python no longer includes ``asyncore``. For the
+    Cassandra 3.x driver, one supported option is to install its compatibility
+    package in the same Python environment:
+
+    .. code:: console
+
+        python -m pip install pyasyncore
+        python -c "from cassandra.cluster import Cluster"
+
+    The import checks driver loading; it does not connect to a Cassandra cluster.
+    Alternatively, use a driver installation with working ``libev`` support.
+    See the `driver's supported event loops
+    <https://github.com/apache/cassandra-python-driver/blob/trunk/docs/installation.rst#supported-event-loops>`_
+    for installation guidance.
 
 The Cassandra storage option can be configured as follows:
 
@@ -164,12 +282,49 @@ or keyspace (and thus DROP existing ones), set `drop_tables` and `drop_keyspace`
 Like the Redis counterpart, you can use insert sessions
 to reduce the number of network calls during bulk insertion.
 
+New Cassandra ordered/key tables use schema version 2, with primary key
+``(key, value, ts)``, so repeated band values keep their positions. Unordered
+bucket tables retain schema version 1, with primary key ``(key, value)``, and
+repeated inserts retain set semantics. The client detects the schema when
+opening a table. Existing tables keep their data and schema on upgrade.
+Cassandra folds unquoted table names to lowercase, so basenames that
+differ only in case refer to the same tables. Choose a distinct name
+when rebuilding an index.
+
+Existing ordered tables with schema version 1 remain readable and writable,
+and emit a warning because duplicate values still collapse. This can leave
+stale bucket entries when deleting a sketch, including an empty MinHash whose
+bands contain identical bytes. Opening a legacy index does not correct this
+limitation.
+
+To opt into duplicate-safe storage, rebuild from trusted source sketches or
+original records using a fresh ``basename`` and the same LSH parameters:
+
+.. code:: python
+
+    rebuild_config = dict(storage_config, basename=b"lshrebuilt")
+    rebuild_config["cassandra"] = dict(
+        storage_config["cassandra"], drop_tables=False, drop_keyspace=False
+    )
+    rebuilt = MinHashLSH(
+        threshold=0.8, num_perm=128, storage_config=rebuild_config, prepickle=False
+    )
+    for key, minhash in trusted_source_sketches:
+        rebuilt.insert(key, minhash)
+
+Verify queries and deletions on the rebuilt index before switching applications
+to its basename. Keep the old namespace until verification completes. Copying
+legacy ordered rows cannot recover duplicate occurrences or positions that
+were already lost; recompute sketches from trusted source data when they are
+not retained separately. Do not enable ``drop_tables`` or ``drop_keyspace``
+merely to open an existing index after upgrading.
+
 
 Connecting to Existing MinHash LSH
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 If you are using an external storage layer (e.g., Redis) for your LSH, you can 
-share it across multiple processes. Ther are two ways to do it:
+share it across multiple processes. There are two ways to do it:
 
 The recommended way is to use "pickling". The MinHash LSH object is serializable
 so you can call `pickle`:
@@ -192,7 +347,7 @@ Using pickle allows you to preserve everything you need to know about the LSH
 such as various parameter settings in a single location.
 
 Alternatively you can specify `basename` in the storage config when
-you first creating the LSH. For example:
+first creating the LSH. For example:
 
 .. code:: python
     
@@ -205,9 +360,9 @@ you first creating the LSH. For example:
         }
     )
      
-     # For Cassandra.
-     lsh = MinHashLSH(
-        threashold=0.5, num_perm=128, storage_config={
+    # For Cassandra.
+    lsh = MinHashLSH(
+        threshold=0.5, num_perm=128, storage_config={
             'type': 'cassandra',
             'basename': b'unique_name',
             'cassandra': {
@@ -231,14 +386,18 @@ data in the storage layer associated with the old LSH.
 If you don't specify `basename`, MinHash LSH will generate a random string
 as the base name, and collision is extremely unlikely.
 
+Call :meth:`datasketch.MinHashLSH.clear` to remove all keys and buckets
+from an index. Stop other clients using the index and finish buffered
+queries and write sessions first. Clients sharing the basename see the
+same cleared storage. If you switch MinHash permutation schemes after
+clearing, recreate any other handles that used the previous scheme.
+When choosing basenames for independent Redis indexes, ensure that their
+physical key prefixes do not overlap.
+
 .. _minhash_lsh_async:
 
 Asynchronous MinHash LSH at scale
 ---------------------------------
-
-.. note::
-    The module supports Python version >=3.6, and is currently experimental.
-    So the interface may change slightly in the future.
 
 This module may be useful if you want to process millions of text documents
 in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
@@ -247,8 +406,18 @@ and maximize the throughput of your service.
 
 We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
 
+Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
+list per sketch in input order. This limits concurrent queries to ten.
+Each query still reads its bands concurrently.
+
 For sharing across different Python
 processes see :ref:`minhash_lsh_at_scale`.
+
+Use ``await lsh.clear()`` to empty a named index before rebuilding it.
+Finish all sessions and stop other clients using the same basename first.
+Clearing is not atomic. Retry an interrupted clear before resuming use.
+Use dedicated MongoDB collections for each table. A fixed ``collection_name``
+cannot isolate indexes and is rejected by this operation.
 
 The Asynchronous MongoDB storage option can be configured using:
 
@@ -256,7 +425,7 @@ The Asynchronous MongoDB storage option can be configured using:
 
 .. code:: python
 
-        from datasketch.experimental.aio.lsh import AsyncMinHashLSH
+        from datasketch.aio import AsyncMinHashLSH
         from datasketch import MinHash
 
         _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
@@ -277,7 +446,7 @@ The Asynchronous MongoDB storage option can be configured using:
 
 .. code:: python
 
-        from datasketch.experimental.aio.lsh import AsyncMinHashLSH
+        from datasketch.aio import AsyncMinHashLSH
         from datasketch import MinHash
 
         _storage = {'type': 'aiomongo', 'mongo': {'host': 'localhost', 'port': 27017, 'db': 'lsh_test'}}
@@ -293,7 +462,7 @@ The Asynchronous MongoDB storage option can be configured using:
                 print(await lsh.query(m1))
                 print(await lsh.query(m2))
 
-To configure Asynchronous MongoDB storage that will connect to a `replica set <http://api.mongodb.com/python/current/examples/high_availability.html#id1>`__ of three nodes, use:
+To configure Asynchronous MongoDB storage that will connect to a `replica set <https://www.mongodb.com/docs/languages/python/pymongo-driver/current/connect/connection-targets/#replica-sets>`__ of three nodes, use:
 
 .. code:: python
 
@@ -303,9 +472,9 @@ To connect to a cloud Mongo Atlas cluster (or any other arbitrary ``mongodb`` UR
 
 .. code:: python
 
-    _storage = {'type': 'aiomongo', 'mongo': {'url': 'mongodb+srv://user:pass@server-ybq4y.mongodb.net/db'}}
+    _storage = {'type': 'aiomongo', 'mongo': {'url': 'mongodb+srv://<username>:<password>@<cluster>.example.com/<db>'}}
 
-If you want to pass additional params to the `Mongo client <http://api.mongodb.com/python/current/api/pymongo/mongo_client.html>` constructor, just put them in the ``mongo.args`` object in the storage config (example usage to configure X509 authentication):
+If you want to pass additional params to the `Mongo client <https://pymongo.readthedocs.io/en/stable/api/pymongo/mongo_client.html>` constructor, just put them in the ``mongo.args`` object in the storage config (example usage to configure X509 authentication):
 
 .. code:: python
 
@@ -325,11 +494,16 @@ If you want to pass additional params to the `Mongo client <http://api.mongodb.c
             }
     }
 
-To create index for a large number of MinHashes using asynchronous MinHash LSH.
+Use ``await lsh.count()`` to count stored key records without fetching bucket
+statistics. Two different keys with identical sketches count separately.
+Finish buffered writes before checking the count.
+
+To build an index over a large number of MinHashes with an asynchronous
+insertion session:
 
 .. code:: python
 
-    from datasketch.experimental.aio.lsh import AsyncMinHashLSH
+    from datasketch.aio import AsyncMinHashLSH
     from datasketch import MinHash
 
     def chunk(it, size):
@@ -351,11 +525,11 @@ To create index for a large number of MinHashes using asynchronous MinHash LSH.
                 fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
             await asyncio.gather(*fs)
 
-To bulk remove keys from LSH index using asynchronous MinHash LSH.
+To bulk-remove keys with an asynchronous delete session:
 
 .. code:: python
 
-    from datasketch.experimental.aio.lsh import AsyncMinHashLSH
+    from datasketch.aio import AsyncMinHashLSH
     from datasketch import MinHash
 
     def chunk(it, size):
@@ -387,7 +561,8 @@ For `AsyncMinHashLSH` with redis, put your redis configurations in the storage c
 
     _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': '6379'}}
 
-The `redis` key in `_storage` is passed in `redis.Redis` directly, which mean you can pass custom args for redis yourself.
+The `redis` key in `_storage` is passed to `redis.Redis` directly, which
+means you can pass custom Redis arguments yourself.
 
 Common Issues with MinHash LSH
 ------------------------------
@@ -400,6 +575,5 @@ Common Issues with MinHash LSH
 6. `Memory and On-disk size of LSH indexes <https://github.com/ekzhu/datasketch/issues/207>`_
 7. `Distributed LSH indexes <https://github.com/ekzhu/datasketch/issues/198>`_
 8. `Is the return of MinHashLSH.query() in order? <https://github.com/ekzhu/datasketch/issues/180>`_
-9. `Billion-scale minhash lsh index for dedpulication <https://github.com/ekzhu/datasketch/issues/207>`__
 
 `See more issues <https://github.com/ekzhu/datasketch/issues?utf8=%E2%9C%93&q=lsh>`__

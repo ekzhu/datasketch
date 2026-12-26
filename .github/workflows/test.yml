@@ -3,15 +3,18 @@ name: Test
 # Triggers the workflow on push or pull request events
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: "ubuntu-22.04"
     strategy:
       matrix:
-        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install uv and setup python ${{ matrix.python-version }}
         uses: astral-sh/setup-uv@v7
         with:
@@ -20,16 +23,48 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: |
-          uv pip install flake8 pytest
+          uv pip install pytest
           if [ -f requirements.txt ]; then uv pip install -r requirements.txt; fi
       - name: Install package
         run: |
           # Disable Cassandra optional extensions (faster testing).
           export CASS_DRIVER_NO_EXTENSIONS=1
-          uv pip install -e .[test,experimental_aio,bloom]
+          uv pip install -e ."[test,experimental_aio,bloom]"
           uv pip list
       - name: Test with pytest
         run: |
-          uv run pytest
+          uv run pytest --cov=datasketch
+      - name: Statistics
+        run: |
+          coverage report
+          coverage xml
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-${{ matrix.python-version }}
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 1
       - name: Minimize uv cache
         run: uv cache prune --ci
+
+  coverage:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          path: reports
+      - uses: codecov/codecov-action@v7
+        with:
+          use_oidc: true
+          slug: ${{ github.repository }}
+          directory: reports
+          flags: unittests
+          fail_ci_if_error: true

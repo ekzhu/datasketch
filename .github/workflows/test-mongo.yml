@@ -1,11 +1,13 @@
 name: Test Mongo
 
 on:
-  workflow_run:
-    workflows:
-      - Test
-    types:
-      - completed
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -13,10 +15,18 @@ jobs:
     strategy:
       matrix:
         python-version: ["3.11"]
+    services:
+      mongo:
+        image: public.ecr.aws/docker/library/mongo:latest
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     steps:
-      - uses: actions/checkout@v5
-      - name: Setup MongoDB
-        uses: supercharge/mongodb-github-action@1.8.0
+      - uses: actions/checkout@v7
       - name: Install uv and setup python ${{ matrix.python-version }}
         uses: astral-sh/setup-uv@v7
         with:
@@ -30,7 +40,8 @@ jobs:
         run: |
           # Disable Cassandra optional extensions (faster testing).
           export CASS_DRIVER_NO_EXTENSIONS=1
-          uv pip install -e .[test,experimental_aio,bloom]
+          uv pip install -e ."[test,aio,bloom]"
+          uv pip list
       - name: Test with pytest
         run: |
           export DO_TEST_MONGO=true

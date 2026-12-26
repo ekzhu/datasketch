@@ -1,14 +1,20 @@
 from __future__ import annotations
-import struct, copy
-from typing import Callable, Optional
-import numpy as np
+
+import copy
+import struct
 import warnings
+from collections.abc import Iterable
+from itertools import chain
+from numbers import Integral
+from typing import Callable, Optional
+
+import numpy as np
 
 try:
-    from .hyperloglog_const import _thresholds, _raw_estimate, _bias
+    from .hyperloglog_const import _bias, _raw_estimate, _thresholds
 except ImportError:
     # For Python 2
-    from hyperloglog_const import _thresholds, _raw_estimate, _bias
+    from hyperloglog_const import _bias, _raw_estimate, _thresholds
 
 from datasketch.hashfunc import sha1_hash32, sha1_hash64
 
@@ -19,9 +25,8 @@ if not hasattr(int, "bit_length"):
     _bit_length = lambda bits: len(bin(bits)) - 2 if bits > 0 else 0
 
 
-class HyperLogLog(object):
-    """
-    The HyperLogLog data sketch for estimating
+class HyperLogLog:
+    """The HyperLogLog data sketch for estimating
     cardinality of very large dataset in a single pass.
     The original HyperLogLog is described `here
     <http://algo.inria.fr/flajolet/Publications/FlFuGaMe07.pdf>`_.
@@ -39,15 +44,19 @@ class HyperLogLog(object):
             It takes the input passed to the `update` method and
             returns an integer that can be encoded with 32 bits.
             The default hash function is based on SHA1 from hashlib_.
+            Pickling keeps a custom hash function, so it must be picklable
+            itself, for example a module-level function rather than a lambda.
         hashobj (**deprecated**): This argument is deprecated since version
             1.4.0. It is a no-op and has been replaced by `hashfunc`.
+
     """
 
-    __slots__ = ("p", "m", "reg", "alpha", "max_rank", "hashfunc")
+    __slots__ = ("alpha", "hashfunc", "m", "max_rank", "p", "reg")
 
     # The range of the hash values used for HyperLogLog
     _hash_range_bit = 32
     _hash_range_byte = 4
+    _default_hashfunc = staticmethod(sha1_hash32)
 
     def _get_alpha(self, p):
         if not (4 <= p <= 16):
@@ -58,7 +67,7 @@ class HyperLogLog(object):
             return 0.697
         if p == 6:
             return 0.709
-        return 0.7213 / (1.0 + 1.079 / (1 << p))
+        return 0.7213 / (1.0 + 1.079 / (1 << int(p)))
 
     def __init__(
         self,
@@ -68,40 +77,44 @@ class HyperLogLog(object):
         hashobj: Optional[object] = None,  # Deprecated
     ):
         if reg is None:
-            self.p = p
-            self.m = 1 << p
-            self.reg = np.zeros((self.m,), dtype=np.int8)
+            if isinstance(p, bool) or not isinstance(p, Integral):
+                raise ValueError("p must be an integer in range [4 : 16]")
+            self.p = int(p)
+            alpha = self._get_alpha(self.p)
+            self.m = 1 << self.p
         else:
             # Check if the register has the correct type
             if not isinstance(reg, np.ndarray):
                 raise ValueError("The imported register must be a numpy.ndarray.")
+            if reg.ndim != 1:
+                raise ValueError("The imported register must be a 1-dimensional array.")
             # We have to check if the imported register has the correct length.
             self.m = reg.size
+            if self.m == 0:
+                raise ValueError("The imported register has incorrect size. Expect a power of 2.")
             self.p = _bit_length(self.m) - 1
             if 1 << self.p != self.m:
-                raise ValueError(
-                    "The imported register has \
-                    incorrect size. Expect a power of 2."
-                )
-            # Generally we trust the user to import register that contains
-            # reasonable counter values, so we don't check for every values.
-            self.reg = reg
+                raise ValueError("The imported register has incorrect size. Expect a power of 2.")
+            alpha = self._get_alpha(self.p)
         # Check the hash function.
         if not callable(hashfunc):
             raise ValueError("The hashfunc must be a callable.")
         # Check for use of hashobj and issue warning.
         if hashobj is not None:
-            warnings.warn(
-                "hashobj is deprecated, use hashfunc instead.", DeprecationWarning
-            )
+            warnings.warn("hashobj is deprecated, use hashfunc instead.", DeprecationWarning, stacklevel=2)
+        if reg is None:
+            self.reg = np.zeros((self.m,), dtype=np.int8)
+        else:
+            # Generally we trust the user to import register that contains
+            # reasonable counter values, so we don't check for every values.
+            self.reg = reg
         self.hashfunc = hashfunc
         # Common settings
-        self.alpha = self._get_alpha(self.p)
+        self.alpha = alpha
         self.max_rank = self._hash_range_bit - self.p
 
     def update(self, b) -> None:
-        """
-        Update the HyperLogLog with a new data value in bytes.
+        """Update the HyperLogLog with a new data value in bytes.
         The value will be hashed using the hash function specified by
         the `hashfunc` argument in the constructor.
 
@@ -115,17 +128,22 @@ class HyperLogLog(object):
             .. code-block:: python
 
                 hll = HyperLogLog()
-                hll.update("new value".encode('utf-8'))
+                hll.update("new value".encode("utf-8"))
 
             We can also use a different hash function, for example, `pyfarmhash`:
 
             .. code-block:: python
 
                 import farmhash
+
+
                 def _hash_32(b):
                     return farmhash.hash32(b)
+
+
                 hll = HyperLogLog(hashfunc=_hash_32)
                 hll.update("new value")
+
         """
         # Digest the hash object to get the hash value
         hv = self.hashfunc(b)
@@ -136,27 +154,68 @@ class HyperLogLog(object):
         # Update the register
         self.reg[reg_index] = max(self.reg[reg_index], self._get_rank(bits))
 
-    def count(self) -> float:
+    def update_batch(self, b: Iterable) -> None:
+        """Update the HyperLogLog with new data values.
+        The values will be hashed using the hash function specified by
+        the `hashfunc` argument in the constructor.
+
+        Args:
+            b (Iterable): Values to be hashed using the hash function specified.
+
+        Example:
+            To update with an iterable of byte strings (using the default SHA1
+            hash function, which requires bytes as input):
+
+            .. code-block:: python
+
+                hll = HyperLogLog()
+                hll.update_batch([s.encode("utf-8") for s in ["value1", "value2"]])
+
         """
-        Estimate the cardinality of the data values seen so far.
+        values = iter(b)
+        try:
+            first = next(values)
+        except StopIteration:
+            return
+
+        hashfunc = self.hashfunc
+        mask = self.m - 1
+        p = self.p
+        get_rank = self._get_rank
+        # Stage register updates in a fixed-size O(m) Python list so a
+        # mid-stream hash or rank-overflow error leaves self.reg unchanged.
+        reg = self.reg.tolist()
+        for value in chain((first,), values):
+            hv = hashfunc(value)
+            reg_index = hv & mask
+            rank = get_rank(hv >> p)
+            if rank > reg[reg_index]:
+                reg[reg_index] = rank
+        self.reg[:] = reg
+
+    def count(self) -> float:
+        """Estimate the cardinality of the data values seen so far.
 
         Returns:
             float: The estimated cardinality.
+
         """
-        # Use HyperLogLog estimation function
-        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg))
+        # Cast before negation so unsigned imported registers do not wrap.
+        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg.astype(np.float64)))
         # Small range correction
         small_range_threshold = (5.0 / 2.0) * self.m
         if abs(e - small_range_threshold) / small_range_threshold < 0.15:
             warnings.warn(
-                (
-                    "Warning: estimate is close to error correction threshold. "
-                    + "Output may not satisfy HyperLogLog accuracy guarantee."
-                )
+                "Warning: estimate is close to error correction threshold. "
+                "Output may not satisfy HyperLogLog accuracy guarantee.",
+                stacklevel=2,
             )
         if e <= small_range_threshold:
             num_zero = self.m - np.count_nonzero(self.reg)
-            return self._linearcounting(num_zero)
+            # Linear counting is only defined when at least one register is zero;
+            # otherwise the raw estimate is used (Flajolet et al., 2007, Figure 3).
+            if num_zero > 0:
+                return self._linearcounting(num_zero)
         # Normal range, no correction
         if e <= (1.0 / 30.0) * (1 << 32):
             return e
@@ -164,69 +223,70 @@ class HyperLogLog(object):
         return self._largerange_correction(e)
 
     def merge(self, other: HyperLogLog) -> None:
-        """
-        Merge the other HyperLogLog with this one, making this the union of the
+        """Merge the other HyperLogLog with this one, making this the union of the
         two.
 
         Args:
             other (HyperLogLog): The other HyperLogLog to be merged.
+
+        Raises:
+            ValueError: If the two have different precisions or hash widths.
+
         """
         if self.m != other.m or self.p != other.p:
             raise ValueError(
                 "Cannot merge HyperLogLog with different\
                     precisions."
             )
+        if self._hash_range_bit != other._hash_range_bit:
+            raise ValueError("Cannot merge HyperLogLog with different hash widths")
         self.reg = np.maximum(self.reg, other.reg)
 
     def digest(self) -> np.ndarray:
-        """
-        Returns:
-            numpy.array: The current internal state.
+        """Returns:
+        numpy.array: The current internal state.
+
         """
         return copy.copy(self.reg)
 
     def copy(self) -> HyperLogLog:
-        """
-        Create a copy of the current HyperLogLog by exporting its state.
+        """Create a copy of the current HyperLogLog by exporting its state.
 
         Returns:
             HyperLogLog: A copy of the current HyperLogLog.
+
         """
         return self.__class__(reg=self.digest(), hashfunc=self.hashfunc)
 
     def is_empty(self) -> bool:
+        """Returns:
+        bool: True if the current HyperLogLog is empty - at the state of just
+        initialized.
+
         """
-        Returns:
-            bool: True if the current HyperLogLog is empty - at the state of just
-            initialized.
-        """
-        if np.any(self.reg):
-            return False
-        return True
+        return not np.any(self.reg)
 
     def clear(self) -> None:
-        """
-        Reset the current HyperLogLog to empty.
-        """
+        """Reset the current HyperLogLog to empty."""
         self.reg = np.zeros((self.m,), dtype=np.int8)
 
     def __len__(self) -> int:
-        """
-        Returns:
-            int: Get the size of the HyperLogLog as the size of
-                `reg`.
+        """Returns:
+        int: Get the size of the HyperLogLog as the size of
+            `reg`.
+
         """
         return len(self.reg)
 
     def __eq__(self, other: HyperLogLog) -> bool:
-        """
-        Check equivalence between two HyperLogLogs
+        """Check equivalence between two HyperLogLogs.
 
         Args:
             other (HyperLogLog):
 
         Returns:
             bool: True if both have the same internal state.
+
         """
         return (
             type(self) is type(other)
@@ -264,9 +324,10 @@ class HyperLogLog(object):
                 "Cannot union HyperLogLog sketches with\
                     different precisions"
             )
+        if not all(h._hash_range_bit == cls._hash_range_bit for h in hyperloglogs):
+            raise ValueError("Cannot union HyperLogLog sketches with different hash widths")
         reg = np.maximum.reduce([h.reg for h in hyperloglogs])
-        h = cls(reg=reg)
-        return h
+        return cls(reg=reg, hashfunc=hyperloglogs[0].hashfunc)
 
     def bytesize(self) -> int:
         """Get the size of the HyperLogLog in bytes."""
@@ -279,7 +340,7 @@ class HyperLogLog(object):
         return p_size + reg_val_size * self.m
 
     def serialize(self, buf):
-        if len(buf) < self.bytesize():
+        if memoryview(buf).nbytes < self.bytesize():
             raise ValueError(
                 "The buffer does not have enough space\
                     for holding this HyperLogLog."
@@ -293,45 +354,47 @@ class HyperLogLog(object):
         try:
             p = struct.unpack_from("B", buf, 0)[0]
         except TypeError:
-            p = struct.unpack_from("B", buffer(buf), 0)[0]
+            p = struct.unpack_from("B", memoryview(buf), 0)[0]
         h = cls(p)
         offset = size
         try:
-            h.reg = np.array(
-                struct.unpack_from("%dB" % h.m, buf, offset), dtype=np.int8
-            )
+            h.reg = np.array(struct.unpack_from("%dB" % h.m, buf, offset), dtype=np.int8)
         except TypeError:
-            h.reg = np.array(
-                struct.unpack_from("%dB" % h.m, buffer(buf), offset), dtype=np.int8
-            )
+            h.reg = np.array(struct.unpack_from("%dB" % h.m, memoryview(buf), offset), dtype=np.int8)
         return h
 
     def __getstate__(self):
         buf = bytearray(self.bytesize())
         self.serialize(buf)
-        return buf
+        # A sketch with the default hash function keeps the buffer-only
+        # state, so earlier versions can still read it.
+        if self.hashfunc is self._default_hashfunc:
+            return buf
+        return (buf, self.hashfunc)
 
-    def __setstate__(self, buf):
+    def __setstate__(self, state):
+        # State written by earlier versions, or for the default hash
+        # function, is the buffer alone.
+        if isinstance(state, tuple):
+            buf, hashfunc = state
+        else:
+            buf, hashfunc = state, self._default_hashfunc
         size = struct.calcsize("B")
         try:
             p = struct.unpack_from("B", buf, 0)[0]
         except TypeError:
-            p = struct.unpack_from("B", buffer(buf), 0)[0]
-        self.__init__(p=p)
+            p = struct.unpack_from("B", memoryview(buf), 0)[0]
+        self.__init__(p=p, hashfunc=hashfunc)
         offset = size
         try:
-            self.reg = np.array(
-                struct.unpack_from("%dB" % self.m, buf, offset), dtype=np.int8
-            )
+            self.reg = np.array(struct.unpack_from("%dB" % self.m, buf, offset), dtype=np.int8)
         except TypeError:
-            self.reg = np.array(
-                struct.unpack_from("%dB" % self.m, buffer(buf), offset), dtype=np.int8
-            )
+            self.reg = np.array(struct.unpack_from("%dB" % self.m, memoryview(buf), offset), dtype=np.int8)
 
 
 class HyperLogLogPlusPlus(HyperLogLog):
-    """
-    HyperLogLog++ is an enhanced HyperLogLog `from Google
+    """HyperLogLog++ is an enhanced HyperLogLog `from Google.
+
     <http://research.google.com/pubs/pub40671.html>`_.
     Main changes from the original HyperLogLog:
 
@@ -349,12 +412,16 @@ class HyperLogLogPlusPlus(HyperLogLog):
             It takes the input passed to the `update` method and
             returns an integer that can be encoded with 64 bits.
             The default hash function is based on SHA1 from hashlib_.
+            Pickling keeps a custom hash function, so it must be picklable
+            itself, for example a module-level function rather than a lambda.
         hashobj (**deprecated**): This argument is deprecated since version
             1.4.0. It is a no-op and has been replaced by `hashfunc`.
+
     """
 
     _hash_range_bit = 64
     _hash_range_byte = 8
+    _default_hashfunc = staticmethod(sha1_hash64)
 
     def __init__(
         self,
@@ -363,9 +430,7 @@ class HyperLogLogPlusPlus(HyperLogLog):
         hashfunc: Callable = sha1_hash64,
         hashobj: Optional[object] = None,
     ):
-        super(HyperLogLogPlusPlus, self).__init__(
-            p=p, reg=reg, hashfunc=hashfunc, hashobj=hashobj
-        )
+        super(HyperLogLogPlusPlus, self).__init__(p=p, reg=reg, hashfunc=hashfunc, hashobj=hashobj)
 
     def _get_threshold(self, p):
         return _thresholds[p - 4]
@@ -384,9 +449,8 @@ class HyperLogLogPlusPlus(HyperLogLog):
             lc = self._linearcounting(num_zero)
             if lc <= self._get_threshold(self.p):
                 return lc
-        # Use HyperLogLog estimation function
-        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg))
+        # Cast before negation so unsigned imported registers do not wrap.
+        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg.astype(np.float64)))
         if e <= 5 * self.m:
             return e - self._estimate_bias(e, self.p)
-        else:
-            return e
+        return e

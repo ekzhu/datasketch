@@ -1,35 +1,54 @@
-'''
-This module implements the b-bit MinHash.
-http://research.microsoft.com/pubs/120078/wfc0398-liPS.pdf
+"""Implements the b-bit MinHash.
+http://research.microsoft.com/pubs/120078/wfc0398-liPS.pdf.
 
 b-bit MinHash reduces storage space by storing only the b lowest bits
 of each minimum hashed value, without significant loss of accuracy.
-'''
+"""
 
 import struct
+
 import numpy as np
 
-class bBitMinHash(object):
-    '''
-    The b-bit MinHash object
-    '''
+from datasketch.minhash import _SCHEME_CODES, _SCHEME_CODES_INV, _SCHEME_LEGACY, _VALID_SCHEMES
 
-    __slots__ = ('seed', 'b', 'r', 'hashvalues')
+
+class bBitMinHash:
+    """b-bit MinHash of an existing :class:`datasketch.MinHash`.
+
+    b-bit MinHash reduces storage by keeping only the lowest `b` bits of
+    each minimum hash value, at some loss of accuracy. It supports
+    :meth:`jaccard` and pickle serialization, but cannot be updated with
+    new values and cannot be used with the LSH indexes. See `b-Bit Minwise
+    Hashing <http://research.microsoft.com/pubs/120078/wfc0398-liPS.pdf>`_
+    by Ping Li and Arnd Christian König.
+
+    Args:
+        minhash (datasketch.MinHash): The MinHash to compress.
+        b (int): The number of lowest bits to keep for each minimum hash
+            value, between 0 and 32.
+        r (float): The expected ratio of set size to the size of the
+            universe of all values, used by the Jaccard estimator. Leave
+            at 0.0 if unknown: the estimator then uses the limit as the
+            ratio goes to zero.
+
+    """
+
+    __slots__ = ("b", "hashvalues", "r", "scheme", "seed")
 
     # seed as int64
     # b as uint8
     # r as float64
-    # num_perm as int32
-    _serial_fmt_params = '<qBdi'
+    # num_perm as int32 (negated and followed by a scheme code byte for
+    # non-legacy permutation schemes; legacy payloads predate the field)
+    _serial_fmt_params = "<qBdi"
     # each block as uint64
-    _serial_fmt_block = 'Q'
+    _serial_fmt_block = "Q"
 
     def __init__(self, minhash, b=1, r=0.0):
-        '''
-        Initialize a b-bit MinHash given an existing full MinHash
+        """Initialize a b-bit MinHash given an existing full MinHash
         object and parameter b - the number of bits to store for
         each minimum hashed values in the MinHash object.
-        '''
+        """
         b = int(b)
         r = float(r)
         if b > 32 or b < 0:
@@ -37,35 +56,60 @@ class bBitMinHash(object):
         if r > 1.0:
             raise ValueError("r must be a float in [0.0, 1.0]")
         bmask = (1 << b) - 1
-        self.hashvalues = np.bitwise_and(minhash.hashvalues, bmask)\
-                .astype(np.uint32)
+        self.hashvalues = np.bitwise_and(minhash.hashvalues, bmask).astype(np.uint32)
         self.seed = minhash.seed
+        # Requiring the attribute (rather than assuming a default) keeps a
+        # sketch type without a scheme from being silently mislabeled.
+        self.scheme = minhash.scheme
+        if self.scheme not in _VALID_SCHEMES:
+            raise ValueError("scheme must be one of %s, got %r" % (", ".join(_VALID_SCHEMES), self.scheme))
         self.b = b
         self.r = r
 
     def __eq__(self, other):
-        '''
-        Check for full equality of two b-bit MinHash objects.
-        '''
-        return type(self) is type(other) and \
-            self.seed == other.seed and \
-            self.b == other.b and \
-            self.r == other.r and \
-            np.array_equal(self.hashvalues, other.hashvalues)
-
+        """Check for full equality of two b-bit MinHash objects."""
+        return (
+            type(self) is type(other)
+            and self.scheme == other.scheme
+            and self.seed == other.seed
+            and self.b == other.b
+            and self.r == other.r
+            and np.array_equal(self.hashvalues, other.hashvalues)
+        )
 
     def jaccard(self, other):
-        '''
-        Estimate the Jaccard similarity (resemblance) between this b-bit
+        """Estimate the Jaccard similarity (resemblance) between this b-bit
         MinHash and the other.
-        '''
+
+        Args:
+            other (bBitMinHash): The other b-bit MinHash.
+
+        Returns:
+            float: The estimated Jaccard similarity.
+
+        Raises:
+            ValueError: If the two b-bit MinHashes have different b values,
+                different permutation schemes, different seeds, or
+                different numbers of permutation functions.
+
+        """
         if self.b != other.b:
-            raise ValueError("Cannot compare two b-bit MinHashes with different\
-                    b values")
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different b values"
+            )
+        if self.scheme != other.scheme:
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different permutation schemes"
+            )
         if self.seed != other.seed:
-            raise ValueError("Cannot compare two b-bit MinHashes with different\
-                    set of permutations")
-        intersection = np.count_nonzero(self.hashvalues==other.hashvalues)
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different set of permutations"
+            )
+        if self.hashvalues.size != other.hashvalues.size:
+            raise ValueError(
+                "Cannot compare two b-bit MinHashes with different numbers of permutations"
+            )
+        intersection = np.count_nonzero(self.hashvalues == other.hashvalues)
         raw_est = float(intersection) / float(self.hashvalues.size)
         a1 = self._calc_a(self.r, self.b)
         a2 = self._calc_a(other.r, other.b)
@@ -73,79 +117,91 @@ class bBitMinHash(object):
         return (raw_est - c1) / (1 - c2)
 
     def bytesize(self):
-        '''
-        Get the serialized size of this b-bit MinHash in number of bytes.
-        '''
+        """Get the serialized size of this b-bit MinHash in number of bytes."""
         return self._bytesize()[-1]
 
+    def _params_fmt(self):
+        """The struct format of the parameter header for this scheme."""
+        if self.scheme == _SCHEME_LEGACY:
+            return self._serial_fmt_params
+        # Non-legacy schemes append a scheme code byte to the parameters.
+        return self._serial_fmt_params + "B"
+
     def __getstate__(self):
-        '''
-        This function is called when pickling the b-bit MinHash object.
+        """Called when pickling the b-bit MinHash object.
         Returns a bytearray which will then be pickled.
-        '''
+        """
         slot_size, n, num_blocks, total = self._bytesize()
         buffer = bytearray(total)
         blocks = np.zeros((num_blocks,), dtype=np.uint64)
         for i in range(num_blocks):
             # Obtain the current segment of n hashed values
             start = i * n
-            hvs = self.hashvalues[start:start+n]
+            hvs = self.hashvalues[start : start + n]
             # Store the n b-bit hashed values in the current block
             for j, hv in enumerate(hvs):
-                # We do this in BigInteger rather than np.uint64 because of inconsistencies 
+                # We do this in BigInteger rather than np.uint64 because of inconsistencies
                 # in NumPy type coercion rules between NumPy 1.x and NumPy 2.x environments.
-                # In NumPy 2.x, implicit type conversion during bitwise operations is not 
-                # performed which can cause integer overflows. This, in turn can corrupt 
-                # hashvalues and cause pickled bBitMinHash objects to have the wrong representation. 
-                # Doing this in BigInteger guarantees we do not experience overflow and still 
-                # coerces to np.uint64 as expected. 
+                # In NumPy 2.x, implicit type conversion during bitwise operations is not
+                # performed which can cause integer overflows. This, in turn can corrupt
+                # hashvalues and cause pickled bBitMinHash objects to have the wrong representation.
+                # Doing this in BigInteger guarantees we do not experience overflow and still
+                # coerces to np.uint64 as expected.
                 blocks[i] = int(blocks[i]) | (int(hv) << (n - 1 - j) * slot_size)
-        fmt = self._serial_fmt_params + \
-                "%d%s" % (num_blocks, self._serial_fmt_block)
-        struct.pack_into(fmt, buffer, 0, self.seed, self.b, self.r, \
-                self.hashvalues.size, *blocks)
+        fmt = self._params_fmt() + "%d%s" % (num_blocks, self._serial_fmt_block)
+        if self.scheme == _SCHEME_LEGACY:
+            struct.pack_into(fmt, buffer, 0, self.seed, self.b, self.r, self.hashvalues.size, *blocks)
+        else:
+            # A negated size marks the post-2.0.0 format carrying a scheme code.
+            struct.pack_into(
+                fmt, buffer, 0, self.seed, self.b, self.r, -self.hashvalues.size, _SCHEME_CODES[self.scheme], *blocks
+            )
         return buffer
 
     def __setstate__(self, buf):
-        '''
-        This function is called when unpickling the b-bit MinHash object.
+        """Called when unpickling the b-bit MinHash object.
         Initialize the object with data in the buffer.
-        '''
+        """
         try:
-            self.seed, self.b, self.r, num_perm = \
-                    struct.unpack_from(self._serial_fmt_params, buf, 0)
+            self.seed, self.b, self.r, num_perm = struct.unpack_from(self._serial_fmt_params, buf, 0)
         except TypeError:
-            self.seed, self.b, self.r, num_perm = \
-                    struct.unpack_from(self._serial_fmt_params, buffer(buf), 0)
+            buf = memoryview(buf)
+            self.seed, self.b, self.r, num_perm = struct.unpack_from(self._serial_fmt_params, buf, 0)
         offset = struct.calcsize(self._serial_fmt_params)
+        if num_perm >= 0:
+            # Payloads from before version 2.0.0 have no scheme field.
+            self.scheme = _SCHEME_LEGACY
+        else:
+            num_perm = -num_perm
+            (scheme_code,) = struct.unpack_from("<B", buf, offset)
+            if scheme_code not in _SCHEME_CODES_INV:
+                raise ValueError("Unknown permutation scheme code: %d" % scheme_code)
+            self.scheme = _SCHEME_CODES_INV[scheme_code]
+            offset += 1
         self.hashvalues = np.zeros((num_perm,), dtype=np.uint32)
         # Reconstruct the hash values
-        slot_size, n, num_blocks, total = self._bytesize()
+        slot_size, n, num_blocks, _total = self._bytesize()
         fmt = "%d%s" % (num_blocks, self._serial_fmt_block)
         try:
             blocks = struct.unpack_from(fmt, buf, offset)
         except TypeError:
-            blocks = struct.unpack_from(fmt, buffer(buf), offset)
+            blocks = struct.unpack_from(fmt, memoryview(buf), offset)
         mask = (1 << slot_size) - 1
         for i in range(num_blocks):
             start = i * n
-            for j, _ in enumerate(self.hashvalues[start:start+n]):
+            for j, _ in enumerate(self.hashvalues[start : start + n]):
                 hv = (blocks[i] >> (n - 1 - j) * slot_size) & mask
-                self.hashvalues[start+j] = np.uint32(hv)
+                self.hashvalues[start + j] = np.uint32(hv)
 
     def _calc_a(self, r, b):
-        '''
-        Compute the function A(r, b)
-        '''
+        """Compute the function A(r, b)."""
         if r == 0.0:
             # Find the limit of A(r, b) as r -> 0.
             return 1.0 / (1 << b)
-        return r * (1 - r) ** (2 ** b - 1) / (1 - (1 - r) ** (2 * b))
+        return r * (1 - r) ** (2**b - 1) / (1 - (1 - r) ** (2**b))
 
     def _calc_c(self, a1, a2, r1, r2):
-        '''
-        Compute the functions C1 and C2
-        '''
+        """Compute the functions C1 and C2."""
         if r1 == 0.0 and r2 == 0.0:
             # Find the limits of C1 and C2 as r1 -> 0 and r2 -> 0
             # Since the b-value must be the same and r1 = r2,
@@ -179,9 +235,7 @@ class bBitMinHash(object):
         # Get the number of slots to be stored in each block
         num_slots_per_block = int(block_size * 8 / slot_size)
         # Get the number of blocks required
-        num_blocks = int(np.ceil(float(self.hashvalues.size) /\
-                num_slots_per_block))
+        num_blocks = int(np.ceil(float(self.hashvalues.size) / num_slots_per_block))
         # Get the total serialized size
-        total = struct.calcsize(self._serial_fmt_params + \
-                "%d%s" % (num_blocks, self._serial_fmt_block))
+        total = struct.calcsize(self._params_fmt() + "%d%s" % (num_blocks, self._serial_fmt_block))
         return slot_size, num_slots_per_block, num_blocks, total

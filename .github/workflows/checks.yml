@@ -1,0 +1,39 @@
+name: Checks
+
+# Triggers the workflow on push or pull request events
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  ruff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/ruff-action@v3
+
+  pyright:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          activate-environment: true
+          python-version: "3.11"
+          enable-cache: true
+      - name: Test Pyright
+        run: |
+          uvx pyright
+      - name: Minimize uv cache
+        run: uv cache prune --ci
+
+  link-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Link Checker
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --exclude ieee.org --exclude infolab.stanford.edu --accept '200,203,206,403,429' --verbose --no-progress './**/*.md' './**/*.html' './**/*.rst'
+          fail: true

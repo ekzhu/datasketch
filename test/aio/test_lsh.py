@@ -1,0 +1,933 @@
+import asyncio
+import os
+import pickle
+import random
+import string
+from itertools import chain, islice
+from unittest.mock import AsyncMock, Mock
+
+import numpy as np
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import MongoClient
+
+from datasketch.aio import AsyncMinHashLSH
+from datasketch.minhash import MinHash
+from datasketch.weighted_minhash import WeightedMinHashGenerator
+
+STORAGE_CONFIG_MONGO = {"type": "aiomongo"}
+MONGO_URL = os.environ.get("MONGO_UNIT_TEST_URL")
+if MONGO_URL:
+    STORAGE_CONFIG_MONGO["mongo"] = {"url": MONGO_URL}
+else:
+    STORAGE_CONFIG_MONGO["mongo"] = {
+        "host": "localhost",
+        "port": 27017,
+        "db": "lsh_test",
+    }
+
+STORAGE_CONFIG_REDIS = {
+    "basename": b"async_lsh_test",
+    "type": "aioredis",
+    "redis": {"host": "localhost", "port": 6379},
+    "prepickle": False,
+}
+
+DO_TEST_MONGO = os.environ.get("DO_TEST_MONGO") == "true"
+DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
+
+
+def _clear_mongo():
+    dsn = MONGO_URL or "mongodb://{host}:{port}".format(**STORAGE_CONFIG_MONGO["mongo"])
+    MongoClient(dsn).drop_database(STORAGE_CONFIG_MONGO["mongo"]["db"])
+
+
+async def _clear_redis():
+    import redis.asyncio as redis
+
+    r = redis.Redis(host="localhost", port=6379)
+    async for key in r.scan_iter(match="async_lsh_test*"):
+        await r.delete(key)
+    await r.aclose()
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            STORAGE_CONFIG_MONGO,
+            marks=pytest.mark.skipif(not DO_TEST_MONGO, reason="DO_TEST_MONGO not set"),
+            id="mongo",
+        ),
+        pytest.param(
+            STORAGE_CONFIG_REDIS,
+            marks=pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set"),
+            id="redis",
+        ),
+    ]
+)
+def storage_config(request):
+    return request.param
+
+
+async def test_mongo_flush_error_closes_client(monkeypatch):
+    from datasketch.aio.storage import AsyncMongoListStorage
+
+    client = Mock()
+    monkeypatch.setattr("motor.motor_asyncio.AsyncIOMotorClient", Mock(return_value=client))
+    storage = AsyncMongoListStorage({"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}})
+    storage._buffer.execute = AsyncMock(side_effect=OSError("flush"))
+    with pytest.raises(OSError, match="flush"):
+        await storage.close()
+    client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("params", [(0, 4), (2, 0), (-1, 4), (2, -1), (0, 0)])
+def test_init_rejects_nonpositive_params(params):
+    # Storage is only opened on await, so this needs no Mongo or Redis.
+    with pytest.raises(ValueError, match="positive"):
+        AsyncMinHashLSH(num_perm=8, params=params)
+
+
+@pytest.mark.parametrize("params", [(2, 4), (1, 4), (8, 1)])
+def test_init_accepts_positive_params(params):
+    lsh = AsyncMinHashLSH(num_perm=8, params=params)
+    assert (lsh.b, lsh.r) == params
+    assert len(lsh.hashranges) == params[0]
+
+
+def test_init_optimal_params():
+    lsh = AsyncMinHashLSH(threshold=0.5, num_perm=8)
+    assert lsh.b >= 1
+    assert lsh.r >= 1
+    assert lsh.b * lsh.r <= 8
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+async def test_redis_sessions_use_batch_size():
+    m1, m2 = MinHash(16), MinHash(16)
+    m1.update(b"a")
+    m2.update(b"b")
+    try:
+        async with AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, threshold=0.5, num_perm=16) as lsh:
+            async with lsh.insertion_session(batch_size=1) as session:
+                assert lsh.keys._buffer.buffer_size == 1
+                assert all(t._buffer.buffer_size == 1 for t in lsh.hashtables)
+                await session.insert(b"a", m1)
+                await session.insert(b"b", m2)
+                # With a batch size of 1 the first key is written before the session closes.
+                assert await lsh.has_key(b"a")
+
+            async with lsh.delete_session(batch_size=3) as session:
+                assert lsh.keys._buffer.buffer_size == 3
+                assert all(t._buffer.buffer_size == 3 for t in lsh.hashtables)
+                await session.remove(b"a")
+            assert not await lsh.has_key(b"a")
+            assert await lsh.has_key(b"b")
+    finally:
+        await _clear_redis()
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+async def test_redis_sessions_keep_batch_size_when_reentered():
+    m1, m2 = MinHash(16), MinHash(16)
+    m1.update(b"a")
+    m2.update(b"b")
+    try:
+        async with AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, threshold=0.5, num_perm=16) as lsh:
+            session = lsh.insertion_session(batch_size=1)
+            async with session:
+                await session.insert(b"a", m1)
+            # Closing the session rebuilds the Redis pipelines.
+            async with session:
+                assert lsh.keys._buffer.buffer_size == 1
+                assert all(t._buffer.buffer_size == 1 for t in lsh.hashtables)
+                await session.insert(b"b", m2)
+
+            session = lsh.delete_session(batch_size=1)
+            async with session:
+                await session.remove(b"a")
+            async with session:
+                assert lsh.keys._buffer.buffer_size == 1
+                assert all(t._buffer.buffer_size == 1 for t in lsh.hashtables)
+                await session.remove(b"b")
+            assert not await lsh.has_key(b"a")
+            assert not await lsh.has_key(b"b")
+    finally:
+        await _clear_redis()
+
+
+class TestAsyncMinHashLSH:
+    @pytest.fixture(autouse=True)
+    async def cleanup(self, storage_config):
+        yield
+        if storage_config["type"] == "aiomongo":
+            _clear_mongo()
+        elif storage_config["type"] == "aioredis":
+            await _clear_redis()
+
+    async def test_init(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.8, prepickle=False) as lsh:
+            assert await lsh.is_empty()
+            b1, r1 = lsh.b, lsh.r
+
+        async with AsyncMinHashLSH(
+            storage_config=storage_config,
+            threshold=0.8,
+            weights=(0.2, 0.8),
+            prepickle=False,
+        ) as lsh:
+            b2, r2 = lsh.b, lsh.r
+        assert b1 < b2
+        assert r1 > r2
+
+    async def test_reopen(self, storage_config):
+        lsh = AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16)
+        sketch = MinHash(num_perm=16)
+        sketch.update(b"data")
+        async with lsh:
+            original_keys = lsh.keys
+            await lsh.insert(b"key", sketch)
+
+        async with lsh:
+            assert lsh.keys is not original_keys
+            assert await lsh.query(sketch) == [b"key"]
+            await lsh.remove(b"key")
+            assert not await lsh.has_key(b"key")
+
+    async def test__H(self, storage_config):
+        for _l in range(2, 128 + 1, 16):
+            m = MinHash()
+            m.update(b"abcdefg")
+            m.update(b"1234567")
+            async with AsyncMinHashLSH(storage_config=storage_config, num_perm=128, prepickle=False) as lsh:
+                await lsh.insert(b"m", m)
+                sizes = []
+                for ht in lsh.hashtables:
+                    keys = await ht.keys()
+                    for H in keys:
+                        sizes.append(len(H))
+                assert all(sizes[0] == s for s in sizes)
+
+            if storage_config["type"] == "aioredis":
+                await _clear_redis()
+
+    async def test_insert(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            seq = [
+                b"aahhb",
+                b"aahh",
+                b"aahhc",
+                b"aac",
+                b"kld",
+                b"bhg",
+                b"kkd",
+                b"yow",
+                b"ppi",
+                b"eer",
+            ]
+            objs = [MinHash(16) for _ in range(len(seq))]
+            for e, obj in zip(seq, objs):
+                for i in e:
+                    obj.update(bytes([i]))
+
+            data = [(e, m) for e, m in zip(seq, objs)]
+            for key, minhash in data:
+                await lsh.insert(key, minhash)
+            for t in lsh.hashtables:
+                assert await t.size() >= 1
+                items = []
+                for H in await t.keys():
+                    items.extend(await t.get(H))
+                assert b"aahh" in items
+                assert b"bhg" in items
+            assert await lsh.has_key(b"aahh")
+            assert await lsh.has_key(b"bhg")
+            for i, H in enumerate(await lsh.keys.get(b"aahhb")):
+                assert b"aahhb" in await lsh.hashtables[i].get(H)
+
+            m3 = MinHash(18)
+            with pytest.raises(ValueError):
+                await lsh.insert(b"c", m3)
+
+    async def test_insert_non_bytes_key_raises_error(self, storage_config):
+        """Test that inserting non-bytes keys with prepickle=False raises TypeError."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+
+            # Should raise TypeError when trying to insert with string key
+            with pytest.raises(TypeError):
+                await lsh.insert("string_key", m1)
+
+            # Should raise TypeError when trying to insert with int key
+            with pytest.raises(TypeError):
+                await lsh.insert(123, m1)
+
+    async def test_insert_duplicate_raises(self, storage_config):
+        """Re-inserting an existing key must raise ValueError by default."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m = MinHash(16)
+            m.update(b"a")
+            await lsh.insert(b"a", m)
+
+            with pytest.raises(ValueError, match="already exists"):
+                await lsh.insert(b"a", m)
+
+    async def test_insert_check_duplication_false(self, storage_config):
+        """`check_duplication=False` must bypass the existence check."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m = MinHash(16)
+            m.update(b"a")
+            await lsh.insert(b"a", m)
+            # Must not raise ValueError.
+            await lsh.insert(b"a", m, check_duplication=False)
+            assert await lsh.has_key(b"a")
+
+    async def test_clear_is_scoped_and_reusable(self, storage_config):
+        config = dict(storage_config, basename=b"async_lsh_test_clear")
+        other = dict(storage_config, basename=b"async_lsh_test_clear_other")
+        async with (
+            AsyncMinHashLSH(storage_config=config, num_perm=16) as lsh,
+            AsyncMinHashLSH(storage_config=other, num_perm=16) as neighbor,
+        ):
+            m = MinHash(16)
+            m.update(b"value")
+            for index in (lsh, neighbor):
+                await index.insert(b"a", m)
+                await index.insert(b"b", m)
+            await lsh.clear()
+            await lsh.clear()
+            assert not await lsh.has_key(b"a")
+            assert await lsh.query(m) == []
+            assert set(await neighbor.query(m)) == {b"a", b"b"}
+            replacement = MinHash(16, scheme="affine64")
+            replacement.update(b"other")
+            await lsh.insert(b"a", replacement)
+            assert await lsh.query(replacement) == [b"a"]
+
+    async def test_is_empty(self, storage_config):
+        """is_empty() reflects insertions."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            assert await lsh.is_empty()
+
+            m = MinHash(16)
+            m.update(b"a")
+            await lsh.insert(b"a", m)
+            assert not await lsh.is_empty()
+
+            await lsh.remove(b"a")
+            assert await lsh.is_empty()
+
+    async def test_query_many(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, num_perm=16) as lsh:
+            a, b = MinHash(16), MinHash(16)
+            a.update(b"a")
+            b.update(b"b")
+            await lsh.insert(b"a", a)
+            sketches = [b, a, b]
+            expected = [set(await lsh.query(m)) for m in sketches]
+            actual = await lsh.query_many(iter(sketches), batch_size=2)
+            assert list(map(set, actual)) == expected
+
+    async def test_query(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            m3 = MinHash(16)
+            m3.update(b"b")
+            fs = (
+                lsh.insert(b"a", m1, check_duplication=False),
+                lsh.insert(b"b", m2, check_duplication=False),
+                lsh.insert(b"b", m3, check_duplication=False),
+            )
+            await asyncio.gather(*fs)
+            result = await lsh.query(m1)
+            assert b"a" in result
+            result = await lsh.query(m2)
+            assert b"b" in result
+
+            m3 = MinHash(18)
+            with pytest.raises(ValueError):
+                await lsh.query(m3)
+
+    async def test_remove(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            m3 = MinHash(16)
+            m3.update(b"a")
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+            await lsh.insert(b"a1", m3)
+
+            await lsh.remove(b"a")
+            assert not await lsh.has_key(b"a")
+            assert await lsh.has_key(b"a1")
+            hashtable_correct = False
+            for table in lsh.hashtables:
+                for H in await table.keys():
+                    table_vals = await table.get(H)
+                    assert len(table_vals) > 0
+                    assert b"a" not in table_vals
+                    if b"a1" in table_vals:
+                        hashtable_correct = True
+            assert hashtable_correct
+
+            with pytest.raises(ValueError):
+                await lsh.remove(b"c")
+
+    async def test_pickle(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+            pickled = pickle.dumps(lsh)
+
+        async with pickle.loads(pickled) as lsh2:
+            result = await lsh2.query(m1)
+            assert b"a" in result
+            result = await lsh2.query(m2)
+            assert b"b" in result
+            await lsh2.close()
+
+    async def test_insertion_session(self, storage_config):
+        def chunk(it, size):
+            it = iter(it)
+            return iter(lambda: tuple(islice(it, size)), ())
+
+        _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
+        seq = frozenset(
+            chain(
+                ("".join(s).encode() for s in _chunked_str),
+                (
+                    b"aahhb",
+                    b"aahh",
+                    b"aahhc",
+                    b"aac",
+                    b"kld",
+                    b"bhg",
+                    b"kkd",
+                    b"yow",
+                    b"ppi",
+                    b"eer",
+                ),
+            )
+        )
+        objs = [MinHash(16) for _ in range(len(seq))]
+        for e, obj in zip(seq, objs):
+            for i in e:
+                obj.update(bytes([i]))
+
+        data = [(e, m) for e, m in zip(seq, objs)]
+
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            async with lsh.insertion_session(batch_size=1000) as session:
+                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
+                await asyncio.gather(*fs)
+
+            for t in lsh.hashtables:
+                assert await t.size() >= 1
+                items = []
+                for H in await t.keys():
+                    items.extend(await t.get(H))
+                assert b"aahhb" in items
+                assert b"kld" in items
+            assert await lsh.has_key(b"aahhb")
+            assert await lsh.has_key(b"kld")
+            for i, H in enumerate(await lsh.keys.get(b"aahh")):
+                assert b"aahh" in await lsh.hashtables[i].get(H)
+
+    async def test_remove_session(self, storage_config):
+        def chunk(it, size):
+            it = iter(it)
+            return iter(lambda: tuple(islice(it, size)), ())
+
+        _chunked_str = chunk((random.choice(string.ascii_lowercase) for _ in range(10000)), 4)
+        seq = frozenset(
+            chain(
+                ("".join(s).encode() for s in _chunked_str),
+                (
+                    b"aahhb",
+                    b"aahh",
+                    b"aahhc",
+                    b"aac",
+                    b"kld",
+                    b"bhg",
+                    b"kkd",
+                    b"yow",
+                    b"ppi",
+                    b"eer",
+                ),
+            )
+        )
+        objs = [MinHash(16) for _ in range(len(seq))]
+        for e, obj in zip(seq, objs):
+            for i in e:
+                obj.update(bytes([i]))
+
+        data = [(e, m) for e, m in zip(seq, objs)]
+        keys_to_remove = (
+            b"aahhb",
+            b"aahh",
+            b"aahhc",
+            b"aac",
+            b"kld",
+            b"bhg",
+            b"kkd",
+            b"yow",
+            b"ppi",
+            b"eer",
+        )
+        keys_left = frozenset(seq) - frozenset(keys_to_remove)
+
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            async with lsh.insertion_session(batch_size=1000) as session:
+                fs = (session.insert(key, minhash, check_duplication=False) for key, minhash in data)
+                await asyncio.gather(*fs)
+
+            async with lsh.delete_session(batch_size=3) as session:
+                fs = (session.remove(key) for key in keys_to_remove)
+                await asyncio.gather(*fs)
+
+            for t in lsh.hashtables:
+                assert await t.size() >= 1
+                items = []
+                for H in await t.keys():
+                    items.extend(await t.get(H))
+                for key in keys_to_remove:
+                    assert key not in items
+                for key in keys_left:
+                    assert key in items
+
+            for key in keys_to_remove:
+                assert not (await lsh.has_key(key))
+            for key in keys_left:
+                assert await lsh.has_key(key)
+
+    async def test_count(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, num_perm=16) as lsh:
+            assert await lsh.count() == 0
+            m = MinHash(16)
+            m.update(b"shared")
+            await lsh.insert(b"a", m)
+            await lsh.insert(b"b", m)
+            assert await lsh.count() == 2
+            await lsh.remove(b"a")
+            assert await lsh.count() == 1
+            await lsh.remove(b"b")
+            assert await lsh.count() == 0
+
+    async def test_get_counts(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+            counts = await lsh.get_counts()
+            assert len(counts) == lsh.b
+            for table in counts:
+                assert sum(table.values()) == 2
+
+    async def test_get_subset_counts(self, storage_config):
+        """Test get_subset_counts which uses the getmany() method."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            m3 = MinHash(16)
+            m3.update(b"c")
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+            await lsh.insert(b"c", m3)
+
+            # Test get_subset_counts with a subset of keys
+            subset_counts = await lsh.get_subset_counts(b"a", b"b")
+            assert len(subset_counts) == lsh.b
+            for table in subset_counts:
+                assert sum(table.values()) == 2
+
+            # Test with all keys
+            all_counts = await lsh.get_subset_counts(b"a", b"b", b"c")
+            assert len(all_counts) == lsh.b
+            for table in all_counts:
+                assert sum(table.values()) == 3
+
+            # Test with single key
+            single_counts = await lsh.get_subset_counts(b"a")
+            assert len(single_counts) == lsh.b
+            for table in single_counts:
+                assert sum(table.values()) == 1
+
+    async def test_unordered_storage_getmany(self, storage_config):
+        """Exercise `getmany()` on hashtable (unordered / set-backed) storage.
+
+        Without the polymorphic `_get_items` dispatch, Redis set-backed
+        storage would inherit a `getmany` that sends LRANGE against set
+        keys and fails with WRONGTYPE.
+        """
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+
+            hashtable = lsh.hashtables[0]
+            hash_keys = await hashtable.keys()
+            assert len(hash_keys) > 0
+
+            results = await hashtable.getmany(*hash_keys)
+            assert len(results) == len(hash_keys)
+            combined = {v for items in results for v in items}
+            assert b"a" in combined or b"b" in combined
+
+    async def test_get_subset_counts_prepickle(self, storage_config):
+        """get_subset_counts must pickle query keys to match prepickled storage."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            # Use non-bytes (str) keys that prepickle needs to serialize.
+            await lsh.insert("a", m1)
+            await lsh.insert("b", m2)
+
+            subset_counts = await lsh.get_subset_counts("a", "b")
+            assert len(subset_counts) == lsh.b
+            for table in subset_counts:
+                assert sum(table.values()) == 2
+
+            single_counts = await lsh.get_subset_counts("a")
+            assert len(single_counts) == lsh.b
+            for table in single_counts:
+                assert sum(table.values()) == 1
+
+    @pytest.mark.skipif(not DO_TEST_MONGO, reason="MongoDB-specific test")
+    async def test_arbitrary_url(self):
+        config = {
+            "type": "aiomongo",
+            "mongo": {"url": MONGO_URL or "mongodb://localhost/lsh_test"},
+        }
+        async with AsyncMinHashLSH(storage_config=config, threshold=0.5, num_perm=16) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            await lsh.insert(b"a", m1)
+
+        database = AsyncIOMotorClient(config["mongo"]["url"]).get_default_database("lsh_test")
+        collection_names = await database.list_collection_names()
+        assert len(collection_names) > 0
+        await database.client.drop_database(database.name)
+
+    @pytest.mark.skipif(not DO_TEST_MONGO, reason="MongoDB-specific test")
+    async def test_arbitrary_collection(self):
+        config = STORAGE_CONFIG_MONGO.copy()
+        config["mongo"] = config["mongo"].copy()
+        config["mongo"]["collection_name"] = "unit_test_collection"
+        async with AsyncMinHashLSH(storage_config=config, threshold=0.5, num_perm=16) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            await lsh.insert(b"a", m1)
+
+        dsn = MONGO_URL or "mongodb://{host}:{port}/{db}".format(**config["mongo"])
+        collection = AsyncIOMotorClient(dsn).get_default_database("lsh_test").get_collection("unit_test_collection")
+        count = await collection.count_documents({})
+
+        assert count >= 1
+        _clear_mongo()
+
+
+class TestWeightedMinHashLSH:
+    @pytest.fixture(autouse=True)
+    async def cleanup(self, storage_config):
+        yield
+        if storage_config["type"] == "aiomongo":
+            _clear_mongo()
+        elif storage_config["type"] == "aioredis":
+            await _clear_redis()
+
+    async def test_init(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.8, prepickle=False) as lsh:
+            assert await lsh.is_empty()
+            b1, r1 = lsh.b, lsh.r
+        async with AsyncMinHashLSH(
+            storage_config=storage_config,
+            threshold=0.8,
+            weights=(0.2, 0.8),
+            prepickle=False,
+        ) as lsh:
+            b2, r2 = lsh.b, lsh.r
+        assert b1 < b2
+        assert r1 > r2
+
+    async def test__H(self, storage_config):
+        mg = WeightedMinHashGenerator(100, sample_size=128)
+        for _l in range(2, mg.sample_size + 1, 16):
+            m = mg.minhash(np.random.randint(1, 99999999, 100))
+            async with AsyncMinHashLSH(storage_config=storage_config, num_perm=128, prepickle=False) as lsh:
+                await lsh.insert(b"m", m)
+                fs = (ht.keys() for ht in lsh.hashtables)
+                hashtables = await asyncio.gather(*fs)
+                sizes = [len(H) for H in hashtables]
+                assert all(sizes[0] == s for s in sizes)
+
+            if storage_config["type"] == "aioredis":
+                await _clear_redis()
+
+    async def test_insert(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=4, prepickle=False) as lsh:
+            mg = WeightedMinHashGenerator(10, 4)
+            m1 = mg.minhash(np.random.uniform(1, 10, 10))
+            m2 = mg.minhash(np.random.uniform(1, 10, 10))
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+            for t in lsh.hashtables:
+                assert await t.size() >= 1
+                items = []
+                for H in await t.keys():
+                    items.extend(await t.get(H))
+                assert b"a" in items
+                assert b"b" in items
+            assert await lsh.has_key(b"a")
+            assert await lsh.has_key(b"b")
+            for i, H in enumerate(await lsh.keys.get(b"a")):
+                assert b"a" in await lsh.hashtables[i].get(H)
+
+            mg = WeightedMinHashGenerator(10, 5)
+            m3 = mg.minhash(np.random.uniform(1, 10, 10))
+            with pytest.raises(ValueError):
+                await lsh.insert(b"c", m3)
+
+    async def test_query(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=4, prepickle=False) as lsh:
+            mg = WeightedMinHashGenerator(10, 4)
+            m1 = mg.minhash(np.random.uniform(1, 10, 10))
+            m2 = mg.minhash(np.random.uniform(1, 10, 10))
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+            result = await lsh.query(m1)
+            assert b"a" in result
+            result = await lsh.query(m2)
+            assert b"b" in result
+
+            mg = WeightedMinHashGenerator(10, 5)
+            m3 = mg.minhash(np.random.uniform(1, 10, 10))
+            with pytest.raises(ValueError):
+                await lsh.query(m3)
+
+    async def test_remove(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=4, prepickle=False) as lsh:
+            mg = WeightedMinHashGenerator(10, 4)
+            m1 = mg.minhash(np.random.uniform(1, 10, 10))
+            m2 = mg.minhash(np.random.uniform(1, 10, 10))
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+
+            await lsh.remove(b"a")
+            assert not await lsh.has_key(b"a")
+            for table in lsh.hashtables:
+                for H in await table.keys():
+                    table_vals = await table.get(H)
+                    assert len(table_vals) > 0
+                    assert b"a" not in table_vals
+
+            with pytest.raises(ValueError):
+                await lsh.remove(b"c")
+
+    async def test_pickle(self, storage_config):
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=4, prepickle=False) as lsh:
+            mg = WeightedMinHashGenerator(10, 4)
+            m1 = mg.minhash(np.random.uniform(1, 10, 10))
+            m2 = mg.minhash(np.random.uniform(1, 10, 10))
+            await lsh.insert(b"a", m1)
+            await lsh.insert(b"b", m2)
+            pickled = pickle.dumps(lsh)
+
+        async with pickle.loads(pickled) as lsh2:
+            result = await lsh2.query(m1)
+            assert b"a" in result
+            result = await lsh2.query(m2)
+            assert b"b" in result
+            await lsh2.close()
+
+
+class TestAsyncMinHashLSHWithPrepickle:
+    """Test AsyncMinHashLSH with prepickle=True to verify string keys work."""
+
+    @pytest.fixture(autouse=True)
+    async def cleanup(self, storage_config):
+        yield
+        if storage_config["type"] == "aiomongo":
+            _clear_mongo()
+        elif storage_config["type"] == "aioredis":
+            await _clear_redis()
+
+    async def test_insert_query_with_string_keys(self, storage_config):
+        """Test that string keys work with prepickle=True."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+
+            # String keys should work with prepickle=True
+            await lsh.insert("string_key_1", m1)
+            await lsh.insert("string_key_2", m2)
+
+            result = await lsh.query(m1)
+            assert "string_key_1" in result
+
+            result = await lsh.query(m2)
+            assert "string_key_2" in result
+
+    async def test_insert_with_int_keys(self, storage_config):
+        """Test that integer keys work with prepickle=True."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+
+            # Integer keys should work with prepickle=True
+            await lsh.insert(123, m1)
+            await lsh.insert(456, m2)
+
+            result = await lsh.query(m1)
+            assert 123 in result
+
+            result = await lsh.query(m2)
+            assert 456 in result
+
+    async def test_pickle_with_prepickle_true(self, storage_config):
+        """Test pickle/unpickle with prepickle=True."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            await lsh.insert("test_key", m1)
+            pickled = pickle.dumps(lsh)
+
+        async with pickle.loads(pickled) as lsh2:
+            result = await lsh2.query(m1)
+            assert "test_key" in result
+            await lsh2.close()
+
+    async def test_has_key_with_string_key_prepickle(self, storage_config):
+        """has_key() must pickle the lookup key under prepickle=True to match storage."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m = MinHash(16)
+            m.update(b"a")
+            await lsh.insert("string_key", m)
+
+            assert await lsh.has_key("string_key")
+            assert not await lsh.has_key("missing_key")
+
+    async def test_remove_with_string_key_prepickle(self, storage_config):
+        """remove() must pickle the key under prepickle=True so it actually removes."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m = MinHash(16)
+            m.update(b"a")
+            await lsh.insert("string_key", m)
+            assert await lsh.has_key("string_key")
+
+            await lsh.remove("string_key")
+            assert not await lsh.has_key("string_key")
+
+            # Removing a non-existent key should still raise ValueError.
+            with pytest.raises(ValueError):
+                await lsh.remove("string_key")
+
+    async def test_delete_session_with_string_key_prepickle(self, storage_config):
+        """delete_session.remove() must work with string keys under prepickle=True."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m1 = MinHash(16)
+            m1.update(b"a")
+            m2 = MinHash(16)
+            m2.update(b"b")
+            await lsh.insert("key1", m1)
+            await lsh.insert("key2", m2)
+
+            async with lsh.delete_session(batch_size=10) as session:
+                await session.remove("key1")
+
+            assert not await lsh.has_key("key1")
+            assert await lsh.has_key("key2")
+
+    async def test_insert_duplicate_prepickle(self, storage_config):
+        """Duplicate detection must work for pickled (e.g. string) keys too."""
+        async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=True) as lsh:
+            m = MinHash(16)
+            m.update(b"a")
+            await lsh.insert("k", m)
+
+            with pytest.raises(ValueError, match="already exists"):
+                await lsh.insert("k", m)
+
+            # Bypass still works with string keys.
+            await lsh.insert("k", m, check_duplication=False)
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+@pytest.mark.parametrize("buffer", [False, True], ids=["direct", "buffered"])
+async def test_redis_list_storage_remove_val(buffer):
+    from datasketch.aio.storage import async_ordered_storage
+
+    await _clear_redis()
+    storage = await async_ordered_storage(STORAGE_CONFIG_REDIS, name=b"async_lsh_test_remove_val")
+    try:
+        await storage.insert(b"k", b"a", b"v", b"v", b"b")
+
+        async def remove_val(val):
+            await storage.remove_val(b"k", val, buffer=buffer)
+            if buffer:
+                await storage.empty_buffer()
+
+        # Only one occurrence of a repeated value is removed per call.
+        await remove_val(b"v")
+        assert await storage.get(b"k") == [b"a", b"v", b"b"]
+        await remove_val(b"v")
+        assert await storage.get(b"k") == [b"a", b"b"]
+
+        await remove_val(b"a")
+        await remove_val(b"b")
+        assert await storage.get(b"k") == []
+        assert b"k" not in await storage.keys()
+        assert not await storage.has_key(b"k")
+        if buffer:
+            await storage.insert(b"k", b"old", buffer=True)
+            await storage.remove_val(b"k", b"old", buffer=True)
+            await storage.insert(b"k", b"new", buffer=True)
+            await storage.empty_buffer()
+            assert await storage.has_key(b"k")
+            assert await storage.get(b"k") == [b"new"]
+    finally:
+        await storage.close()
+        await _clear_redis()
+
+
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+@pytest.mark.parametrize("buffer", [False, True], ids=["direct", "buffered"])
+async def test_redis_set_storage_remove_val(buffer):
+    from datasketch.aio.storage import async_unordered_storage
+
+    await _clear_redis()
+    storage = await async_unordered_storage(STORAGE_CONFIG_REDIS, name=b"async_lsh_test_remove_val")
+    try:
+        await storage.insert(b"k", b"a", b"b")
+        for val, has_key in ((b"a", True), (b"b", False)):
+            await storage.remove_val(b"k", val, buffer=buffer)
+            if buffer:
+                await storage.empty_buffer()
+            assert await storage.has_key(b"k") == has_key
+    finally:
+        await storage.close()
+        await _clear_redis()
