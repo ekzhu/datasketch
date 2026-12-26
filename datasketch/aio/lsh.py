@@ -25,8 +25,8 @@ from datasketch.storage import (
 )
 
 
-async def _gather_queries(coros):
-    """Drain sibling queries or band reads before propagating a failure."""
+async def _gather_or_cancel(coros):
+    """Cancel and drain sibling operations before propagating a failure."""
     tasks = []
     try:
         for coro in coros:
@@ -304,7 +304,11 @@ class AsyncMinHashLSH:
             (self.keys.insert(key, *Hs, buffer=buffer),),
             (hashtable.insert(H, key, buffer=buffer) for H, hashtable in zip(Hs, self.hashtables)),
         )
-        await asyncio.gather(*fs)
+        if buffer:
+            # Cancelling a flush would drop buffered writes of other keys.
+            await asyncio.gather(*fs)
+        else:
+            await _gather_or_cancel(fs)
 
     async def query(self, minhash):
         """See :class:`datasketch.MinHashLSH`."""
@@ -316,7 +320,7 @@ class AsyncMinHashLSH:
             hashtable.get(self._H(minhash.hashvalues[start:end]))
             for (start, end), hashtable in zip(self.hashranges, self.hashtables)
         )
-        candidates = frozenset(chain.from_iterable(await _gather_queries(fs)))
+        candidates = frozenset(chain.from_iterable(await _gather_or_cancel(fs)))
         if self.prepickle:
             return [pickle.loads(key) for key in candidates]
         return list(candidates)
@@ -332,7 +336,7 @@ class AsyncMinHashLSH:
         results = []
         sketches = iter(minhashes)
         while batch := list(islice(sketches, batch_size)):
-            results.extend(await _gather_queries(self.query(m) for m in batch))
+            results.extend(await _gather_or_cancel(self.query(m) for m in batch))
         return results
 
     async def has_key(self, key):

@@ -556,6 +556,7 @@ To bulk-remove keys with an asynchronous delete session:
                 await asyncio.gather(*fs)
 
 For `AsyncMinHashLSH` with redis, put your redis configurations in the storage config under the key `redis`.
+This backend requires redis-py 5.0.1 or newer.
 
 .. code:: python
 

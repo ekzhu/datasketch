@@ -1,7 +1,7 @@
 import pickle
 import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -155,6 +155,42 @@ class TestGPUPathOnCPU(unittest.TestCase):
             m_cpu.update_batch(data)
             self.assertEqual(m_cpu.hashvalues.dtype, gpu[scheme].dtype, scheme)
             self.assertTrue(np.array_equal(m_cpu.hashvalues, gpu[scheme]), scheme)
+
+    def test_gpu_blocks_match_cpu(self):
+        for scheme in SCHEMES:
+            for count in (0, 1, 3, 4, 5, 9):
+                shim = self._shim()
+                shim.min = Mock(side_effect=np.min)
+                expected = MinHash(num_perm=16, scheme=scheme)
+                expected.update(b"prior")
+                m = expected.copy()
+                m._gpu_mode = "always"
+                expected.update_batch(_make_data(count))
+                with (
+                    self.subTest(scheme=scheme, count=count),
+                    patch.object(_mh, "cp", shim),
+                    patch.object(_mh, "_GPU_OK_CACHE", True),
+                    patch.object(_mh, "_GPU_BLOCK_BYTES", 4 * m.hashvalues.nbytes),
+                ):
+                    m.update_batch(iter(_make_data(count)))
+                    rows = [len(call.args[0]) for call in shim.min.call_args_list]
+                    self.assertEqual(rows, [4] * (count // 4) + [count % 4] * (count % 4 > 0))
+                    self.assertEqual(m.hashvalues.dtype, expected.hashvalues.dtype)
+                    np.testing.assert_array_equal(m.hashvalues, expected.hashvalues)
+
+    def test_gpu_late_failure_keeps_the_sketch(self):
+        m = MinHash(num_perm=16, hashfunc=int, gpu_mode="always")
+        m.update(42)
+        before = m.hashvalues.copy()
+        with (
+            patch.object(_mh, "cp", self._shim()),
+            patch.object(_mh, "_GPU_OK_CACHE", True),
+            patch.object(_mh, "_GPU_BLOCK_BYTES", 1),
+        ):
+            for values, error in (([1, "bad"], "invalid literal"), ([1, 2**32], "out of range")):
+                with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                    m.update_batch(values)
+                np.testing.assert_array_equal(m.hashvalues, before)
 
     def test_shim_catches_wrong_cache_dtype(self):
         # Mutation guard: forcing uint64 caches for affine32 changes the

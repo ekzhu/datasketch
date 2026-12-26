@@ -5,6 +5,7 @@ import struct
 import warnings
 from collections.abc import Iterable
 from itertools import chain
+from numbers import Integral
 from typing import Callable, Optional
 
 import numpy as np
@@ -66,7 +67,7 @@ class HyperLogLog:
             return 0.697
         if p == 6:
             return 0.709
-        return 0.7213 / (1.0 + 1.079 / (1 << p))
+        return 0.7213 / (1.0 + 1.079 / (1 << int(p)))
 
     def __init__(
         self,
@@ -76,9 +77,11 @@ class HyperLogLog:
         hashobj: Optional[object] = None,  # Deprecated
     ):
         if reg is None:
-            self.p = p
-            self.m = 1 << p
-            self.reg = np.zeros((self.m,), dtype=np.int8)
+            if isinstance(p, bool) or not isinstance(p, Integral):
+                raise ValueError("p must be an integer in range [4 : 16]")
+            self.p = int(p)
+            alpha = self._get_alpha(self.p)
+            self.m = 1 << self.p
         else:
             # Check if the register has the correct type
             if not isinstance(reg, np.ndarray):
@@ -87,24 +90,27 @@ class HyperLogLog:
                 raise ValueError("The imported register must be a 1-dimensional array.")
             # We have to check if the imported register has the correct length.
             self.m = reg.size
+            if self.m == 0:
+                raise ValueError("The imported register has incorrect size. Expect a power of 2.")
             self.p = _bit_length(self.m) - 1
             if 1 << self.p != self.m:
-                raise ValueError(
-                    "The imported register has \
-                    incorrect size. Expect a power of 2."
-                )
-            # Generally we trust the user to import register that contains
-            # reasonable counter values, so we don't check for every values.
-            self.reg = reg
+                raise ValueError("The imported register has incorrect size. Expect a power of 2.")
+            alpha = self._get_alpha(self.p)
         # Check the hash function.
         if not callable(hashfunc):
             raise ValueError("The hashfunc must be a callable.")
         # Check for use of hashobj and issue warning.
         if hashobj is not None:
             warnings.warn("hashobj is deprecated, use hashfunc instead.", DeprecationWarning, stacklevel=2)
+        if reg is None:
+            self.reg = np.zeros((self.m,), dtype=np.int8)
+        else:
+            # Generally we trust the user to import register that contains
+            # reasonable counter values, so we don't check for every values.
+            self.reg = reg
         self.hashfunc = hashfunc
         # Common settings
-        self.alpha = self._get_alpha(self.p)
+        self.alpha = alpha
         self.max_rank = self._hash_range_bit - self.p
 
     def update(self, b) -> None:
