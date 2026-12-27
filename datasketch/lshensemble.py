@@ -89,9 +89,9 @@ class MinHashLSHEnsemble:
             Cassandra limits table names to 48 characters. With Cassandra storage, the table
             names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the
             partition and `r`, so a `basename` can have any length.
-        prepickle (Optional[bool]): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+        prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle
+            them on query. Use only with trusted storage. Defaults to False, which
+            requires bytes keys for external storage.
 
     Note:
         Using more partitions (`num_part`) leads to better accuracy, at the
