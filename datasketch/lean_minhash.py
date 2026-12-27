@@ -243,8 +243,10 @@ class LeanMinHash(MinHash):
                 # assuming lean_minhashs is a list of LeanMinHash with the same size
                 size = lean_minhashs[0].bytesize()
                 buf = bytearray(size * len(lean_minhashs))
+                # Slicing a bytearray copies it, so write through a memoryview.
+                view = memoryview(buf)
                 for i, lean_minhash in enumerate(lean_minhashs):
-                    lean_minhash.serialize(buf[i * size :])
+                    lean_minhash.serialize(view[i * size :])
 
         .. _`buffer`: https://docs.python.org/3/c-api/buffer.html
         .. _`bytearray`: https://docs.python.org/3.6/library/functions.html#bytearray

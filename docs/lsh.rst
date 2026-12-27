@@ -320,6 +320,35 @@ not retained separately. Do not enable ``drop_tables`` or ``drop_keyspace``
 merely to open an existing index after upgrading.
 
 
+Synchronous MongoDB Storage
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+MinHash LSH also supports synchronous MongoDB storage via ``pymongo``. This backend suits environments that do not run an ``asyncio`` event loop. It uses the same collection naming and document layout as the ``aiomongo`` backend, so indexes written by either backend can be reopened by the other.
+
+Install ``pymongo`` and pass ``'type': 'mongo'`` with connection settings under ``'mongo'``. Each band and the keys collection require separate MongoDB collections. Use ``collection_prefix`` to customize collection names. A fixed ``collection_name`` is rejected by ``MinHashLSH``. ``MinHashLSHEnsemble`` does not support this backend.
+
+Each collection has its own MongoDB client. Call ``close()`` when you no longer need the index, to write buffered operations and close the clients.
+
+.. code:: python
+
+    from datasketch import MinHashLSH
+
+    lsh = MinHashLSH(
+        threshold=0.5, num_perm=128, storage_config={
+            'type': 'mongo',
+            'basename': b'unique_name',
+            'mongo': {
+                'host': 'localhost',
+                'port': 27017,
+                'db': 'lsh_test',
+            },
+        }
+    )
+    try:
+        ...
+    finally:
+        lsh.close()
+
 Connecting to Existing MinHash LSH
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -404,7 +433,7 @@ in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
 for clustering tasks,
 and maximize the throughput of your service.
 
-We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
+We currently provide asynchronous MongoDB storage (*PyMongo Async*, pymongo 4.13 or newer) and Redis storage.
 
 Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
 list per sketch in input order. This limits concurrent queries to ten.
@@ -416,8 +445,19 @@ processes see :ref:`minhash_lsh_at_scale`.
 Use ``await lsh.clear()`` to empty a named index before rebuilding it.
 Finish all sessions and stop other clients using the same basename first.
 Clearing is not atomic. Retry an interrupted clear before resuming use.
-Use dedicated MongoDB collections for each table. A fixed ``collection_name``
-cannot isolate indexes and is rejected by this operation.
+
+Each band and the keys need a MongoDB collection of their own. Set
+``collection_prefix`` to choose how their names start. A fixed ``collection_name``
+is rejected, because it would mix all records in one collection.
+An index that was written with ``collection_name`` cannot be converted. Insert the
+original sketches into a new index with ``collection_prefix``, then drop the old collection.
+
+The ``aiomongo`` backend uses PyMongo Async (``pymongo`` 4.13 or newer) instead of
+Motor. Existing indexes written with Motor keep the same database, collection names,
+and document layout and can be reopened directly. When migrating from Motor, remove
+the Motor-specific ``io_loop`` option from ``mongo["args"]`` if set: PyMongo Async
+uses the running event loop automatically and raises
+``pymongo.errors.ConfigurationError`` for ``io_loop``.
 
 The Asynchronous MongoDB storage option can be configured using:
 

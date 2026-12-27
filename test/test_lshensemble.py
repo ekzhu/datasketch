@@ -1,4 +1,5 @@
 import pickle
+import re
 import unittest
 from unittest.mock import patch
 
@@ -175,6 +176,54 @@ def test_index_rejects_mixed_schemes_without_mutating_index(container, sizes, sc
     assert sorted(lsh.query(first, sizes[0])) == ["a", "b"]
 
 
+@pytest.mark.parametrize("container", [list, tuple, lambda entries: (entry for entry in entries)])
+@pytest.mark.parametrize("sizes", [(1, 100), (1, 1)], ids=["different-partitions", "same-partition"])
+@pytest.mark.parametrize("bad_key", ["str_key", 123])
+@pytest.mark.parametrize("invalid_first", [False, True])
+def test_index_rejects_non_bytes_keys_without_mutating_non_dict_index(container, sizes, bad_key, invalid_first):
+    storage_config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
+    m1 = MinHash(num_perm=16)
+    m1.update(b"apple")
+    m2 = MinHash(num_perm=16)
+    m2.update(b"banana")
+    entries = [(b"good", m1, sizes[0]), (bad_key, m2, sizes[1])]
+    if invalid_first:
+        entries.reverse()
+
+    with patch("redis.Redis", fake_redis):
+        lsh = MinHashLSHEnsemble(
+            num_perm=16,
+            num_part=2,
+            m=4,
+            threshold=0.5,
+            storage_config=storage_config,
+            prepickle=False,
+        )
+        with pytest.raises(TypeError, match="prepickle=False requires bytes keys for non-dict storage"):
+            lsh.index(container(entries))
+
+        assert lsh.is_empty()
+        assert all(lower is None for lower in lsh.lowers)
+        assert all(upper is None for upper in lsh.uppers)
+        assert b"good" not in lsh
+
+        # Index remains usable after fixing the keys.
+        lsh.index(container([(b"good", m1, sizes[0]), (b"fixed", m2, sizes[1])]))
+        assert b"good" in lsh
+        assert b"fixed" in lsh
+        assert b"good" in list(lsh.query(m1, sizes[0]))
+
+
+def test_index_allows_non_bytes_keys_for_dict_with_prepickle_false():
+    m = MinHash(num_perm=16)
+    m.update(b"apple")
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=4, threshold=0.5, prepickle=False)
+    lsh.index([("str_key", m, 1), (123, m, 100)])
+    assert "str_key" in lsh
+    assert 123 in lsh
+    assert set(lsh.query(m, 1)) == {"str_key", 123}
+
+
 def test_index_accepts_same_scheme_lean_and_minhash_and_rejects_mismatched_lean():
     m32 = MinHash(num_perm=16, scheme="affine32")
     m32.update(b"apple")
@@ -223,6 +272,19 @@ def test_query_rejects_nonpositive_sizes(size, populated):
 
     with pytest.raises(ValueError, match="Query size must be positive"):
         list(lsh.query(minhash, size))
+
+
+def test_cassandra_table_names_are_unique_and_valid():
+    config = {"type": "cassandra", "cassandra": {}}
+    with patch("datasketch.lshensemble.MinHashLSH") as lsh:
+        for basename in (b"a", b"sets_1", b"sets_2", b"x" * 100, b"x" * 101):
+            MinHashLSHEnsemble(num_part=3, storage_config={**config, "basename": basename})
+    names = [call.kwargs["storage_config"]["basename"] for call in lsh.call_args_list]
+    # No underscores: CassandraClient drops the text between the first two of them.
+    assert all(re.fullmatch(rb"[a-z0-9]+", name) for name in names)
+    # Cassandra limits table names to 48 characters.
+    assert {len(b"lsh_" + name + b"_bucket_ffff") for name in names} == {48}
+    assert len(set(names)) == len(names)
 
 
 if __name__ == "__main__":

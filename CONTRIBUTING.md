@@ -36,3 +36,8 @@ uvx pyright
 To preview the [documentation](https://ekzhu.github.io/datasketch/), run
 `uv run --locked --with sphinx --with sphinx-rtd-theme python -m sphinx -b html docs docs/_build/html`
 and open `docs/_build/html/index.html`.
+
+To preview it with the version selector, which builds two releases as well, fetch the
+tags and run
+`uv run --locked --extra bloom --with sphinx --with sphinx-rtd-theme python docs/build_versions.py`
+and open `docs/_build/versions/index.html`.
