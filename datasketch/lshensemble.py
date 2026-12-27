@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import struct
 from collections import Counter, deque
@@ -84,6 +85,10 @@ class MinHashLSHEnsemble:
             `basename` is an optional property whose value will be used as the prefix to
             stored keys. If this is not set, a random string will be generated instead. If you
             set this, you will be responsible for ensuring there are no key collisions.
+            MongoDB storage is not supported.
+            Cassandra limits table names to 48 characters. With Cassandra storage, the table
+            names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the
+            partition and `r`, so a `basename` can have any length.
         prepickle (Optional[bool]): If True, all keys are pickled to bytes before
             insertion. If None, a default value is chosen based on the
             `storage_config`.
@@ -127,12 +132,14 @@ class MinHashLSHEnsemble:
             raise ValueError("Weight must be in [0.0, 1.0]")
         if sum(weights) != 1.0:
             raise ValueError("Weights must sum to 1.0")
+        storage_config = storage_config if storage_config else {"type": "dict"}
+        if storage_config["type"] == "mongo":
+            raise ValueError("MinHashLSHEnsemble does not support MongoDB storage")
         self.threshold = threshold
         self.h = num_perm
         self.m = m
         rs = self._init_optimal_params(weights)
         # Initialize multiple LSH indexes for each partition
-        storage_config = storage_config if storage_config else {"type": "dict"}
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self.indexes = [
             dict(
@@ -183,7 +190,13 @@ class MinHashLSHEnsemble:
 
     def _get_storage_config(self, basename, base_config, partition, r):
         config = dict(base_config)
-        config["basename"] = b"-".join([basename, struct.pack(">H", partition), struct.pack(">H", r)])
+        if base_config["type"] == "cassandra":
+            # Table names allow 48 letters, digits and underscores. The longest name here has
+            # 48 characters: "lsh_", 32 digits of the digest, "_bucket_" and 4 digits.
+            digest = hashlib.sha256(struct.pack(">HH", partition, r) + basename).hexdigest()
+            config["basename"] = digest[:32].encode("ascii")
+        else:
+            config["basename"] = b"-".join([basename, struct.pack(">H", partition), struct.pack(">H", r)])
         return config
 
     def index(self, entries: Iterable[tuple[Hashable, MinHash, int]]) -> None:

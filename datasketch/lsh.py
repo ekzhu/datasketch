@@ -4,6 +4,7 @@ import itertools
 import pickle
 import struct
 from collections.abc import Hashable
+from contextlib import ExitStack
 from numbers import Integral
 from typing import Callable, List, Optional, Union
 
@@ -35,6 +36,15 @@ def _false_negative_probability(threshold, b, r):
     _probability = lambda s: 1 - (1 - (1 - s ** float(r)) ** float(b))
     a, _err = integrate(_probability, threshold, 1.0)
     return a
+
+
+def _close_storages(storages):
+    """Close all storages that have connections to close, even if one of them raises an error."""
+    with ExitStack() as stack:
+        for storage in storages:
+            close = getattr(storage, "close", None)
+            if close is not None:
+                stack.callback(close)
 
 
 def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_weight):
@@ -162,6 +172,11 @@ class MinHashLSH:
         hashfunc: Optional[Callable[[bytes], bytes]] = None,
     ) -> None:
         storage_config = storage_config if storage_config else {"type": "dict"}
+        if storage_config["type"] == "mongo" and "collection_name" in storage_config.get("mongo", {}):
+            raise ValueError(
+                "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
+                "Use collection_prefix instead."
+            )
         self._buffer_size = _DEFAULT_BUFFER_SIZE
         if threshold > 1.0 or threshold < 0.0:
             raise ValueError("threshold must be in [0.0, 1.0]")
@@ -198,15 +213,18 @@ class MinHashLSH:
             self._H = self._byteswap
 
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
-        self.hashtables: List[UnorderedStorage] = [
-            unordered_storage(
-                storage_config,
-                name=b"".join([basename, _BUCKET_NAME_SUFFIX, struct.pack(">H", i)]),
-            )
-            for i in range(self.b)
-        ]
+        is_mongo = storage_config["type"] == "mongo"
+        self.hashtables: List[UnorderedStorage] = []
         self.hashranges = [(i * self.r, (i + 1) * self.r) for i in range(self.b)]
-        self.keys: OrderedStorage = ordered_storage(storage_config, name=b"".join([basename, _KEYS_NAME_SUFFIX]))
+        try:
+            for i in range(self.b):
+                suffix = str(i).encode("ascii") if is_mongo else struct.pack(">H", i)
+                name = b"".join([basename, _BUCKET_NAME_SUFFIX, suffix])
+                self.hashtables.append(unordered_storage(storage_config, name=name))
+            self.keys: OrderedStorage = ordered_storage(storage_config, name=b"".join([basename, _KEYS_NAME_SUFFIX]))
+        except BaseException:
+            _close_storages(self.hashtables)
+            raise
         # MinHash construction metadata learned from the first insert. An
         # index attached to pre-existing external storage re-learns it.
         self._minhash_scheme: Optional[str] = None
@@ -222,6 +240,15 @@ class MinHashLSH:
             # Pickled before version 2.0.0, when every MinHash used the legacy scheme.
             # External storage is not read here, it re-learns the scheme on its first insert.
             self._minhash_scheme = _SCHEME_LEGACY if in_memory and self.keys.size() > 0 else None
+
+    def close(self) -> None:
+        """Write buffered operations and close the connections of an index with MongoDB storage.
+
+        The index cannot be used afterwards. Create an index with the same
+        ``basename`` to open the stored data again. This method has no effect
+        for the other storage types.
+        """
+        _close_storages([*self.hashtables, self.keys])
 
     @property
     def buffer_size(self) -> int:

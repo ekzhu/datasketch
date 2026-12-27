@@ -806,6 +806,15 @@ class TestMissingStorageDriver(unittest.TestCase):
                 ):
                     storage({"type": storage_type, storage_type: {}})
 
+    def test_missing_pymongo_raises_import_error(self):
+        for storage in (ordered_storage, unordered_storage):
+            with (
+                self.subTest(storage=storage.__name__),
+                patch("datasketch.storage.pymongo", None),
+                self.assertRaisesRegex(ImportError, "pymongo"),
+            ):
+                storage({"type": "mongo", "mongo": {}})
+
 
 class TestWeightedMinHashLSH(unittest.TestCase):
     def test_init(self):
