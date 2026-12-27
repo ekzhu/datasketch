@@ -69,6 +69,9 @@ async def _open_storages(coros):
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
+    Redis currently defaults to ``prepickle=True`` with a ``FutureWarning``.
+    MongoDB defaults to ``False``.
+
     :param float threshold: see :class:`datasketch.MinHashLSH`.
     :param int num_perm: see :class:`datasketch.MinHashLSH`.
     :param weights: see :class:`datasketch.MinHashLSH`.
@@ -77,8 +80,7 @@ class AsyncMinHashLSH:
     :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
         connection settings. Defaults to MongoDB on localhost.
     :param bool prepickle: Set to False to use raw byte keys. Enable pickling
-        only when you trust all writers to the backend. Redis currently defaults
-        to True with a FutureWarning. MongoDB defaults to False.
+        only when you trust all writers to the backend.
 
     For example usage see :ref:`minhash_lsh_async`.
 

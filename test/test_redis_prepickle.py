@@ -59,7 +59,9 @@ async def test_implicit_redis_clients_still_decode_existing_keys():
         sync.insert(key, sketch)
         assert sync.query(sketch) == [key]
         with pytest.warns(FutureWarning):
-            ensemble = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, storage_config={"type": "redis", "redis": {}})
+            ensemble = MinHashLSHEnsemble(
+                num_perm=16, num_part=2, m=2, storage_config={"type": "redis", "redis": {}}
+            )
         ensemble.index([(key, sketch, 1)])
         assert list(ensemble.query(sketch, 1)) == [key]
     with pytest.warns(FutureWarning):
