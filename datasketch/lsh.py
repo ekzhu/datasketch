@@ -162,6 +162,11 @@ class MinHashLSH:
         hashfunc: Optional[Callable[[bytes], bytes]] = None,
     ) -> None:
         storage_config = storage_config if storage_config else {"type": "dict"}
+        if storage_config["type"] == "mongo" and "collection_name" in storage_config.get("mongo", {}):
+            raise ValueError(
+                "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
+                "Use collection_prefix instead."
+            )
         self._buffer_size = _DEFAULT_BUFFER_SIZE
         if threshold > 1.0 or threshold < 0.0:
             raise ValueError("threshold must be in [0.0, 1.0]")
@@ -198,10 +203,13 @@ class MinHashLSH:
             self._H = self._byteswap
 
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
+        is_mongo = storage_config["type"] == "mongo"
         self.hashtables: List[UnorderedStorage] = [
             unordered_storage(
                 storage_config,
-                name=b"".join([basename, _BUCKET_NAME_SUFFIX, struct.pack(">H", i)]),
+                name=b"".join(
+                    [basename, _BUCKET_NAME_SUFFIX, str(i).encode("ascii") if is_mongo else struct.pack(">H", i)]
+                ),
             )
             for i in range(self.b)
         ]

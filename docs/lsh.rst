@@ -320,6 +320,29 @@ not retained separately. Do not enable ``drop_tables`` or ``drop_keyspace``
 merely to open an existing index after upgrading.
 
 
+Synchronous MongoDB Storage
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+MinHash LSH also supports synchronous MongoDB storage via ``pymongo``. This backend suits environments that do not run an ``asyncio`` event loop. It uses the same collection naming and document layout as the ``aiomongo`` backend, so indexes written by either backend can be reopened by the other.
+
+Install ``pymongo`` and pass ``'type': 'mongo'`` with connection settings under ``'mongo'``. Each band and the keys collection require separate MongoDB collections. Use ``collection_prefix`` to customize collection names. A fixed ``collection_name`` is rejected by ``MinHashLSH``.
+
+.. code:: python
+
+    from datasketch import MinHashLSH
+
+    lsh = MinHashLSH(
+        threshold=0.5, num_perm=128, storage_config={
+            'type': 'mongo',
+            'basename': b'unique_name',
+            'mongo': {
+                'host': 'localhost',
+                'port': 27017,
+                'db': 'lsh_test',
+            },
+        }
+    )
+
 Connecting to Existing MinHash LSH
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

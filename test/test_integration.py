@@ -1,6 +1,8 @@
 import os
+import pickle
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 import numpy as np
 import pytest
@@ -8,7 +10,7 @@ import pytest
 import datasketch.storage as storage_module
 from datasketch.lsh import MinHashLSH
 from datasketch.minhash import MinHash
-from datasketch.storage import ordered_storage
+from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
 
 STORAGE_CONFIG_REDIS = {
@@ -16,6 +18,17 @@ STORAGE_CONFIG_REDIS = {
     "type": "redis",
     "redis": {"host": "localhost", "port": 6379},
 }
+
+STORAGE_CONFIG_MONGO = {"type": "mongo"}
+MONGO_URL = os.environ.get("MONGO_UNIT_TEST_URL")
+if MONGO_URL:
+    STORAGE_CONFIG_MONGO["mongo"] = {"url": MONGO_URL}
+else:
+    STORAGE_CONFIG_MONGO["mongo"] = {
+        "host": "localhost",
+        "port": 27017,
+        "db": "lsh_sync_test",
+    }
 
 STORAGE_CONFIG_CASSANDRA = {
     "basename": b"test",
@@ -30,7 +43,464 @@ STORAGE_CONFIG_CASSANDRA = {
 }
 
 DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
+DO_TEST_MONGO = os.environ.get("DO_TEST_MONGO") == "true"
 DO_TEST_CASSANDRA = os.environ.get("DO_TEST_CASSANDRA") == "true"
+
+
+class _FakeMongoCursor:
+    def __init__(self, docs):
+        self._docs = list(docs)
+        self._index = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        return False
+
+    def __iter__(self):
+        return iter(self._docs)
+
+    def __next__(self):
+        if self._index >= len(self._docs):
+            raise StopIteration
+        doc = self._docs[self._index]
+        self._index += 1
+        return doc
+
+
+def _mongo_matches(doc, filt):
+    for field, condition in filt.items():
+        if isinstance(condition, dict) and "$in" in condition:
+            if doc.get(field) not in condition["$in"]:
+                return False
+        else:
+            value = doc.get(field)
+            if isinstance(value, list):
+                if condition not in value and value != condition:
+                    return False
+            elif value != condition:
+                return False
+    return True
+
+
+def _mongo_project(doc, projection):
+    if not projection:
+        return dict(doc)
+    include_keys = {k for k, v in projection.items() if v}
+    if include_keys:
+        return {k: v for k, v in doc.items() if k in include_keys or (k == "_id" and projection.get("_id", True))}
+    exclude_keys = {k for k, v in projection.items() if not v}
+    return {k: v for k, v in doc.items() if k not in exclude_keys}
+
+
+class _FakeMongoCollection:
+    def __init__(self):
+        self.docs = []
+        self.indexes = []
+        self._next_id = 1
+
+    def create_index(self, keys):
+        self.indexes.append(f"{keys}_1")
+        return f"{keys}_1"
+
+    def insert_one(self, document):
+        stored = dict(document)
+        stored["_id"] = self._next_id
+        self._next_id += 1
+        self.docs.append(stored)
+
+    def insert_many(self, documents, ordered=True):
+        for document in documents:
+            self.insert_one(document)
+
+    def update_one(self, filt, update, upsert=False):
+        for doc in self.docs:
+            if _mongo_matches(doc, filt):
+                if "$set" in update:
+                    doc.update(update["$set"])
+                return
+        if upsert:
+            self.insert_one(update.get("$setOnInsert", {}))
+
+    def delete_one(self, filt):
+        for idx, doc in enumerate(self.docs):
+            if _mongo_matches(doc, filt):
+                del self.docs[idx]
+                return
+
+    def delete_many(self, filt):
+        if not filt:
+            self.docs.clear()
+            return
+        self.docs = [doc for doc in self.docs if not _mongo_matches(doc, filt)]
+
+    def find(self, filter=None, projection=None):
+        filt = filter or {}
+        matched = [_mongo_project(doc, projection) for doc in self.docs if _mongo_matches(doc, filt)]
+        return _FakeMongoCursor(matched)
+
+    def find_one(self, filter=None, projection=None):
+        filt = filter or {}
+        for doc in self.docs:
+            if _mongo_matches(doc, filt):
+                return _mongo_project(doc, projection)
+        return None
+
+    def bulk_write(self, requests, ordered=False):
+        for req in requests:
+            if isinstance(req, storage_module.pymongo.UpdateOne):
+                self.update_one(req._filter, req._doc, upsert=req._upsert)
+            elif isinstance(req, storage_module.pymongo.DeleteMany):
+                self.delete_many(req._filter)
+            else:
+                raise AssertionError(f"Unexpected bulk_write request: {req!r}")
+
+    def aggregate(self, pipeline):
+        docs = list(self.docs)
+        for stage in pipeline:
+            if "$group" in stage:
+                spec = stage["$group"]
+                groups = {}
+                for doc in docs:
+                    group_key = doc.get(spec["_id"].lstrip("$"))
+                    groups.setdefault(group_key, []).append(doc)
+                next_docs = []
+                for group_key, members in groups.items():
+                    row = {"_id": group_key}
+                    if "count" in spec:
+                        expr = spec["count"]["$sum"]
+                        if expr == 1:
+                            row["count"] = len(members)
+                        else:
+                            field = expr["$size"].lstrip("$")
+                            row["count"] = sum(len(member[field]) for member in members)
+                    next_docs.append(row)
+                docs = next_docs
+            elif "$count" in stage:
+                field = stage["$count"]
+                docs = [{field: len(docs)}] if docs else []
+            else:
+                raise AssertionError(f"Unexpected pipeline stage: {stage!r}")
+        return _FakeMongoCursor(docs)
+
+
+class _FakeMongoServer:
+    def __init__(self):
+        self.databases = {}
+        self.clients = []
+
+    def make_client(self, dsn, **kwargs):
+        server = self
+
+        class _FakeMongoClient:
+            def __init__(self):
+                self.dsn = dsn
+                self.kwargs = kwargs
+                self.closed = 0
+
+            def get_default_database(self, default=None):
+                db_name = urlsplit(dsn).path.lstrip("/") or default
+                db = server.databases.setdefault(db_name, {})
+
+                class _FakeDatabase:
+                    def get_collection(self, name):
+                        return db.setdefault(name, _FakeMongoCollection())
+
+                    def list_collection_names(self):
+                        return list(db.keys())
+
+                return _FakeDatabase()
+
+            def close(self):
+                self.closed += 1
+
+        client = _FakeMongoClient()
+        self.clients.append(client)
+        return client
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_mongo_storage_config_and_lifecycle(monkeypatch):
+    server = _FakeMongoServer()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+    monkeypatch.setenv("TEST_MONGO_HOST", "db.internal")
+
+    configs = [
+        (
+            {"type": "mongo", "mongo": {"host": {"env": "TEST_MONGO_HOST", "default": "localhost"}, "port": 27018}},
+            "mongodb://db.internal:27018",
+            "lsh_items",
+            {},
+        ),
+        (
+            {
+                "type": "mongo",
+                "mongo": {"username": "u", "password": "p", "host": "h", "port": 27017, "collection_prefix": "pfx_"},
+            },
+            "mongodb://u:p@h:27017",
+            "pfx_items",
+            {},
+        ),
+        (
+            {
+                "type": "mongo",
+                "mongo": {"replica_set": "rs0", "replica_set_nodes": "n1:1,n2:2", "collection_name": "fixed"},
+            },
+            "mongodb://n1:1,n2:2/?replicaSet=rs0",
+            "fixed",
+            {},
+        ),
+        (
+            {"type": "mongo", "mongo": {"url": "mongodb://custom:27019/mydb", "args": {"appname": "ds"}}},
+            "mongodb://custom:27019/mydb",
+            "lsh_items",
+            {"appname": "ds"},
+        ),
+    ]
+    for config, expected_dsn, expected_coll, expected_kwargs in configs:
+        storage = ordered_storage(config, name=b"items")
+        assert storage._collection_name == expected_coll
+        assert server.clients[-1].dsn == expected_dsn
+        assert server.clients[-1].kwargs == expected_kwargs
+        assert storage._collection.indexes == ["key_1"]
+        storage.close()
+        assert server.clients[-1].closed == 1
+
+    # Invalid type is rejected.
+    with pytest.raises(ValueError, match="not supported"):
+        storage_module.MongoStorage({"type": "redis", "mongo": {}})
+
+    # Index creation failure closes the client and propagates the error.
+    failing_client = Mock()
+    failing_coll = failing_client.get_default_database.return_value.get_collection.return_value
+    failing_coll.create_index.side_effect = RuntimeError("index boom")
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", Mock(return_value=failing_client))
+    with pytest.raises(RuntimeError, match="index boom"):
+        ordered_storage({"type": "mongo", "mongo": {"host": "localhost", "port": 27017}}, name="broken")
+    failing_client.close.assert_called_once()
+
+    # close() still closes the client when flushing pending buffered writes fails.
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+    storage = ordered_storage({"type": "mongo", "mongo": {"host": "localhost", "port": 27017}}, name="flush_err")
+    storage._buffer.flush = Mock(side_effect=OSError("flush failed"))
+    with pytest.raises(OSError, match="flush failed"):
+        storage.close()
+    assert server.clients[-1].closed == 1
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_mongo_list_storage_operations(monkeypatch):
+    server = _FakeMongoServer()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+    config = {"type": "mongo", "mongo": {"host": "localhost", "port": 27017, "db": "sync_db"}}
+    storage = ordered_storage(config, name=b"keys")
+
+    assert storage.size() == 0
+    assert storage.keys() == []
+    assert storage.itemcounts() == {}
+    assert storage.get(b"missing") == []
+    assert storage.getmany() == []
+    assert not storage.has_key(b"k1")
+
+    storage.insert(b"k1", b"a", b"v", b"v", b"b")
+    storage.insert(b"k1", b"c")
+    storage.insert(b"k2", b"x")
+    assert storage.has_key(b"k1")
+    assert set(storage.keys()) == {b"k1", b"k2"}
+    assert storage.size() == 2
+    assert storage.get(b"k1") == [b"a", b"v", b"v", b"b", b"c"]
+    assert storage.itemcounts() == {b"k1": 5, b"k2": 1}
+
+    got_many = storage.getmany(b"k2", b"missing", b"k1", b"missing")
+    assert got_many == [[b"x"], [], [b"a", b"v", b"v", b"b", b"c"], []]
+    got_many[1].append(b"mutated")
+    assert got_many[3] == []
+
+    # remove_val removes one occurrence at a time and deletes empty docs.
+    storage.remove_val(b"k1", b"v")
+    assert storage.get(b"k1") == [b"a", b"v", b"b", b"c"]
+    storage.remove_val(b"k1", b"nonexistent")
+    storage.remove_val(b"k1", b"c")
+    assert storage.get(b"k1") == [b"a", b"v", b"b"]
+    storage.remove_val(b"k2", b"x")
+    assert not storage.has_key(b"k2")
+    assert storage.size() == 1
+
+    # Buffered operations preserve causal order across insert -> remove -> re-insert -> remove_val.
+    storage.buffer_size = 2
+    storage.insert(b"b1", b"one", buffer=True)
+    storage.insert(b"b2", b"two", buffer=True)
+    assert not storage.has_key(b"b1")
+    storage.remove(b"b1", buffer=True)
+    assert storage.has_key(b"b1")
+    assert storage.has_key(b"b2")
+    storage.insert(b"b1", b"three", buffer=True)
+    storage.remove_val(b"b1", b"three", buffer=True)
+    storage.empty_buffer()
+    assert not storage.has_key(b"b1")
+    assert storage.get(b"b2") == [b"two"]
+
+    storage.remove()
+    storage.remove(b"b2")
+    assert not storage.has_key(b"b2")
+
+    storage._clear()
+    assert storage.size() == 0
+
+    fixed = ordered_storage(
+        {"type": "mongo", "mongo": {"host": "localhost", "port": 27017, "collection_name": "shared"}}
+    )
+    with pytest.raises(ValueError, match="fixed collection_name"):
+        fixed._clear()
+
+    storage.buffer_size = 7
+    restored = pickle.loads(pickle.dumps(storage))
+    assert restored.buffer_size == 7
+    assert restored._collection_name == "lsh_keys"
+    storage.close()
+    restored.close()
+    fixed.close()
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_mongo_set_storage_operations(monkeypatch):
+    server = _FakeMongoServer()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+    config = {"type": "mongo", "mongo": {"host": "localhost", "port": 27017, "db": "sync_db"}}
+    storage = unordered_storage(config, name=b"bucket_0")
+
+    storage.insert(b"h1")
+    assert storage.size() == 0
+
+    storage.insert(b"h1", b"a", b"b", b"a")
+    storage.insert(b"h2", b"a", b"c")
+    assert storage.get(b"h1") == {b"a", b"b"}
+    assert storage.get(b"h2") == {b"a", b"c"}
+    assert set(storage.keys()) == {b"h1", b"h2"}
+    assert storage.size() == 2
+    assert storage.itemcounts() == {b"h1": 2, b"h2": 2}
+    assert storage.getmany() == []
+    many = storage.getmany(b"h1", b"missing", b"h1")
+    assert many == [{b"a", b"b"}, set(), {b"a", b"b"}]
+    many[0].add(b"z")
+    assert many[2] == {b"a", b"b"}
+
+    # remove_val scopes deletion to (key, val) and removes duplicate legacy docs.
+    storage._collection.insert_one({"key": b"h1", "vals": b"a"})
+    storage.remove_val(b"h1", b"a")
+    assert storage.get(b"h1") == {b"b"}
+    assert storage.get(b"h2") == {b"a", b"c"}
+    storage.remove_val(b"h1", b"missing")
+
+    # Buffered set writes and deletes preserve (key, val) scoping and order.
+    storage.buffer_size = 2
+    storage.insert(b"h3", b"x", b"y", buffer=True)
+    storage.remove_val(b"h3", b"x", buffer=True)
+    storage.remove_val(b"h2", b"a", buffer=True)
+    storage.remove(b"h1", buffer=True)
+    storage.empty_buffer()
+    assert storage.get(b"h3") == {b"y"}
+    assert storage.get(b"h2") == {b"c"}
+    assert not storage.has_key(b"h1")
+
+    storage._clear()
+    assert storage.size() == 0
+    storage.close()
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_minhash_lsh_mongo_layout_and_workflows(monkeypatch):
+    server = _FakeMongoServer()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+
+    # Fixed collection_name is rejected before any client is created.
+    bad_config = {"type": "mongo", "mongo": {"host": "localhost", "port": 27017, "collection_name": "shared"}}
+    with pytest.raises(ValueError, match="collection_prefix"):
+        MinHashLSH(num_perm=8, params=(2, 4), storage_config=bad_config)
+    assert server.clients == []
+
+    config = {
+        "type": "mongo",
+        "basename": b"compat_idx",
+        "mongo": {"host": "localhost", "port": 27017, "db": "lsh_db"},
+    }
+    lsh = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    m1, m2, empty = MinHash(8), MinHash(8), MinHash(8)
+    m1.update(b"alpha")
+    m2.update(b"beta")
+
+    # prepickle defaults to False for mongo, requiring bytes keys.
+    with pytest.raises(TypeError):
+        lsh.insert("str_key", m1)
+
+    lsh.insert(b"k1", m1)
+    db = server.databases["lsh_db"]
+    assert set(db.keys()) == {"lsh_compat_idx_keys", "lsh_compat_idx_bucket_0", "lsh_compat_idx_bucket_1"}
+    key_doc = db["lsh_compat_idx_keys"].find_one({"key": b"k1"}, {"_id": False})
+    assert key_doc["key"] == b"k1"
+    band_hashes = key_doc["vals"]
+    assert len(band_hashes) == 2
+    assert list(db["lsh_compat_idx_bucket_0"].find({"key": band_hashes[0]}, {"_id": False})) == [
+        {"key": band_hashes[0], "vals": b"k1"}
+    ]
+    assert list(db["lsh_compat_idx_bucket_1"].find({"key": band_hashes[1]}, {"_id": False})) == [
+        {"key": band_hashes[1], "vals": b"k1"}
+    ]
+
+    with lsh.insertion_session(buffer_size=2) as session:
+        session.insert(b"k2", m2)
+        session.insert(b"empty", empty)
+    assert lsh.count() == 3
+    assert b"k1" in lsh.query(m1)
+    lsh.add_to_query_buffer(m2)
+    assert b"k2" in lsh.collect_query_buffer()
+    assert [sum(t.values()) for t in lsh.get_counts()] == [3, 3]
+    assert [sum(t.values()) for t in lsh.get_subset_counts(b"k1", b"k2")] == [2, 2]
+
+    # Reopening via the same basename reads the persisted collections.
+    reopened = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    assert reopened.count() == 3
+    assert b"k1" in reopened.query(m1)
+
+    # Removing an empty MinHash clears every band; deletion_session removes buffered keys.
+    reopened.remove(b"empty")
+    assert b"empty" not in reopened
+    with reopened.deletion_session(buffer_size=2) as session:
+        session.remove(b"k2")
+    assert reopened.count() == 1
+    assert reopened.query(m1) == [b"k1"]
+
+    # Merge another MongoDB-backed index sharing a key and remove it cleanly.
+    other_config = {
+        "type": "mongo",
+        "basename": b"other_idx",
+        "mongo": {"host": "localhost", "port": 27017, "db": "lsh_db"},
+    }
+    other = MinHashLSH(num_perm=8, params=(2, 4), storage_config=other_config)
+    other.insert(b"k1", m2)
+    reopened.merge(other)
+    assert reopened.query(m1) == [b"k1"]
+    assert reopened.query(m2) == [b"k1"]
+    reopened.remove(b"k1")
+    assert reopened.count() == 0
+    assert reopened.is_empty()
+
+    # prepickle=True supports non-bytes keys.
+    pickled_config = {
+        "type": "mongo",
+        "basename": b"prepickle_idx",
+        "mongo": {"host": "localhost", "port": 27017, "db": "lsh_db"},
+    }
+    lsh_str = MinHashLSH(num_perm=8, params=(2, 4), storage_config=pickled_config, prepickle=True)
+    lsh_str.insert("doc-1", m1)
+    assert lsh_str.query(m1) == ["doc-1"]
+    lsh_restored = pickle.loads(pickle.dumps(lsh_str))
+    assert lsh_restored.query(m1) == ["doc-1"]
+
+    reopened.clear()
+    assert reopened.count() == 0
+    assert reopened.is_empty()
 
 
 @pytest.mark.skipif(
@@ -199,12 +669,26 @@ def _clear_redis_keys(pattern="lsh_test*"):
         pass  # Redis not available, skip cleanup
 
 
+def _clear_mongo():
+    if not DO_TEST_MONGO:
+        return
+    dsn = MONGO_URL or "mongodb://{host}:{port}".format(**STORAGE_CONFIG_MONGO["mongo"])
+    default_db = STORAGE_CONFIG_MONGO["mongo"].get("db", "lsh_sync_test")
+    with storage_module.pymongo.MongoClient(dsn) as client:
+        client.drop_database(client.get_default_database(default_db).name)
+
+
 @pytest.fixture(
     params=[
         pytest.param(
             STORAGE_CONFIG_REDIS,
             marks=pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set"),
             id="redis",
+        ),
+        pytest.param(
+            STORAGE_CONFIG_MONGO,
+            marks=pytest.mark.skipif(not DO_TEST_MONGO, reason="DO_TEST_MONGO not set"),
+            id="mongo",
         ),
         pytest.param(
             STORAGE_CONFIG_CASSANDRA,
@@ -220,6 +704,7 @@ def storage_config(request):
 class TestMinHashLSH:
     def teardown_method(self, method):
         _clear_redis_keys()
+        _clear_mongo()
 
     @pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
     def test_clear_redis(self):
@@ -547,6 +1032,7 @@ class TestMinHashLSH:
 class TestWeightedMinHashLSH:
     def teardown_method(self, method):
         _clear_redis_keys()
+        _clear_mongo()
 
     def test_init(self, storage_config):
         lsh = MinHashLSH(threshold=0.8, storage_config=storage_config, prepickle=False)
