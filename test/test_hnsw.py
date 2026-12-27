@@ -14,8 +14,128 @@ def l2_distance(x, y):
     return np.linalg.norm(x - y)
 
 
+def test_reversed_skips_deleted_keys():
+    index = HNSW(l2_distance, seed=1)
+    assert list(reversed(index)) == []
+    for i, key in enumerate(("a", "b", "c", "d")):
+        index.insert(key, np.array([i]), level=0)
+    index.remove("b")
+    index.remove("d", hard=True)
+    assert list(reversed(index)) == list(index.reversed()) == ["c", "a"]
+
+
 def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
+
+
+@pytest.mark.parametrize("k", [50, 100])
+def test_query_returns_k_neighbors_above_ef_construction(k):
+    points = np.random.RandomState(0).rand(100, 2)
+    index = HNSW(l2_distance, ef_construction=10, seed=0)
+    for i, point in enumerate(points):
+        index.insert(i, point)
+    query = np.zeros(2)
+    expected = np.argsort(np.linalg.norm(points - query, axis=1))[:k].tolist()
+    assert [key for key, _ in index.query(query, k=k)] == expected
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_moved_points_stay_reachable(reversed_edges):
+    random = np.random.RandomState(0)
+    index = HNSW(l2_distance, m=6, ef_construction=40, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(random.rand(200, 4))))
+    points = random.rand(200, 4)
+    index.update(dict(enumerate(points)))
+
+    found = 0
+    for query in random.rand(50, 4):
+        expected = np.argsort(np.linalg.norm(points - query, axis=1))[:10].tolist()
+        found += len(set(expected) & {key for key, _ in index.query(query, k=10)})
+    assert found / 500 > 0.95
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_update_refreshes_incoming_edge_distances(reversed_edges):
+    index = HNSW(l2_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(np.random.RandomState(0).rand(5, 2))))
+
+    index.insert(1, np.array([3.0, 3.0]))
+
+    # Node 2 points to node 1, but is neither an old nor a new neighbor of it.
+    assert 1 in index._graphs[0][2]
+    assert 2 not in index._graphs[0][1]
+    for layer in index._graphs:
+        for key in layer:
+            for neighbor, distance in layer[key].items():
+                assert distance == pytest.approx(l2_distance(index[key], index[neighbor]))
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("key", [1, 3])
+def test_update_failing_at_any_distance_call_leaves_index_unchanged(key, reversed_edges):
+    calls_left = [None]
+
+    def flaky_distance(x, y):
+        if calls_left[0] is not None:
+            if calls_left[0] == 0:
+                raise RuntimeError("distance failure mid-update")
+            calls_left[0] -= 1
+        return l2_distance(x, y)
+
+    index = HNSW(flaky_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(np.random.RandomState(0).rand(12, 2))))
+    before = index.copy()
+
+    failures = 0
+    while True:
+        calls_left[0] = failures
+        try:
+            index.insert(key, np.array([2.0, 2.0]))
+        except RuntimeError:
+            calls_left[0] = None
+            assert index == before
+            failures += 1
+        else:
+            break
+    assert failures > 0
+    assert index != before
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("key, soft_deleted", [(0, False), (1, False), (1, True)])
+def test_failed_hard_remove_preserves_index(key, soft_deleted, reversed_edges):
+    fail_at = None
+    calls = 0
+
+    def flaky_distance(x, y):
+        nonlocal calls
+        if calls == fail_at:
+            raise RuntimeError("distance failure during removal")
+        calls += 1
+        return l2_distance(x, y)
+
+    index = HNSW(flaky_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    for i, level in enumerate([2, 1, 0, 0]):
+        index.insert(i, np.array([float(i)]), level=level)
+    if soft_deleted:
+        index.remove(key)
+    before = index.copy()
+    expected = before.copy()
+    calls = 0
+    expected.remove(key, hard=True)
+    assert calls > 0
+
+    # Fail at each distance call, including after some neighbors have already been repaired.
+    for step in range(calls):
+        fail_at = step
+        calls = 0
+        with pytest.raises(RuntimeError, match="distance failure during removal"):
+            index.remove(key, hard=True)
+        assert index == before
+
+    fail_at = None
+    index.remove(key, hard=True)
+    assert index == expected
 
 
 @pytest.mark.parametrize("reversed_edges", [False, True])
@@ -165,6 +285,66 @@ def test_insert_rejects_none_key():
     assert list(index) == []
     index.insert(0, np.zeros(2), level=0)
     assert index.query(np.zeros(2), k=1)[0][0] == 0
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_insert_rejects_negative_level(reversed_edges):
+    index = HNSW(l2_distance, seed=1, reversed_edges=reversed_edges)
+    index.insert("a", np.ones(2), level=0)
+    with pytest.raises(ValueError, match="negative"):
+        index.insert("b", np.zeros(2), level=-1)
+    assert list(index) == ["a"]
+    assert "b" not in index
+
+    index.insert("b", np.zeros(2), level=0)
+    index.insert("c", np.full(2, 2.0))
+    assert {key for key, _ in index.query(np.zeros(2), k=3)} == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize("m", [1, 0, -1, -16, False, True, 1.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m(m):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(ValueError, match="m"):
+            HNSW(l2_distance, m=m)
+    assert caught == []
+
+
+@pytest.mark.parametrize("m0", [0, -1, -8, False, True, 0.5, float("nan"), float("inf")])
+def test_init_rejects_invalid_m0(m0):
+    with pytest.raises(ValueError, match="m0"):
+        HNSW(l2_distance, m0=m0)
+
+
+@pytest.mark.parametrize("m0", [None, 1, np.int64(2)])
+def test_init_accepts_minimum_valid_neighbor_limits(m0):
+    index = HNSW(l2_distance, m=2, m0=m0, seed=7)
+    assert type(index._m) is int
+    assert type(index._m0) is int
+    assert index._m0 == (4 if m0 is None else int(m0))
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
+    assert list(index) == ["a", "b"]
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_init_converts_narrow_numpy_int_m_without_overflow(reversed_edges):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        index = HNSW(l2_distance, m=np.uint8(128), seed=7, reversed_edges=reversed_edges)
+    assert caught == []
+    assert type(index._m) is int
+    assert type(index._m0) is int
+    assert index._m == 128
+    assert index._m0 == 256
+    index.insert("a", np.zeros(2))
+    index.insert("b", np.ones(2))
+    results = index.query(np.ones(2), k=2)
+    assert results[0][0] == "b"
+    assert {key for key, _ in results} == {"a", "b"}
 
 
 class TestHNSW(unittest.TestCase):
@@ -499,3 +679,93 @@ class TestHNSWMinHashJaccard(TestHNSW):
 
     def _search_index(self, index, queries, k=10):
         return super()._search_index_dist(index, queries, minhash_jaccard_distance, k)
+
+
+class TestHNSWFailedInsert(unittest.TestCase):
+    def test_failed_insert_leaves_no_orphan_key_and_retry_succeeds(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.zeros(2), level=0)
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3), level=0)
+
+                self.assertEqual(list(index), ["a"])
+                self.assertNotIn("b", index)
+                self.assertEqual(len(index), 1)
+
+                index.insert("b", np.ones(2), level=0)
+                results = index.query(np.ones(2), k=2)
+                self.assertEqual([k for k, _ in results], ["b", "a"])
+
+    def test_mid_layer_insert_failure_rolls_back_all_layers(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                fail_on_call = [None]
+                call_count = [0]
+
+                def flaky_dist(a, b, _calls=call_count, _fail_at=fail_on_call):
+                    _calls[0] += 1
+                    if _fail_at[0] is not None and _calls[0] >= _fail_at[0]:
+                        raise RuntimeError("distance failure mid-insert")
+                    return float(np.linalg.norm(a - b))
+
+                index = HNSW(flaky_dist, seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.array([0.0, 0.0]), level=1)
+                index.insert("c", np.array([2.0, 2.0]), level=0)
+                before = index.copy()
+
+                # Succeeds on entry-point and layer 1 distance calls, then fails on layer 0.
+                call_count[0] = 0
+                fail_on_call[0] = 2
+                with self.assertRaises(RuntimeError):
+                    index.insert("b", np.array([1.0, 1.0]), level=1)
+
+                self.assertNotIn("b", index)
+                self.assertEqual(index, before)
+
+                fail_on_call[0] = None
+                index.insert("b", np.array([1.0, 1.0]), level=1)
+                results = index.query(np.array([1.0, 1.0]), k=3)
+                self.assertEqual(results[0][0], "b")
+                self.assertEqual({k for k, _ in results}, {"a", "b", "c"})
+
+    def test_failed_update_preserves_existing_and_soft_deleted_state(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.zeros(2), level=0)
+                index.insert("b", np.ones(2), level=0)
+                before = index.copy()
+
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3), level=0)
+                self.assertEqual(index, before)
+                self.assertEqual([k for k, _ in index.query(np.ones(2), k=2)], ["b", "a"])
+
+                index.remove("b")
+                before_soft = index.copy()
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3), level=0)
+                self.assertNotIn("b", index)
+                self.assertEqual(index, before_soft)
+
+    def test_failed_default_level_insert_restores_random_state(self):
+        for reversed_edges in (False, True):
+            with self.subTest(reversed_edges=reversed_edges):
+                index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1, reversed_edges=reversed_edges)
+                index.insert("a", np.zeros(2))
+                untouched = index.copy()
+
+                with self.assertRaises(ValueError):
+                    index.insert("b", np.zeros(3))
+
+                self.assertNotIn("b", index)
+                self.assertEqual(index, untouched)
+
+                for next_key, vec in (("c", np.ones(2)), ("d", np.array([2.0, 2.0]))):
+                    index.insert(next_key, vec)
+                    untouched.insert(next_key, vec)
+
+                self.assertEqual(len(index._graphs), len(untouched._graphs))
+                self.assertEqual(index, untouched)

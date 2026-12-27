@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import struct
 from collections import Counter, deque
@@ -8,7 +9,7 @@ import numpy as np
 
 from datasketch.lsh import MinHashLSH, integrate
 from datasketch.lshensemble_partition import optimal_partitions
-from datasketch.minhash import MinHash
+from datasketch.minhash import MinHash, _check_scheme_consistency
 from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,10 @@ class MinHashLSHEnsemble:
             `basename` is an optional property whose value will be used as the prefix to
             stored keys. If this is not set, a random string will be generated instead. If you
             set this, you will be responsible for ensuring there are no key collisions.
+            MongoDB storage is not supported.
+            Cassandra limits table names to 48 characters. With Cassandra storage, the table
+            names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the
+            partition and `r`, so a `basename` can have any length.
         prepickle (Optional[bool]): If True, all keys are pickled to bytes before
             insertion. If None, a default value is chosen based on the
             `storage_config`.
@@ -127,12 +132,14 @@ class MinHashLSHEnsemble:
             raise ValueError("Weight must be in [0.0, 1.0]")
         if sum(weights) != 1.0:
             raise ValueError("Weights must sum to 1.0")
+        storage_config = storage_config if storage_config else {"type": "dict"}
+        if storage_config["type"] == "mongo":
+            raise ValueError("MinHashLSHEnsemble does not support MongoDB storage")
         self.threshold = threshold
         self.h = num_perm
         self.m = m
         rs = self._init_optimal_params(weights)
         # Initialize multiple LSH indexes for each partition
-        storage_config = storage_config if storage_config else {"type": "dict"}
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self.indexes = [
             dict(
@@ -183,7 +190,13 @@ class MinHashLSHEnsemble:
 
     def _get_storage_config(self, basename, base_config, partition, r):
         config = dict(base_config)
-        config["basename"] = b"-".join([basename, struct.pack(">H", partition), struct.pack(">H", r)])
+        if base_config["type"] == "cassandra":
+            # Table names allow 48 letters, digits and underscores. The longest name here has
+            # 48 characters: "lsh_", 32 digits of the digest, "_bucket_" and 4 digits.
+            digest = hashlib.sha256(struct.pack(">HH", partition, r) + basename).hexdigest()
+            config["basename"] = digest[:32].encode("ascii")
+        else:
+            config["basename"] = b"-".join([basename, struct.pack(">H", partition), struct.pack(">H", r)])
         return config
 
     def index(self, entries: Iterable[tuple[Hashable, MinHash, int]]) -> None:
@@ -199,7 +212,11 @@ class MinHashLSHEnsemble:
 
         Raises:
             ValueError: If the index is not empty, ``entries`` is empty,
-                or a set size is not positive.
+                a set size is not positive, a MinHash has the wrong length,
+                MinHashes have mixed permutation schemes, or a key appears
+                more than once.
+            TypeError: If non-dict storage is configured with
+                ``prepickle=False`` and a key is not ``bytes``.
 
         """
         if not self.is_empty():
@@ -215,13 +232,31 @@ class MinHashLSHEnsemble:
             raise ValueError("Set size must be positive")
         if len(entries) == 0:
             raise ValueError("entries is empty")
+        # Check keys, lengths, and permutation schemes across all entries
+        # before writing partitions: sets of different sizes go to different
+        # partitions, which cannot see each other's keys or schemes.
+        require_bytes_keys = getattr(next(iter(self.indexes[0].values())), "_require_bytes_keys", False)
+        keys = set()
+        scheme = None
+        for key, minhash, _ in entries:
+            if len(minhash) != self.h:
+                raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
+            scheme = _check_scheme_consistency(scheme, minhash)
+            if require_bytes_keys and not isinstance(key, bytes):
+                raise TypeError(
+                    f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
+                    "Either pass bytes keys or use prepickle=True for automatic serialization."
+                )
+            if key in keys:
+                raise ValueError("The given key already exists")
+            keys.add(key)
         # Create optimal partitions.
         sizes, counts = np.array(sorted(Counter(e[2] for e in entries).most_common())).T
         partitions = optimal_partitions(sizes, counts, len(self.indexes))
         for i, (lower, upper) in enumerate(partitions):
             self.lowers[i], self.uppers[i] = lower, upper
         # Insert into partitions.
-        entries.sort(key=lambda e: e[2])
+        entries = sorted(entries, key=lambda e: e[2])
         curr_part = 0
         for key, minhash, size in entries:
             u = self.uppers[curr_part]
@@ -242,7 +277,13 @@ class MinHashLSHEnsemble:
         Returns:
             Generator[Hashable, None, None]: an iterator of keys.
 
+        Raises:
+            ValueError: If ``size`` is not positive. As with other generator
+                errors, this is raised when the result is first iterated.
+
         """
+        if size <= 0:
+            raise ValueError("Query size must be positive")
         for i, index in enumerate(self.indexes):
             u = self.uppers[i]
             if u is None:

@@ -27,6 +27,8 @@
 #
 # needs_sphinx = '1.0'
 
+import json
+import os
 from datetime import datetime
 
 year = datetime.now().year
@@ -383,3 +385,23 @@ texinfo_documents = [
 # -- Additional stuff
 
 autodoc_member_order = "bysource"
+
+# -- Version selector, only in the output of build_versions.py
+
+version_name = os.environ.get("DOCS_VERSION", "dev")
+version_pages = json.loads(os.environ.get("DOCS_PAGES", "{}"))
+
+
+def _link_versions(app, pagename, templatename, context, doctree):
+    """Link the same page in each version, or the home page of versions without it."""
+    root = context["pathto"]("", 1) + ("" if version_name == "dev" else "../")
+    context["version_name"] = version_name
+    context["version_links"] = [
+        (name, "%s%s%s.html" % (root, "" if name == "dev" else name + "/", pagename if pagename in pages else "index"))
+        for name, pages in version_pages.items()
+    ]
+
+
+def setup(app):
+    """Register the version selector."""
+    app.connect("html-page-context", _link_versions)

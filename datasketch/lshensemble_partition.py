@@ -196,6 +196,55 @@ def optimal_partitions(sizes, counts, num_part):
         return [(sizes[0], sizes[-1])]
     if num_part >= len(sizes):
         return [(x, x) for x in sizes]  # partitions
-    nfps = _compute_nfps_real(counts, sizes)
-    partitions, _, _ = _compute_best_partitions(num_part, sizes, nfps)
-    return partitions
+
+    # Column j in row p covers the first p+j sizes, leaving at least
+    # one size for every remaining partition.
+    width = len(sizes) - num_part + 1
+    splits = np.empty((num_part - 1, width), dtype=np.intp)
+
+    # Bound all products before multiplying. Python integers also preserve
+    # small differences between adjacent sizes above float64 precision.
+    total = sum(map(int, counts))
+    dtype = np.int64 if int(sizes[-1]) * total <= np.iinfo(np.int64).max else object
+    weights = np.asarray(counts, dtype=dtype)
+    domain = np.asarray(sizes, dtype=dtype)
+    freq = np.cumsum(weights)
+    mass = np.cumsum(domain * weights)
+
+    def boundaries(p, j):
+        while p > 1:
+            i = splits[p - 2, j]
+            yield p - 1 + i, p - 1 + j
+            j = i
+            p -= 1
+        yield 0, j
+
+    def historical_cost(i):
+        # Repeat the original summation order for paths within a few rounding units.
+        intervals = list(boundaries(p - 1, i))
+        cost = sum(_compute_nfp_real(a, b, counts, sizes) for a, b in reversed(intervals))
+        return cost + _compute_nfp_real(p - 1 + i, end, counts, sizes)
+
+    previous = np.asarray((domain[:width] * freq[:width] - mass[:width]) / domain[:width], dtype=float)
+    current = np.empty(width)
+    for p in range(2, num_part + 1):
+        # Only the full domain is needed in the last row.
+        start = width - 1 if p == num_part else 0
+        for j in range(start, width):
+            end = p - 1 + j
+            left = slice(p - 2, end)
+            upper = domain[end]
+            # Cost of the last interval is sum((upper-size)*count) / upper.
+            numerator = upper * (freq[end] - freq[left]) - (mass[end] - mass[left])
+            costs = previous[: j + 1] + np.asarray(numerator / upper, dtype=float)
+            best = costs.argmin()
+            if int(upper) <= 2**53:
+                limit = costs[best] + 8 * np.spacing(costs[best])
+                tied = np.flatnonzero(costs <= limit)
+                if len(tied) > 1:
+                    best = min(tied, key=historical_cost)
+            splits[p - 2, j] = best
+            current[j] = costs[best]
+        previous, current = current, previous
+
+    return [(sizes[a], sizes[b]) for a, b in boundaries(num_part, width - 1)][::-1]

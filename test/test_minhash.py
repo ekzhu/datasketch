@@ -137,6 +137,57 @@ class TestMinHash(unittest.TestCase):
         self.assertTrue(np.array_equal(m1.hashvalues, m3.hashvalues))
 
 
+def test_update_batch_limits_cpu_blocks(monkeypatch):
+    m = minhash.MinHash(num_perm=16)
+    block_bytes = 2 * m.hashvalues.nbytes
+    monkeypatch.setattr(minhash, "_CPU_BLOCK_BYTES", block_bytes)
+    convert = m._hash_input_array
+    sizes = []
+
+    def record_block(values):
+        sizes.append(len(values))
+        return convert(values)
+
+    monkeypatch.setattr(m, "_hash_input_array", record_block)
+    m.update_batch(str(i).encode() for i in range(5))
+    assert sizes == [2, 2, 1]
+
+
+@pytest.mark.parametrize("scheme", ["legacy", "affine32", "affine64"])
+@pytest.mark.parametrize("count", [0, 1, 3, 4, 5, 9])
+def test_update_batch_block_boundaries(monkeypatch, scheme, count):
+    m = minhash.MinHash(num_perm=16, scheme=scheme)
+    m.update(b"prior")
+    expected = m.copy()
+    monkeypatch.setattr(minhash, "_CPU_BLOCK_BYTES", 4 * m.hashvalues.nbytes)
+    tokens = [str(i).encode() for i in range(count)]
+    for token in tokens:
+        expected.update(token)
+    m.update_batch(iter(tokens))
+    np.testing.assert_array_equal(m.hashvalues, expected.hashvalues)
+
+
+def test_update_batch_late_failure(monkeypatch):
+    m = minhash.MinHash(num_perm=16, hashfunc=int)
+    m.update(42)
+    before = m.hashvalues.copy()
+    monkeypatch.setattr(minhash, "_CPU_BLOCK_BYTES", 1)
+
+    def broken_input():
+        yield 1
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        m.update_batch(broken_input())
+    np.testing.assert_array_equal(m.hashvalues, before)
+    with pytest.raises(ValueError, match="out of range"):
+        m.update_batch([1, 2**32])
+    np.testing.assert_array_equal(m.hashvalues, before)
+    with pytest.raises(ValueError, match="invalid literal"):
+        m.update_batch([1, "bad"])
+    np.testing.assert_array_equal(m.hashvalues, before)
+
+
 @pytest.mark.parametrize("scheme", ["legacy", "affine32", "affine64"])
 @pytest.mark.parametrize("lengths", [(1, 128), (4, 8)])
 def test_bbit_jaccard_requires_equal_lengths(scheme, lengths):
@@ -154,6 +205,34 @@ def test_bbit_jaccard_equal_length_controls(scheme, num_perm):
     first, second = bBitMinHash(sketch), bBitMinHash(sketch.copy())
     assert first.jaccard(second) == 1.0
     assert second.jaccard(first) == 1.0
+
+
+@pytest.mark.parametrize("b", [1, 4, 32])
+@pytest.mark.parametrize("r", [5e-324, 1e-310, 1000 / 2**64, 2e-16, 1e-12])
+def test_bbit_jaccard_with_small_r_matches_limit(b, r):
+    first, second = minhash.MinHash(), minhash.MinHash()
+    first.update_batch([b"%d" % i for i in range(1000)])
+    second.update_batch([b"%d" % i for i in range(500, 1500)])
+    # r = 0 is defined as the limit for r -> 0.
+    expected = bBitMinHash(first, b).jaccard(bBitMinHash(second, b))
+    estimate = bBitMinHash(first, b, r).jaccard(bBitMinHash(second, b, r))
+    assert estimate == pytest.approx(expected, abs=1e-2 if b == 32 else 1e-9)
+
+
+@pytest.mark.parametrize("r1, r2", [(1e-310, 1e-310), (1e-310, 3e-310), (5e-324, 0.0), (1e-310, 0.5)])
+def test_bbit_self_jaccard_with_subnormal_r(r1, r2):
+    sketch = minhash.MinHash()
+    sketch.update_batch([b"%d" % i for i in range(100)])
+    first, second = bBitMinHash(sketch, r=r1), bBitMinHash(sketch, r=r2)
+    assert first.jaccard(first) == 1.0
+    assert np.isfinite(first.jaccard(second))
+    assert first.jaccard(second) == second.jaccard(first)
+
+
+@pytest.mark.parametrize("r", [-0.5, 1.5, float("nan")])
+def test_bbit_rejects_r_outside_unit_interval(r):
+    with pytest.raises(ValueError, match="r must be a float"):
+        bBitMinHash(minhash.MinHash(), r=r)
 
 
 class TestbBitMinHash(unittest.TestCase):

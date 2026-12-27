@@ -83,6 +83,51 @@ class TestMinHashLSHForest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 forest.query_ranked(query, 2, num_candidates=1)
 
+    def test_keys_added_after_index_wait_for_next_index(self):
+        m = MinHash(num_perm=16)
+        m.update(b"apple")
+        forest = MinHashLSHForest(num_perm=16, l=2)
+        forest.add("first", m)
+        forest.index()
+        # "later" shares every band with "first", so its bands are already
+        # in the sorted index, but it must stay hidden until index() runs.
+        forest.add("later", m)
+        self.assertEqual(forest.query(m, 10), ["first"])
+        self.assertEqual([key for key, _ in forest.query_ranked(m, 10)], ["first"])
+        forest = pickle.loads(pickle.dumps(forest))
+        self.assertEqual(forest.query(m, 10), ["first"])
+        forest.index()
+        self.assertEqual(sorted(forest.query(m, 10)), ["first", "later"])
+        self.assertEqual(sorted(key for key, _ in forest.query_ranked(m, 10)), ["first", "later"])
+
+    def test_forest_pickled_before_unindexed_tracking_still_works(self):
+        forest, data = self._setup()
+        # Unpickling restores __dict__ without __init__, so a forest pickled by
+        # an older version has no _unindexed_keys attribute.
+        forest.__dict__.pop("_unindexed_keys", None)
+        forest = pickle.loads(pickle.dumps(forest))
+        self.assertIn("a", forest.query(data["a"], 10))
+        forest.add("copy", data["a"])
+        results = forest.query(data["a"], len(data) + 1)
+        self.assertIn("a", results)
+        self.assertNotIn("copy", results)
+        forest.index()
+        self.assertIn("copy", forest.query(data["a"], len(data) + 1))
+
+    def test_unindexed_keys_do_not_count_toward_k(self):
+        def sketch(rows):
+            return MinHash(hashvalues=np.array(rows), scheme="legacy")
+
+        forest = MinHashLSHForest(num_perm=2, l=2)
+        forest.add("a", sketch([1, 5]))
+        forest.add("b", sketch([2, 6]))
+        forest.index()
+        # Shares the first band with "a", so it is met before "b".
+        forest.add("pending", sketch([1, 9]))
+        query = sketch([1, 6])
+        self.assertEqual(sorted(forest.query(query, 2)), ["a", "b"])
+        self.assertEqual(sorted(key for key, _ in forest.query_ranked(query, 2, num_candidates=2)), ["a", "b"])
+
     def test_get_minhash_hashvalues(self):
         forest, data = self._setup()
         for key in data:
