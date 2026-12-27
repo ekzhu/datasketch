@@ -79,7 +79,8 @@
            <div itemprop="articleBody">
              
   <h1>Source code for datasketch.lshensemble</h1><div class="highlight"><pre>
-<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">hashlib</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">struct</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">Counter</span><span class="p">,</span> <span class="n">deque</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Generator</span><span class="p">,</span> <span class="n">Hashable</span><span class="p">,</span> <span class="n">Iterable</span>
@@ -167,6 +168,9 @@
 <span class="sd">            `basename` is an optional property whose value will be used as the prefix to</span>
 <span class="sd">            stored keys. If this is not set, a random string will be generated instead. If you</span>
 <span class="sd">            set this, you will be responsible for ensuring there are no key collisions.</span>
+<span class="sd">            Cassandra limits table names to 48 characters. With Cassandra storage, the table</span>
+<span class="sd">            names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the</span>
+<span class="sd">            partition and `r`, so a `basename` can have any length.</span>
 <span class="sd">        prepickle (Optional[bool]): If True, all keys are pickled to bytes before</span>
 <span class="sd">            insertion. If None, a default value is chosen based on the</span>
 <span class="sd">            `storage_config`.</span>
@@ -269,7 +273,13 @@
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_get_storage_config</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">basename</span><span class="p">,</span> <span class="n">base_config</span><span class="p">,</span> <span class="n">partition</span><span class="p">,</span> <span class="n">r</span><span class="p">):</span>
         <span class="n">config</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="n">base_config</span><span class="p">)</span>
-        <span class="n">config</span><span class="p">[</span><span class="s2">"basename"</span><span class="p">]</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"-"</span><span class="o">.</span><span class="n">join</span><span class="p">([</span><span class="n">basename</span><span class="p">,</span> <span class="n">struct</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="s2">"&gt;H"</span><span class="p">,</span> <span class="n">partition</span><span class="p">),</span> <span class="n">struct</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="s2">"&gt;H"</span><span class="p">,</span> <span class="n">r</span><span class="p">)])</span>
+        <span class="k">if</span> <span class="n">base_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"cassandra"</span><span class="p">:</span>
+            <span class="c1"># Table names allow 48 letters, digits and underscores. The longest name here has</span>
+            <span class="c1"># 48 characters: "lsh_", 32 digits of the digest, "_bucket_" and 4 digits.</span>
+            <span class="n">digest</span> <span class="o">=</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">struct</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="s2">"&gt;HH"</span><span class="p">,</span> <span class="n">partition</span><span class="p">,</span> <span class="n">r</span><span class="p">)</span> <span class="o">+</span> <span class="n">basename</span><span class="p">)</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span>
+            <span class="n">config</span><span class="p">[</span><span class="s2">"basename"</span><span class="p">]</span> <span class="o">=</span> <span class="n">digest</span><span class="p">[:</span><span class="mi">32</span><span class="p">]</span><span class="o">.</span><span class="n">encode</span><span class="p">(</span><span class="s2">"ascii"</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">config</span><span class="p">[</span><span class="s2">"basename"</span><span class="p">]</span> <span class="o">=</span> <span class="sa">b</span><span class="s2">"-"</span><span class="o">.</span><span class="n">join</span><span class="p">([</span><span class="n">basename</span><span class="p">,</span> <span class="n">struct</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="s2">"&gt;H"</span><span class="p">,</span> <span class="n">partition</span><span class="p">),</span> <span class="n">struct</span><span class="o">.</span><span class="n">pack</span><span class="p">(</span><span class="s2">"&gt;H"</span><span class="p">,</span> <span class="n">r</span><span class="p">)])</span>
         <span class="k">return</span> <span class="n">config</span>
 
 <div class="viewcode-block" id="MinHashLSHEnsemble.index">

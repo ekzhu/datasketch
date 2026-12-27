@@ -2212,7 +2212,10 @@ in <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch
 hashtables and keys.
 <cite>basename</cite> is an optional property whose value will be used as the prefix to
 stored keys. If this is not set, a random string will be generated instead. If you
-set this, you will be responsible for ensuring there are no key collisions.</p></li>
+set this, you will be responsible for ensuring there are no key collisions.
+Cassandra limits table names to 48 characters. With Cassandra storage, the table
+names contain 32 hexadecimal digits of a SHA-256 digest of the <cite>basename</cite>, the
+partition and <cite>r</cite>, so a <cite>basename</cite> can have any length.</p></li>
 <li><p><strong>prepickle</strong> (<em>Optional</em><em>[</em><em>bool</em><em>]</em>) – If True, all keys are pickled to bytes before
 insertion. If None, a default value is chosen based on the
 <cite>storage_config</cite>.</p></li>
