@@ -20,6 +20,10 @@ try:
 except ImportError:
     redis = None
 try:
+    import pymongo
+except ImportError:
+    pymongo = None
+try:
     import logging
 
     import cassandra
@@ -31,6 +35,14 @@ except ImportError:
     cassandra = None
     c_cluster = None
     c_concurrent = None
+
+
+def _require_driver(tp: str) -> None:
+    """Raise if the driver of an optional storage type could not be imported."""
+    if {"redis": redis, "cassandra": cassandra, "mongo": pymongo}[tp] is None:
+        if tp == "mongo":
+            raise ImportError("The mongo driver (pymongo) could not be imported, did you `pip install pymongo`?")
+        raise ImportError(f"The {tp} driver could not be imported, did you `pip install datasketch[{tp}]`?")
 
 
 def ordered_storage(config, name=None) -> "OrderedStorage":
@@ -47,7 +59,9 @@ def ordered_storage(config, name=None) -> "OrderedStorage":
             suffice. For Redis storage, the type should be ``'redis'`` and
             the configurations for the Redis database should be supplied
             under the key ``'redis'``. These parameters should be in a form
-            suitable for `redis.Redis`. The parameters may alternatively
+            suitable for `redis.Redis`. For synchronous MongoDB storage, the
+            type should be ``'mongo'`` with connection settings under
+            ``'mongo'``. The parameters may alternatively
             contain references to environment variables, in which case
             literal configuration values should be replaced by dicts of
             the form::
@@ -66,9 +80,14 @@ def ordered_storage(config, name=None) -> "OrderedStorage":
     if tp == "dict":
         return DictListStorage(config)
     if tp == "redis":
+        _require_driver(tp)
         return RedisListStorage(config, name=name)
     if tp == "cassandra":
+        _require_driver(tp)
         return CassandraListStorage(config, name=name)
+    if tp == "mongo":
+        _require_driver(tp)
+        return MongoListStorage(config, name=name)
     raise ValueError(f"Unknown storage type: {tp}")
 
 
@@ -85,7 +104,9 @@ def unordered_storage(config, name=None) -> "UnorderedStorage":
             suffice. For Redis storage, the type should be ``'redis'`` and
             the configurations for the Redis database should be supplied
             under the key ``'redis'``. These parameters should be in a form
-            suitable for `redis.Redis`. The parameters may alternatively
+            suitable for `redis.Redis`. For synchronous MongoDB storage, the
+            type should be ``'mongo'`` with connection settings under
+            ``'mongo'``. The parameters may alternatively
             contain references to environment variables, in which case
             literal configuration values should be replaced by dicts of
             the form::
@@ -104,9 +125,14 @@ def unordered_storage(config, name=None) -> "UnorderedStorage":
     if tp == "dict":
         return DictSetStorage(config)
     if tp == "redis":
+        _require_driver(tp)
         return RedisSetStorage(config, name=name)
     if tp == "cassandra":
+        _require_driver(tp)
         return CassandraSetStorage(config, name=name)
+    if tp == "mongo":
+        _require_driver(tp)
+        return MongoSetStorage(config, name=name)
     raise ValueError(f"Unknown storage type: {tp}")
 
 
@@ -426,6 +452,8 @@ if cassandra is not None:
             else:
                 self._statements_and_parameters = []
                 self._select_statements_and_parameters_with_decoders = []
+            # Results of buffered selects that this storage has not collected yet
+            self._select_results = []
 
             # Both bucket tables and keys tables use byte strings as keys and values.
             # Since prepickle=False requires bytes, we use one Cassandra table for both types.
@@ -663,30 +691,31 @@ if cassandra is not None:
             :param iterable[byte|str] keys: the keys
             """
             statements_and_parameters_with_decoders = [
-                ((self._stmt_get, (key,)), (lambda x: x, lambda x: x)) for key in keys
+                ((self._stmt_get, (key,)), (lambda x: x, lambda x: x), self._select_results) for key in keys
             ]
             self._select_statements_and_parameters_with_decoders.extend(statements_and_parameters_with_decoders)
 
         def collect_select_buffer(self):
             """Perform buffered select queries.
 
+            Note: a shared buffer also contains the queries of other storages. They run in the
+                same batch and their results are kept until the other storages collect them.
+
             :return: list of list of query results
             """
-            if not self._select_statements_and_parameters_with_decoders:
-                return []
             # copy the underlying list in a python2/3 compatible way
             buffer = list(self._select_statements_and_parameters_with_decoders)
             # delete the actual elements in a python2/3 compatible way
             del self._select_statements_and_parameters_with_decoders[:]
-            statements_and_parameters, decoders = zip(*buffer)
 
-            query_results = self._select(statements_and_parameters)
-            ret = []
-            for rows, (_key_decoder, val_decoder) in zip(query_results, decoders):
+            query_results = self._select(statement for statement, _, _ in buffer)
+            for rows, (_, (_key_decoder, val_decoder), results) in zip(query_results, buffer):
                 values = []
                 for row in rows:
                     values.append((val_decoder(row.value), row.ts))
-                ret.append([x[0] for x in sorted(values, key=operator.itemgetter(1))])
+                results.append([x[0] for x in sorted(values, key=operator.itemgetter(1))])
+            ret = list(self._select_results)
+            del self._select_results[:]
             return ret
 
         def select(self, keys):
@@ -894,6 +923,307 @@ if cassandra is not None:
             """Implement interface and override super-class."""
             buffer = kwargs.pop("buffer", False)
             self._client.upsert(key, vals, buffer)
+
+
+if pymongo is not None:
+
+    def _remove_list_val(collection, key, val):
+        """Remove one occurrence of ``val`` from ``key`` and drop empty docs."""
+        doc = collection.find_one({"key": key, "vals": val})
+        if doc is None:
+            return
+        vals = list(doc["vals"])
+        vals.remove(val)
+        if vals:
+            collection.update_one({"_id": doc["_id"]}, {"$set": {"vals": vals}})
+        else:
+            collection.delete_one({"_id": doc["_id"]})
+
+    class MongoBuffer:
+        """FIFO batching buffer for synchronous MongoDB storage operations."""
+
+        def __init__(self, collection, buffer_size):
+            self._collection = collection
+            self._buffer_size = buffer_size
+            self._pending_op = None
+            self._stack = []
+
+        @property
+        def buffer_size(self):
+            return self._buffer_size
+
+        @buffer_size.setter
+        def buffer_size(self, value):
+            self._buffer_size = value
+
+        def queue(self, op, item):
+            # Flush on operation changes to preserve causal order across mixed writes.
+            if self._pending_op is not None and (self._pending_op != op or len(self._stack) >= self._buffer_size):
+                self.flush()
+            self._pending_op = op
+            self._stack.append(item)
+
+        def flush(self):
+            if self._pending_op is None or not self._stack:
+                return
+            op = self._pending_op
+            batch = self._stack
+            self._pending_op = None
+            self._stack = []
+            if op == "insert_list":
+                self._collection.insert_many(batch, ordered=True)
+            elif op == "insert_set":
+                self._collection.bulk_write(
+                    [
+                        pymongo.UpdateOne(
+                            {"key": key, "vals": val},
+                            {"$setOnInsert": {"key": key, "vals": val}},
+                            upsert=True,
+                        )
+                        for key, val in batch
+                    ],
+                    ordered=False,
+                )
+            elif op == "delete_by_key":
+                self._collection.delete_many({"key": {"$in": batch}})
+            elif op == "delete_set_val":
+                self._collection.bulk_write(
+                    [pymongo.DeleteMany({"key": key, "vals": val}) for key, val in batch],
+                    ordered=False,
+                )
+            elif op == "delete_list_val":
+                for key, val in batch:
+                    _remove_list_val(self._collection, key, val)
+
+    def _copy_settings(settings):
+        """Copy nested dicts. Other values, such as event listeners, are shared because some cannot be copied."""
+        return {key: _copy_settings(value) if isinstance(value, dict) else value for key, value in settings.items()}
+
+    class MongoStorage:
+        """Base class for synchronous MongoDB-based storage containers.
+
+        Args:
+            config (dict): MongoDB storage configuration of the form::
+
+                storage_config = {
+                    "type": "mongo",
+                    "mongo": {"host": "localhost", "port": 27017, "db": "lsh_test"},
+                }
+
+                Values may refer to environment variables with dicts of the form
+                ``{"env": "MONGO_HOSTNAME", "default": "localhost"}``.
+
+            name (bytes or str, optional): Reference name used to form the
+                collection name. Defaults to a random ASCII string.
+
+        """
+
+        DEFAULT_BUFFER_SIZE = 1000
+
+        def __init__(self, config, name=None):
+            if config["type"] != "mongo":
+                raise ValueError(f"Storage type <{config['type']}> not supported")
+            # Pickling stores these settings, so later changes by the caller must not reach them.
+            self._config = _copy_settings(config)
+            self._mongo_param = self._parse_config(self._config["mongo"])
+
+            if name is None:
+                self._name = _random_name(_RANDOM_NAME_LENGTH).decode("utf-8")
+            elif isinstance(name, bytes):
+                self._name = name.decode("utf-8")
+            else:
+                self._name = name
+
+            if "collection_name" in self.mongo_param:
+                self._collection_name = self.mongo_param["collection_name"]
+            elif "collection_prefix" in self.mongo_param:
+                self._collection_name = self.mongo_param["collection_prefix"] + self._name
+            else:
+                self._collection_name = "lsh_" + self._name
+
+            db_lsh = self.mongo_param.get("db", "db_0")
+            if "url" in self.mongo_param:
+                dsn = self.mongo_param["url"]
+            elif "replica_set" in self.mongo_param:
+                dsn = "mongodb://{replica_set_nodes}/?replicaSet={replica_set}".format(**self.mongo_param)
+            elif "username" in self.mongo_param or "password" in self.mongo_param:
+                dsn = "mongodb://{username}:{password}@{host}:{port}".format(**self.mongo_param)
+            else:
+                dsn = "mongodb://{host}:{port}".format(**self.mongo_param)
+
+            additional_args = self.mongo_param.get("args", {})
+
+            self._buffer_size = self.DEFAULT_BUFFER_SIZE
+            self._mongo_client = pymongo.MongoClient(dsn, **additional_args)
+            try:
+                self._collection = self._mongo_client.get_default_database(db_lsh).get_collection(self._collection_name)
+                self._collection.create_index("key")
+            except BaseException:
+                self._mongo_client.close()
+                raise
+            self._buffer = MongoBuffer(self._collection, self._buffer_size)
+
+        def close(self):
+            """Flush pending buffered operations and close the MongoDB client."""
+            try:
+                self._buffer.flush()
+            finally:
+                self._mongo_client.close()
+
+        @property
+        def buffer_size(self):
+            return self._buffer_size
+
+        @buffer_size.setter
+        def buffer_size(self, value):
+            self._buffer_size = value
+            self._buffer.buffer_size = value
+
+        @property
+        def mongo_param(self):
+            return self._mongo_param
+
+        @staticmethod
+        def _parse_config(config):
+            cfg = {}
+            for key, value in config.items():
+                if isinstance(value, dict) and "env" in value:
+                    value = os.getenv(value["env"], value.get("default", None))
+                cfg[key] = value
+            return cfg
+
+        def __getstate__(self):
+            state = self.__dict__.copy()
+            state.pop("_mongo_client", None)
+            state.pop("_collection", None)
+            state.pop("_buffer", None)
+            return state
+
+        def __setstate__(self, state):
+            self.__dict__ = state
+            buffer_size = state.get("_buffer_size", self.DEFAULT_BUFFER_SIZE)
+            self.__init__(self._config, name=self._name)
+            self.buffer_size = buffer_size
+
+    class MongoListStorage(MongoStorage, OrderedStorage):  # MongoStorage overrides defaults of Storage
+        """Ordered storage implementation backed by synchronous PyMongo."""
+
+        def _clear(self):
+            if "collection_name" in self.mongo_param:
+                raise ValueError("Cannot isolate an index with a fixed collection_name")
+            self._collection.delete_many({})
+
+        def keys(self):
+            with self._collection.aggregate([{"$group": {"_id": "$key"}}]) as cursor:
+                return [doc["_id"] for doc in cursor]
+
+        def get(self, key):
+            with self._collection.find(filter={"key": key}, projection={"_id": False, "key": False}) as cursor:
+                return list(itertools.chain.from_iterable(doc["vals"] for doc in cursor))
+
+        def getmany(self, *keys):
+            if not keys:
+                return []
+            grouped = defaultdict(list)
+            with self._collection.find(filter={"key": {"$in": list(keys)}}, projection={"_id": False}) as cursor:
+                for doc in cursor:
+                    grouped[doc["key"]].extend(doc["vals"])
+            return [list(grouped.get(key, ())) for key in keys]
+
+        def insert(self, key, *vals, **kwargs):
+            buffer = kwargs.pop("buffer", False)
+            doc = {"key": key, "vals": list(vals)}
+            if buffer:
+                self._buffer.queue("insert_list", doc)
+            else:
+                self._collection.insert_one(doc)
+
+        def remove(self, *keys, **kwargs):
+            if not keys:
+                return
+            buffer = kwargs.pop("buffer", False)
+            if buffer:
+                for key in keys:
+                    self._buffer.queue("delete_by_key", key)
+            else:
+                self._collection.delete_many({"key": {"$in": list(keys)}})
+
+        def remove_val(self, key, val, **kwargs):
+            buffer = kwargs.pop("buffer", False)
+            if buffer:
+                self._buffer.queue("delete_list_val", (key, val))
+            else:
+                _remove_list_val(self._collection, key, val)
+
+        def size(self):
+            with self._collection.aggregate([{"$group": {"_id": "$key"}}, {"$count": "count"}]) as cursor:
+                result = next(cursor, None)
+            return result["count"] if result is not None else 0
+
+        def itemcounts(self):
+            with self._collection.aggregate(
+                [{"$group": {"_id": "$key", "count": {"$sum": {"$size": "$vals"}}}}]
+            ) as cursor:
+                return {doc["_id"]: doc["count"] for doc in cursor}
+
+        def has_key(self, key):
+            return self._collection.find_one({"key": key}, projection={"_id": True}) is not None
+
+        def empty_buffer(self):
+            self._buffer.flush()
+
+    class MongoSetStorage(UnorderedStorage, MongoListStorage):
+        """Unordered set storage implementation backed by synchronous PyMongo."""
+
+        def get(self, key):
+            with self._collection.find(filter={"key": key}, projection={"_id": False, "key": False}) as cursor:
+                return {doc["vals"] for doc in cursor}
+
+        def getmany(self, *keys):
+            if not keys:
+                return []
+            grouped = defaultdict(set)
+            with self._collection.find(filter={"key": {"$in": list(keys)}}, projection={"_id": False}) as cursor:
+                for doc in cursor:
+                    grouped[doc["key"]].add(doc["vals"])
+            return [set(grouped.get(key, ())) for key in keys]
+
+        def insert(self, key, *vals, **kwargs):
+            if not vals:
+                return
+            buffer = kwargs.pop("buffer", False)
+            if buffer:
+                for val in vals:
+                    self._buffer.queue("insert_set", (key, val))
+            elif len(vals) == 1:
+                self._collection.update_one(
+                    {"key": key, "vals": vals[0]},
+                    {"$setOnInsert": {"key": key, "vals": vals[0]}},
+                    upsert=True,
+                )
+            else:
+                self._collection.bulk_write(
+                    [
+                        pymongo.UpdateOne(
+                            {"key": key, "vals": val},
+                            {"$setOnInsert": {"key": key, "vals": val}},
+                            upsert=True,
+                        )
+                        for val in vals
+                    ],
+                    ordered=False,
+                )
+
+        def remove_val(self, key, val, **kwargs):
+            buffer = kwargs.pop("buffer", False)
+            if buffer:
+                self._buffer.queue("delete_set_val", (key, val))
+            else:
+                self._collection.delete_many({"key": key, "vals": val})
+
+        def itemcounts(self):
+            with self._collection.aggregate([{"$group": {"_id": "$key", "count": {"$sum": 1}}}]) as cursor:
+                return {doc["_id"]: doc["count"] for doc in cursor}
 
 
 if redis is not None:
