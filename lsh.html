@@ -54,6 +54,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#benchmarks">Benchmarks</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#retrieval-characteristics-and-parameter-tuning">Retrieval characteristics and parameter tuning</a></li>
 <li class="toctree-l2"><a class="reference internal" href="#minhash-lsh-at-scale">MinHash LSH at scale</a><ul>
+<li class="toctree-l3"><a class="reference internal" href="#synchronous-mongodb-storage">Synchronous MongoDB Storage</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#connecting-to-existing-minhash-lsh">Connecting to Existing MinHash LSH</a></li>
 </ul>
 </li>
@@ -371,6 +372,31 @@ legacy ordered rows cannot recover duplicate occurrences or positions that
 were already lost; recompute sketches from trusted source data when they are
 not retained separately. Do not enable <code class="docutils literal notranslate"><span class="pre">drop_tables</span></code> or <code class="docutils literal notranslate"><span class="pre">drop_keyspace</span></code>
 merely to open an existing index after upgrading.</p>
+<section id="synchronous-mongodb-storage">
+<h3>Synchronous MongoDB Storage<a class="headerlink" href="#synchronous-mongodb-storage" title="Link to this heading"></a></h3>
+<p>MinHash LSH also supports synchronous MongoDB storage via <code class="docutils literal notranslate"><span class="pre">pymongo</span></code>. This backend suits environments that do not run an <code class="docutils literal notranslate"><span class="pre">asyncio</span></code> event loop. It uses the same collection naming and document layout as the <code class="docutils literal notranslate"><span class="pre">aiomongo</span></code> backend, so indexes written by either backend can be reopened by the other.</p>
+<p>Install <code class="docutils literal notranslate"><span class="pre">pymongo</span></code> and pass <code class="docutils literal notranslate"><span class="pre">'type':</span> <span class="pre">'mongo'</span></code> with connection settings under <code class="docutils literal notranslate"><span class="pre">'mongo'</span></code>. Each band and the keys collection require separate MongoDB collections. Use <code class="docutils literal notranslate"><span class="pre">collection_prefix</span></code> to customize collection names. A fixed <code class="docutils literal notranslate"><span class="pre">collection_name</span></code> is rejected by <code class="docutils literal notranslate"><span class="pre">MinHashLSH</span></code>. <code class="docutils literal notranslate"><span class="pre">MinHashLSHEnsemble</span></code> does not support this backend.</p>
+<p>Each collection has its own MongoDB client. Call <code class="docutils literal notranslate"><span class="pre">close()</span></code> when you no longer need the index, to write buffered operations and close the clients.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">datasketch</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHashLSH</span>
+
+<span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span>
+    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
+        <span class="s1">'type'</span><span class="p">:</span> <span class="s1">'mongo'</span><span class="p">,</span>
+        <span class="s1">'basename'</span><span class="p">:</span> <span class="sa">b</span><span class="s1">'unique_name'</span><span class="p">,</span>
+        <span class="s1">'mongo'</span><span class="p">:</span> <span class="p">{</span>
+            <span class="s1">'host'</span><span class="p">:</span> <span class="s1">'localhost'</span><span class="p">,</span>
+            <span class="s1">'port'</span><span class="p">:</span> <span class="mi">27017</span><span class="p">,</span>
+            <span class="s1">'db'</span><span class="p">:</span> <span class="s1">'lsh_test'</span><span class="p">,</span>
+        <span class="p">},</span>
+    <span class="p">}</span>
+<span class="p">)</span>
+<span class="k">try</span><span class="p">:</span>
+    <span class="o">...</span>
+<span class="k">finally</span><span class="p">:</span>
+    <span class="n">lsh</span><span class="o">.</span><span class="n">close</span><span class="p">()</span>
+</pre></div>
+</div>
+</section>
 <section id="connecting-to-existing-minhash-lsh">
 <h3>Connecting to Existing MinHash LSH<a class="headerlink" href="#connecting-to-existing-minhash-lsh" title="Link to this heading"></a></h3>
 <p>If you are using an external storage layer (e.g., Redis) for your LSH, you can

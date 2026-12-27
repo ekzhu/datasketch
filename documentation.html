@@ -124,6 +124,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#minhash-lsh">MinHash LSH</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#datasketch.MinHashLSH"><code class="docutils literal notranslate"><span class="pre">MinHashLSH</span></code></a><ul>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.__init__"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.__init__()</span></code></a></li>
+<li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.close"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.close()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.insert"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.insert()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.merge"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.merge()</span></code></a></li>
 <li class="toctree-l4"><a class="reference internal" href="#datasketch.MinHashLSH.insertion_session"><code class="docutils literal notranslate"><span class="pre">MinHashLSH.insertion_session()</span></code></a></li>
@@ -1324,6 +1325,15 @@ will be generated instead.</p>
 <dd></dd></dl>
 
 <dl class="py method">
+<dt class="sig sig-object py" id="datasketch.MinHashLSH.close">
+<span class="sig-name descname"><span class="pre">close</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">None</span></span></span><a class="reference internal" href="_modules/datasketch/lsh.html#MinHashLSH.close"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.MinHashLSH.close" title="Link to this definition"></a></dt>
+<dd><p>Write buffered operations and close the connections of an index with MongoDB storage.</p>
+<p>The index cannot be used afterwards. Create an index with the same
+<code class="docutils literal notranslate"><span class="pre">basename</span></code> to open the stored data again. This method has no effect
+for the other storage types.</p>
+</dd></dl>
+
+<dl class="py method">
 <dt class="sig sig-object py" id="datasketch.MinHashLSH.insert">
 <span class="sig-name descname"><span class="pre">insert</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">key</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">Hashable</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">minhash</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><a class="reference internal" href="#datasketch.MinHash" title="datasketch.minhash.MinHash"><span class="pre">MinHash</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference internal" href="#datasketch.WeightedMinHash" title="datasketch.weighted_minhash.WeightedMinHash"><span class="pre">WeightedMinHash</span></a></span></em>, <em class="sig-param"><span class="n"><span class="pre">check_duplication</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">True</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/lsh.html#MinHashLSH.insert"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.MinHashLSH.insert" title="Link to this definition"></a></dt>
 <dd><p>Insert a key to the index, together with a MinHash or Weighted MinHash
@@ -2213,6 +2223,7 @@ hashtables and keys.
 <cite>basename</cite> is an optional property whose value will be used as the prefix to
 stored keys. If this is not set, a random string will be generated instead. If you
 set this, you will be responsible for ensuring there are no key collisions.
+MongoDB storage is not supported.
 Cassandra limits table names to 48 characters. With Cassandra storage, the table
 names contain 32 hexadecimal digits of a SHA-256 digest of the <cite>basename</cite>, the
 partition and <cite>r</cite>, so a <cite>basename</cite> can have any length.</p></li>

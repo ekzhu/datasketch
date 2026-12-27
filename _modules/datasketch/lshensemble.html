@@ -168,6 +168,7 @@
 <span class="sd">            `basename` is an optional property whose value will be used as the prefix to</span>
 <span class="sd">            stored keys. If this is not set, a random string will be generated instead. If you</span>
 <span class="sd">            set this, you will be responsible for ensuring there are no key collisions.</span>
+<span class="sd">            MongoDB storage is not supported.</span>
 <span class="sd">            Cassandra limits table names to 48 characters. With Cassandra storage, the table</span>
 <span class="sd">            names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the</span>
 <span class="sd">            partition and `r`, so a `basename` can have any length.</span>
@@ -216,12 +217,14 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Weight must be in [0.0, 1.0]"</span><span class="p">)</span>
         <span class="k">if</span> <span class="nb">sum</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span> <span class="o">!=</span> <span class="mf">1.0</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Weights must sum to 1.0"</span><span class="p">)</span>
+        <span class="n">storage_config</span> <span class="o">=</span> <span class="n">storage_config</span> <span class="k">if</span> <span class="n">storage_config</span> <span class="k">else</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"dict"</span><span class="p">}</span>
+        <span class="k">if</span> <span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"mongo"</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"MinHashLSHEnsemble does not support MongoDB storage"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">threshold</span> <span class="o">=</span> <span class="n">threshold</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">h</span> <span class="o">=</span> <span class="n">num_perm</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">m</span> <span class="o">=</span> <span class="n">m</span>
         <span class="n">rs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_init_optimal_params</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span>
         <span class="c1"># Initialize multiple LSH indexes for each partition</span>
-        <span class="n">storage_config</span> <span class="o">=</span> <span class="n">storage_config</span> <span class="k">if</span> <span class="n">storage_config</span> <span class="k">else</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"dict"</span><span class="p">}</span>
         <span class="n">basename</span> <span class="o">=</span> <span class="n">storage_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"basename"</span><span class="p">,</span> <span class="n">_random_name</span><span class="p">(</span><span class="n">_RANDOM_NAME_LENGTH</span><span class="p">))</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">indexes</span> <span class="o">=</span> <span class="p">[</span>
             <span class="nb">dict</span><span class="p">(</span>
