@@ -207,17 +207,19 @@ environment. The Redis storage option can be configured using:
     from datasketch import MinHashLSH
 
     lsh = MinHashLSH(
-        threshold=0.5, num_perm=128, storage_config={
+        threshold=0.5, num_perm=128, prepickle=False, storage_config={
             'type': 'redis',
             'redis': {'host': 'localhost', 'port': 6379},
         }
     )
 
-New Redis clients use byte keys by default, including AsyncMinHashLSH and
-MinHashLSHEnsemble. Opening an index that used pickled keys with this default
-returns the serialized bytes. Passing the original key to a lookup or
-deletion can then miss its entry. Existing pickled index objects retain
-their original ``prepickle`` setting.
+If you omit ``prepickle`` for Redis, ``MinHashLSH``, ``AsyncMinHashLSH`` and
+``MinHashLSHEnsemble`` still use ``True`` and emit a ``FutureWarning``.
+A later release will default to ``False``. Set the option explicitly now
+on every client. For an existing trusted index with pickled keys, use
+``prepickle=True`` to keep receiving the original keys. Switching that
+index to ``False`` returns serialized bytes and can break lookups and
+deletions. Loading a pickled index object preserves its setting.
 
 .. warning::
     With ``prepickle=True``, queries deserialize keys supplied by the backend.
@@ -399,7 +401,7 @@ first creating the LSH. For example:
     
     # For Redis.
     lsh = MinHashLSH(
-        threshold=0.5, num_perm=128, storage_config={
+        threshold=0.5, num_perm=128, prepickle=False, storage_config={
             'type': 'redis',
             'basename': b'unique_name_6ac4fg',
             'redis': {'host': 'localhost', 'port': 6379},
@@ -617,9 +619,12 @@ This backend requires redis-py 5.0.1 or newer.
 
 .. code:: python
 
-    _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': '6379'}}
+    from datasketch.aio import AsyncMinHashLSH
 
-The `redis` key in `_storage` is passed to `redis.Redis` directly, which
+    _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': 6379}}
+    lsh = AsyncMinHashLSH(storage_config=_storage, prepickle=False)
+
+The `redis` key in `_storage` is passed to `redis.asyncio.Redis` directly, which
 means you can pass custom Redis arguments yourself.
 
 Common Issues with MinHash LSH

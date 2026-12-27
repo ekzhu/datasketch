@@ -811,17 +811,17 @@ class TestMinHashLSH:
             num_perm=16, params=(4, 4), storage_config={**STORAGE_CONFIG_REDIS, "basename": b"lsh_test_other"}
         )
         signature = MinHash(16)
-        other.insert(b"shared", signature)
+        other.insert("shared", signature)
         db.set(b"lsh_test_unrelated", b"keep")
         existing_keys = set(db.scan_iter(match=b"lsh_test*"))
-        lsh.insert(b"shared", signature)
-        lsh.insert(b"second", signature)
+        lsh.insert("shared", signature)
+        lsh.insert("second", signature)
 
         lsh.clear()
         lsh.clear()
 
         assert set(db.scan_iter(match=b"lsh_test*")) == existing_keys
-        assert other.query(signature) == [b"shared"]
+        assert other.query(signature) == ["shared"]
         assert lsh.query(signature) == []
 
     @pytest.mark.skipif(not DO_TEST_CASSANDRA, reason="DO_TEST_CASSANDRA not set")

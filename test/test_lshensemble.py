@@ -58,10 +58,10 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             keys2 = lsh2.query(minhash, size)
             self.assertTrue(set(keys1) == set(keys2))
 
-    def test_redis_default_keeps_serialized_bytes_as_keys(self):
+    def test_redis_explicit_false_keeps_serialized_bytes_as_keys(self):
         config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
         with patch("redis.Redis", fake_redis):
-            lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, storage_config=config)
+            lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, storage_config=config, prepickle=False)
             key = pickle.dumps("ordinary legacy key")
             signature = MinHash(16)
             signature.update(b"value")

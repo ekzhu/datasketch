@@ -15,7 +15,7 @@ from datasketch.aio.storage import (
     async_ordered_storage,
     async_unordered_storage,
 )
-from datasketch.lsh import _optimal_param
+from datasketch.lsh import _optimal_param, _resolve_prepickle
 from datasketch.minhash import _check_scheme_consistency
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
@@ -77,7 +77,8 @@ class AsyncMinHashLSH:
     :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
         connection settings. Defaults to MongoDB on localhost.
     :param bool prepickle: Set to False to use raw byte keys. Enable pickling
-        only when you trust all writers to the backend.
+        only when you trust all writers to the backend. Redis currently defaults
+        to True with a FutureWarning. MongoDB defaults to False.
 
     For example usage see :ref:`minhash_lsh_async`.
 
@@ -112,7 +113,7 @@ class AsyncMinHashLSH:
         self._num_perm = num_perm
         self._weights = weights
         self._params = params
-        self.prepickle = False if prepickle is None else prepickle
+        self.prepickle = _resolve_prepickle(prepickle, storage_config["type"])
         self._require_bytes_keys = not self.prepickle
 
         if self._threshold > 1.0 or self._threshold < 0.0:
