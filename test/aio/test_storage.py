@@ -1,4 +1,5 @@
 import importlib.util
+import os
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -6,14 +7,26 @@ import pytest
 from datasketch import storage as sync_storage
 from datasketch.aio import storage as aio_storage
 
-pytestmark = pytest.mark.skipif(
+_requires_redis = pytest.mark.skipif(
     aio_storage.redis is None or aio_storage.RedisStorage is None,
     reason="redis>=5.0.1 is required for async Redis storage tests",
 )
+_requires_mongo = pytest.mark.skipif(
+    aio_storage.pymongo is None,
+    reason="pymongo>=4.13 is required for async MongoDB storage tests",
+)
+
+DO_TEST_MONGO = os.environ.get("DO_TEST_MONGO") == "true"
+DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
+MONGO_URL = os.environ.get("MONGO_UNIT_TEST_URL")
 
 STORAGE_CONFIG_REDIS = {
     "type": "aioredis",
     "redis": {"host": "localhost", "port": 6379},
+}
+STORAGE_CONFIG_MONGO = {
+    "type": "aiomongo",
+    "mongo": {"url": MONGO_URL} if MONGO_URL else {"host": "localhost", "port": 27017, "db": "lsh_test"},
 }
 
 
@@ -60,6 +73,7 @@ def _patch_redis(monkeypatch):
     return events, clients
 
 
+@_requires_redis
 @pytest.mark.parametrize(
     "storage_cls_name",
     ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
@@ -93,6 +107,7 @@ async def test_empty_buffer_closes_previous_client(monkeypatch, storage_cls_name
     assert all(client.aclose.await_count == 1 for client in clients)
 
 
+@_requires_redis
 async def test_empty_buffer_leaves_client_open_on_execute_error(monkeypatch):
     """If buffer execution fails, empty_buffer() must not close or replace the client."""
     _events, _clients = _patch_redis(monkeypatch)
@@ -107,6 +122,7 @@ async def test_empty_buffer_leaves_client_open_on_execute_error(monkeypatch):
     assert storage._redis is first_client
 
 
+@_requires_redis
 async def test_redis_client_without_aclose_is_rejected(monkeypatch):
     """redis-py before 5.0.1 must fail at setup, not when the index is closed."""
     monkeypatch.delattr(aio_storage.redis.Redis, "aclose")
@@ -117,3 +133,137 @@ async def test_redis_client_without_aclose_is_rejected(monkeypatch):
     for open_storage in (module.async_ordered_storage, module.async_unordered_storage):
         with pytest.raises(RuntimeError, match=r"redis-py 5\.0\.1 or newer"):
             await open_storage(STORAGE_CONFIG_REDIS, name=b"test_storage")
+
+
+@_requires_mongo
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncMongoListStorage", "AsyncMongoSetStorage"],
+)
+async def test_mongo_status_returns_parsed_config_and_keyspace_size(monkeypatch, storage_cls_name):
+    """Async MongoDB storage status() must resolve _config and await size()."""
+    monkeypatch.setenv("DATASKETCH_TEST_MONGO_HOST", "mongo.internal")
+    client = MagicMock()
+    client.close = AsyncMock()
+    collection = client.get_default_database.return_value.get_collection.return_value
+    collection.count_documents = AsyncMock(return_value=7)
+    monkeypatch.setattr(aio_storage.pymongo, "AsyncMongoClient", MagicMock(return_value=client))
+
+    config = {
+        "type": "aiomongo",
+        "mongo": {
+            "host": {"env": "DATASKETCH_TEST_MONGO_HOST", "default": "localhost"},
+            "port": 27017,
+            "db": "lsh_status_db",
+        },
+    }
+    storage_cls = getattr(aio_storage, storage_cls_name)
+    storage = storage_cls(config, name="status_test")
+    try:
+        status = await storage.status()
+    finally:
+        await storage.close()
+
+    assert status == {
+        "host": "mongo.internal",
+        "port": 27017,
+        "db": "lsh_status_db",
+        "keyspace_size": 7,
+    }
+    assert "keyspace_size" not in config["mongo"]
+    assert "keyspace_size" not in storage.mongo_param
+    collection.count_documents.assert_awaited_once_with({})
+
+
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
+)
+async def test_redis_status_returns_parsed_config_and_keyspace_size(monkeypatch, storage_cls_name):
+    """Async Redis storage status() must be awaitable and report awaited keyspace_size."""
+    monkeypatch.setenv("DATASKETCH_TEST_REDIS_HOST", "redis.internal")
+    _events, clients = _patch_redis(monkeypatch)
+    config = {
+        "type": "aioredis",
+        "redis": {
+            "host": {"env": "DATASKETCH_TEST_REDIS_HOST", "default": "localhost"},
+            "port": 6379,
+        },
+    }
+    storage_cls = getattr(aio_storage, storage_cls_name)
+    storage = storage_cls(config, name=b"status_test")
+    clients[0].hlen = AsyncMock(return_value=5)
+    try:
+        status = await storage.status()
+    finally:
+        await storage.close()
+
+    assert status == {
+        "host": "redis.internal",
+        "port": 6379,
+        "keyspace_size": 5,
+    }
+    assert "keyspace_size" not in config["redis"]
+    clients[0].hlen.assert_awaited_once_with(b"status_test")
+
+
+@_requires_mongo
+@pytest.mark.skipif(not DO_TEST_MONGO, reason="DO_TEST_MONGO not set")
+@pytest.mark.parametrize(
+    ("open_storage", "name", "values"),
+    [
+        (aio_storage.async_ordered_storage, "status_live_list", (b"v1", b"v2")),
+        (aio_storage.async_unordered_storage, "status_live_set", (b"v1",)),
+    ],
+)
+async def test_mongo_status_live(open_storage, name, values):
+    """Verify async MongoDB status() against a live MongoDB server."""
+    storage = await open_storage(STORAGE_CONFIG_MONGO, name=name)
+    try:
+        empty_status = await storage.status()
+        assert empty_status["keyspace_size"] == 0
+
+        await storage.insert(b"k1", *values)
+        await storage.insert(b"k2", *values)
+        status = await storage.status()
+        assert status["keyspace_size"] == 2
+        if MONGO_URL:
+            assert status["url"] == MONGO_URL
+        else:
+            assert status["host"] == "localhost"
+            assert status["port"] == 27017
+            assert status["db"] == "lsh_test"
+    finally:
+        await storage._collection.drop()
+        await storage.close()
+
+
+@_requires_redis
+@pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
+@pytest.mark.parametrize(
+    ("open_storage", "name", "values"),
+    [
+        (aio_storage.async_ordered_storage, b"async_storage_status_list", (b"v1", b"v2")),
+        (aio_storage.async_unordered_storage, b"async_storage_status_set", (b"v1",)),
+    ],
+)
+async def test_redis_status_live(open_storage, name, values):
+    """Verify async Redis status() against a live Redis server."""
+    storage = await open_storage(STORAGE_CONFIG_REDIS, name=name)
+    try:
+        await storage._clear()
+        empty_status = await storage.status()
+        assert empty_status["keyspace_size"] == 0
+
+        await storage.insert(b"k1", *values)
+        await storage.insert(b"k2", *values)
+        status = await storage.status()
+        assert status == {
+            "host": "localhost",
+            "port": 6379,
+            "keyspace_size": 2,
+        }
+    finally:
+        await storage._clear()
+        await storage.close()

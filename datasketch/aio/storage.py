@@ -14,7 +14,6 @@ from datasketch.storage import (
     _DEFAULT_BUFFER_SIZE,
     _RANDOM_NAME_LENGTH,
     OrderedStorage,
-    Storage,
     UnorderedStorage,
     _random_name,
 )
@@ -328,7 +327,7 @@ if pymongo is not None:
             return await asyncio.gather(*(self.get(key) for key in keys))
 
         async def status(self):
-            status = self._parse_config(self.config["mongo"])
+            status = self._parse_config(self._config["mongo"])
             status.update({"keyspace_size": await self.size()})
             return status
 
@@ -439,9 +438,9 @@ if redis is not None and RedisStorage is not None:
         async def redis_keys(self):
             return await self._redis.hvals(self._name)  # type: ignore
 
-        def status(self):
+        async def status(self):
             status = self._parse_config(self.config["redis"])
-            status.update(Storage.status(self))
+            status.update({"keyspace_size": await self.size()})
             return status
 
         async def get(self, key):
