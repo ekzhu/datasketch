@@ -460,7 +460,7 @@ does not authenticate the data or limit its size. Use byte keys with
       - Requires migration
       - Requires migration
       - Supported
-    * - Custom class instances
+    * - Custom classes, UUIDs, dates, decimals, enums, named tuples and NumPy scalars
       - Rejected
       - Rejected
       - Rejected
@@ -468,6 +468,18 @@ does not authenticate the data or limit its size. Use byte keys with
 Every member of a tuple or frozenset must also be supported by the
 stored protocol. Older encodings of bytes and frozensets require global
 construction opcodes that the loader rejects.
+
+Convert unsupported keys to stable built-in values before indexing. For
+example, use ``int(key)`` for ``np.int64``, ``str(key)`` for ``uuid.UUID`` or
+``decimal.Decimal``, and ``key.isoformat()`` for ``datetime.date``. For enums,
+use a stable name. Convert named tuples to plain tuples and check each
+member, including nested values such as ``("doc", np.int64(3))``. Make
+sure distinct keys still have distinct identifiers after conversion.
+
+**Rebuild affected indexes before upgrading.** One unsupported stored key
+makes every query that reaches its bucket raise ``pickle.UnpicklingError``,
+even when the other matches are readable. You cannot use ``remove()`` with
+the original unsupported value because the key must pass validation first.
 
 New inserts use Python's default pickle protocol. Lookups and deletions
 use the serialized bytes, so a readable key written with a different

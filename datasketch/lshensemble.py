@@ -7,6 +7,7 @@ from typing import Optional
 
 import numpy as np
 
+from datasketch.key_serialization import dumps_key
 from datasketch.lsh import MinHashLSH, integrate
 from datasketch.lshensemble_partition import optimal_partitions
 from datasketch.minhash import MinHash, _check_scheme_consistency
@@ -219,8 +220,8 @@ class MinHashLSHEnsemble:
                 a set size is not positive, a MinHash has the wrong length,
                 MinHashes have mixed permutation schemes, or a key appears
                 more than once.
-            TypeError: If non-dict storage is configured with
-                ``prepickle=False`` and a key is not ``bytes``.
+            TypeError: If a key is unsupported with ``prepickle=True``, or
+                non-dict storage requires byte keys and a key is not ``bytes``.
 
         """
         if not self.is_empty():
@@ -239,13 +240,17 @@ class MinHashLSHEnsemble:
         # Check keys, lengths, and permutation schemes across all entries
         # before writing partitions: sets of different sizes go to different
         # partitions, which cannot see each other's keys or schemes.
-        require_bytes_keys = getattr(next(iter(self.indexes[0].values())), "_require_bytes_keys", False)
+        first_index = next(iter(self.indexes[0].values()))
+        require_bytes_keys = getattr(first_index, "_require_bytes_keys", False)
+        prepickle = getattr(first_index, "prepickle", False)
         keys = set()
         scheme = None
         for key, minhash, _ in entries:
             if len(minhash) != self.h:
                 raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
             scheme = _check_scheme_consistency(scheme, minhash)
+            if prepickle:
+                dumps_key(key)
             if require_bytes_keys and not isinstance(key, bytes):
                 raise TypeError(
                     f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "

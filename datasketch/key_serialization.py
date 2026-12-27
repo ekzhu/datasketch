@@ -74,12 +74,15 @@ def dumps_key(key: Hashable) -> bytes:
     """Serialize a key and ensure the restricted loader can read it back."""
     if not _is_hashable(key):
         raise TypeError("LSH keys must be hashable")
-    payload = pickle.dumps(key)
     try:
+        payload = pickle.dumps(key)
         loads_key(payload)
-    except pickle.UnpicklingError as error:
+    except (pickle.PickleError, AttributeError, TypeError) as error:
+        if type(key) in (tuple, frozenset):
+            detail = f"the {type(key).__name__} contains an unsupported member"
+        else:
+            detail = f"unsupported key type {type(key).__name__!r}"
         raise TypeError(
-            "prepickle=True supports keys made from primitive built-in types only; "
-            f"custom type {type(key).__name__!r} cannot be stored safely"
+            f"prepickle=True supports keys made from primitive built-in types only; {detail}"
         ) from error
     return payload
