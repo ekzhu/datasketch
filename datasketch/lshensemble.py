@@ -85,6 +85,7 @@ class MinHashLSHEnsemble:
             `basename` is an optional property whose value will be used as the prefix to
             stored keys. If this is not set, a random string will be generated instead. If you
             set this, you will be responsible for ensuring there are no key collisions.
+            MongoDB storage is not supported.
             Cassandra limits table names to 48 characters. With Cassandra storage, the table
             names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the
             partition and `r`, so a `basename` can have any length.
@@ -131,12 +132,14 @@ class MinHashLSHEnsemble:
             raise ValueError("Weight must be in [0.0, 1.0]")
         if sum(weights) != 1.0:
             raise ValueError("Weights must sum to 1.0")
+        storage_config = storage_config if storage_config else {"type": "dict"}
+        if storage_config["type"] == "mongo":
+            raise ValueError("MinHashLSHEnsemble does not support MongoDB storage")
         self.threshold = threshold
         self.h = num_perm
         self.m = m
         rs = self._init_optimal_params(weights)
         # Initialize multiple LSH indexes for each partition
-        storage_config = storage_config if storage_config else {"type": "dict"}
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self.indexes = [
             dict(
