@@ -274,14 +274,16 @@ def test_query_rejects_nonpositive_sizes(size, populated):
         list(lsh.query(minhash, size))
 
 
-def test_cassandra_basenames_are_unique_and_valid_in_table_names():
+def test_cassandra_table_names_are_unique_and_valid():
     config = {"type": "cassandra", "cassandra": {}}
     with patch("datasketch.lshensemble.MinHashLSH") as lsh:
-        for basename in (b"sets_1", b"sets_2"):
+        for basename in (b"a", b"sets_1", b"sets_2", b"x" * 100, b"x" * 101):
             MinHashLSHEnsemble(num_part=3, storage_config={**config, "basename": basename})
     names = [call.kwargs["storage_config"]["basename"] for call in lsh.call_args_list]
     # No underscores: CassandraClient drops the text between the first two of them.
     assert all(re.fullmatch(rb"[a-z0-9]+", name) for name in names)
+    # Cassandra limits table names to 48 characters.
+    assert {len(b"lsh_" + name + b"_bucket_ffff") for name in names} == {48}
     assert len(set(names)) == len(names)
 
 

@@ -1,4 +1,4 @@
-import binascii
+import hashlib
 import logging
 import struct
 from collections import Counter, deque
@@ -85,6 +85,9 @@ class MinHashLSHEnsemble:
             `basename` is an optional property whose value will be used as the prefix to
             stored keys. If this is not set, a random string will be generated instead. If you
             set this, you will be responsible for ensuring there are no key collisions.
+            Cassandra limits table names to 48 characters. With Cassandra storage, the table
+            names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the
+            partition and `r`, so a `basename` can have any length.
         prepickle (Optional[bool]): If True, all keys are pickled to bytes before
             insertion. If None, a default value is chosen based on the
             `storage_config`.
@@ -185,8 +188,10 @@ class MinHashLSHEnsemble:
     def _get_storage_config(self, basename, base_config, partition, r):
         config = dict(base_config)
         if base_config["type"] == "cassandra":
-            # The basename becomes part of table names, which allow only letters, digits and underscores
-            config["basename"] = binascii.hexlify(struct.pack(">HH", partition, r) + basename)
+            # Table names allow 48 letters, digits and underscores. The longest name here has
+            # 48 characters: "lsh_", 32 digits of the digest, "_bucket_" and 4 digits.
+            digest = hashlib.sha256(struct.pack(">HH", partition, r) + basename).hexdigest()
+            config["basename"] = digest[:32].encode("ascii")
         else:
             config["basename"] = b"-".join([basename, struct.pack(">H", partition), struct.pack(">H", r)])
         return config
