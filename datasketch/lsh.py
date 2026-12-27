@@ -381,6 +381,10 @@ class MinHashLSH:
         """
         return MinHashLSHDeletionSession(self, buffer_size=buffer_size)
 
+    def _check_redis_key(self, key: Hashable) -> None:
+        if self._require_bytes_keys and not key and getattr(self.keys, "config", {}).get("type") == "redis":
+            raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
+
     def _insert(
         self,
         key: Hashable,
@@ -395,8 +399,7 @@ class MinHashLSH:
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
                 "Either pass bytes keys or use prepickle=True for automatic serialization."
             )
-        if self._require_bytes_keys and not key and getattr(self.keys, "config", {}).get("type") == "redis":
-            raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
+        self._check_redis_key(key)
         self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self.prepickle:
             key = pickle.dumps(key)

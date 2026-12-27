@@ -202,6 +202,8 @@ class MinHashLSHEnsemble:
     def index(self, entries: Iterable[tuple[Hashable, MinHash, int]]) -> None:
         """Index all sets given their keys, MinHashes, and sizes.
         It can be called only once after the index is created.
+        With Redis and ``prepickle=False``, an empty byte key raises
+        ``ValueError`` before any partition is written.
 
         Args:
             entries (Iterable[tuple[Hashable, MinHash, int]]): An iterable of
@@ -213,8 +215,8 @@ class MinHashLSHEnsemble:
         Raises:
             ValueError: If the index is not empty, ``entries`` is empty,
                 a set size is not positive, a MinHash has the wrong length,
-                MinHashes have mixed permutation schemes, a key appears
-                more than once, or a raw Redis key is empty.
+                MinHashes have mixed permutation schemes, or a key appears
+                more than once.
             TypeError: If non-dict storage is configured with
                 ``prepickle=False`` and a key is not ``bytes``.
 
@@ -237,7 +239,6 @@ class MinHashLSHEnsemble:
         # partitions, which cannot see each other's keys or schemes.
         first_index = next(iter(self.indexes[0].values()))
         require_bytes_keys = getattr(first_index, "_require_bytes_keys", False)
-        raw_redis = require_bytes_keys and getattr(first_index.keys, "config", {}).get("type") == "redis"
         keys = set()
         scheme = None
         for key, minhash, _ in entries:
@@ -249,8 +250,8 @@ class MinHashLSHEnsemble:
                     f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
                     "Either pass bytes keys or use prepickle=True for automatic serialization."
                 )
-            if raw_redis and not key:
-                raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
+            if require_bytes_keys and not key:
+                first_index._check_redis_key(key)
             if key in keys:
                 raise ValueError("The given key already exists")
             keys.add(key)
