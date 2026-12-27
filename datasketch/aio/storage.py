@@ -28,6 +28,25 @@ except ImportError:
 ABC = ABCMeta("ABC", (object,), {})
 
 _MIN_PYMONGO_VERSION = (4, 13)
+_MONGO_STATUS_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "db",
+        "replica_set",
+        "collection_prefix",
+        "collection_name",
+    }
+)
+_REDIS_STATUS_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "db",
+        "unix_socket_path",
+        "ssl",
+    }
+)
 
 
 def _supports_pymongo_async(pymongo_mod) -> bool:
@@ -327,7 +346,9 @@ if pymongo is not None:
             return await asyncio.gather(*(self.get(key) for key in keys))
 
         async def status(self):
-            status = self._parse_config(self._config["mongo"])
+            status = self._parse_config(
+                {key: value for key, value in self._config["mongo"].items() if key in _MONGO_STATUS_FIELDS}
+            )
             status.update({"keyspace_size": await self.size()})
             return status
 
@@ -439,7 +460,9 @@ if redis is not None and RedisStorage is not None:
             return await self._redis.hvals(self._name)  # type: ignore
 
         async def status(self):
-            status = self._parse_config(self.config["redis"])
+            status = self._parse_config(
+                {key: value for key, value in self.config["redis"].items() if key in _REDIS_STATUS_FIELDS}
+            )
             status.update({"keyspace_size": await self.size()})
             return status
 

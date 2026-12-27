@@ -175,6 +175,83 @@ async def test_mongo_status_returns_parsed_config_and_keyspace_size(monkeypatch,
     collection.count_documents.assert_awaited_once_with({})
 
 
+@_requires_mongo
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncMongoListStorage", "AsyncMongoSetStorage"],
+)
+async def test_mongo_status_omits_credentials_and_uri(monkeypatch, storage_cls_name):
+    """Async MongoDB status() must return only safe fields and never expose credentials or URIs."""
+    monkeypatch.setenv("DATASKETCH_TEST_MONGO_HOST", "mongo.internal")
+    monkeypatch.setenv("DATASKETCH_TEST_MONGO_PASSWORD", "env-mongo-secret")
+    monkeypatch.setenv("DATASKETCH_TEST_MONGO_URL", "mongodb://alice:uri-secret@mongo.internal:27017/lsh_db")
+    client = MagicMock()
+    client.close = AsyncMock()
+    collection = client.get_default_database.return_value.get_collection.return_value
+    collection.count_documents = AsyncMock(return_value=7)
+    monkeypatch.setattr(aio_storage.pymongo, "AsyncMongoClient", MagicMock(return_value=client))
+
+    storage_cls = getattr(aio_storage, storage_cls_name)
+
+    host_config = {
+        "type": "aiomongo",
+        "mongo": {
+            "host": {"env": "DATASKETCH_TEST_MONGO_HOST", "default": "localhost"},
+            "port": 27017,
+            "db": "lsh_status_db",
+            "collection_prefix": "app_",
+            "username": "alice",
+            "password": {"env": "DATASKETCH_TEST_MONGO_PASSWORD", "default": "fallback-secret"},
+            "args": {"tlsCertificateKeyFilePassword": "key-secret", "password": "arg-secret"},
+        },
+    }
+    storage = storage_cls(host_config, name="status_creds")
+    try:
+        status = await storage.status()
+    finally:
+        await storage.close()
+
+    assert status == {
+        "host": "mongo.internal",
+        "port": 27017,
+        "db": "lsh_status_db",
+        "collection_prefix": "app_",
+        "keyspace_size": 7,
+    }
+    for secret in ("alice", "env-mongo-secret", "fallback-secret", "key-secret", "arg-secret"):
+        assert secret not in repr(status)
+
+    uri_configs = [
+        {
+            "type": "aiomongo",
+            "mongo": {
+                "url": "mongodb://bob:literal-uri-secret@mongo.internal:27017/lsh_db?authSource=admin",
+                "password": "literal-mongo-secret",
+            },
+        },
+        {
+            "type": "aiomongo",
+            "mongo": {
+                "url": {"env": "DATASKETCH_TEST_MONGO_URL", "default": "mongodb://localhost:27017/lsh_db"},
+                "db": "lsh_db",
+            },
+        },
+    ]
+    for uri_config, expected in zip(
+        uri_configs,
+        [{"keyspace_size": 7}, {"db": "lsh_db", "keyspace_size": 7}],
+    ):
+        uri_storage = storage_cls(uri_config, name="status_uri")
+        try:
+            uri_status = await uri_storage.status()
+        finally:
+            await uri_storage.close()
+        assert uri_status == expected
+        assert "url" not in uri_status
+        for secret in ("bob", "alice", "literal-uri-secret", "literal-mongo-secret", "uri-secret"):
+            assert secret not in repr(uri_status)
+
+
 @_requires_redis
 @pytest.mark.parametrize(
     "storage_cls_name",
@@ -208,6 +285,61 @@ async def test_redis_status_returns_parsed_config_and_keyspace_size(monkeypatch,
     clients[0].hlen.assert_awaited_once_with(b"status_test")
 
 
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
+)
+async def test_redis_status_omits_credentials(monkeypatch, storage_cls_name):
+    """Async Redis status() must return only safe fields and never expose passwords or secrets."""
+    monkeypatch.setenv("DATASKETCH_TEST_REDIS_HOST", "redis.internal")
+    monkeypatch.setenv("DATASKETCH_TEST_REDIS_PASSWORD", "env-redis-secret")
+    _events, clients = _patch_redis(monkeypatch)
+    storage_cls = getattr(aio_storage, storage_cls_name)
+
+    configs = [
+        {
+            "type": "aioredis",
+            "redis": {
+                "host": {"env": "DATASKETCH_TEST_REDIS_HOST", "default": "localhost"},
+                "port": 6379,
+                "db": 2,
+                "ssl": True,
+                "username": "redis-user",
+                "password": {"env": "DATASKETCH_TEST_REDIS_PASSWORD", "default": "fallback-secret"},
+                "ssl_password": "tls-key-secret",
+            },
+        },
+        {
+            "type": "aioredis",
+            "redis": {
+                "host": "redis.internal",
+                "port": 6379,
+                "db": 2,
+                "ssl": True,
+                "password": "literal-redis-secret",
+            },
+        },
+    ]
+    for idx, config in enumerate(configs):
+        storage = storage_cls(config, name=b"status_creds")
+        clients[idx].hlen = AsyncMock(return_value=5)
+        try:
+            status = await storage.status()
+        finally:
+            await storage.close()
+
+        assert status == {
+            "host": "redis.internal",
+            "port": 6379,
+            "db": 2,
+            "ssl": True,
+            "keyspace_size": 5,
+        }
+        for secret in ("redis-user", "env-redis-secret", "fallback-secret", "tls-key-secret", "literal-redis-secret"):
+            assert secret not in repr(status)
+
+
 @_requires_mongo
 @pytest.mark.skipif(not DO_TEST_MONGO, reason="DO_TEST_MONGO not set")
 @pytest.mark.parametrize(
@@ -229,7 +361,7 @@ async def test_mongo_status_live(open_storage, name, values):
         status = await storage.status()
         assert status["keyspace_size"] == 2
         if MONGO_URL:
-            assert status["url"] == MONGO_URL
+            assert "url" not in status
         else:
             assert status["host"] == "localhost"
             assert status["port"] == 27017
