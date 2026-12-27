@@ -102,6 +102,43 @@ def test_update_failing_at_any_distance_call_leaves_index_unchanged(key, reverse
 
 
 @pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("key, soft_deleted", [(0, False), (1, False), (1, True)])
+def test_failed_hard_remove_preserves_index(key, soft_deleted, reversed_edges):
+    fail_at = None
+    calls = 0
+
+    def flaky_distance(x, y):
+        nonlocal calls
+        if calls == fail_at:
+            raise RuntimeError("distance failure during removal")
+        calls += 1
+        return l2_distance(x, y)
+
+    index = HNSW(flaky_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    for i, level in enumerate([2, 1, 0, 0]):
+        index.insert(i, np.array([float(i)]), level=level)
+    if soft_deleted:
+        index.remove(key)
+    before = index.copy()
+    expected = before.copy()
+    calls = 0
+    expected.remove(key, hard=True)
+    assert calls > 0
+
+    # Fail at each distance call, including after some neighbors have already been repaired.
+    for step in range(calls):
+        fail_at = step
+        calls = 0
+        with pytest.raises(RuntimeError, match="distance failure during removal"):
+            index.remove(key, hard=True)
+        assert index == before
+
+    fail_at = None
+    index.remove(key, hard=True)
+    assert index == expected
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
 @pytest.mark.parametrize("initial_state", ["empty", "populated", "cleared"])
 def test_copy_preserves_reversed_edges_when_inserting(reversed_edges, initial_state):
     original = HNSW(l2_distance, reversed_edges=reversed_edges, seed=42)
