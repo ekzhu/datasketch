@@ -106,11 +106,16 @@ class TestLeanMinHash(unittest.TestCase):
         lm1.serialize(buf)
 
         m2 = MinHash(2, 1, hashfunc=fake_hash_func)
+        m2.update(123)
         lm2 = LeanMinHash(m2)
         size = lm1.bytesize()
         buf = bytearray(size * 2)
-        lm1.serialize(buf)
-        lm2.serialize(buf[size:])
+        # Slicing the bytearray itself would serialize into a copy.
+        view = memoryview(buf)
+        lm1.serialize(view)
+        lm2.serialize(view[size:])
+        self.assertEqual(LeanMinHash.deserialize(buf), lm1)
+        self.assertEqual(LeanMinHash.deserialize(buf[size:]), lm2)
 
     def test_deserialize(self):
         m1 = MinHash(10, 1, hashfunc=fake_hash_func)
