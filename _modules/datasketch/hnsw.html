@@ -817,6 +817,10 @@
         <span class="n">entry_point_dist</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_distance_func</span><span class="p">(</span><span class="n">new_point</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">entry_point</span><span class="p">]</span><span class="o">.</span><span class="n">point</span><span class="p">)</span>
         <span class="n">entry_points</span> <span class="o">=</span> <span class="p">[(</span><span class="o">-</span><span class="n">entry_point_dist</span><span class="p">,</span> <span class="n">entry_point</span><span class="p">)]</span>
         <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="nb">reversed</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="p">):</span>
+            <span class="c1"># A singleton layer has no links to repair during removal. Reassigning</span>
+            <span class="c1"># its empty adjacency would create a reverse-edge entry on rollback.</span>
+            <span class="k">if</span> <span class="n">key_to_delete</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">layer</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+                <span class="k">continue</span>
             <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">layer</span><span class="p">:</span>
                 <span class="c1"># Greedy search for the closest neighbor from the highest layer down.</span>
                 <span class="n">entry_point</span><span class="p">,</span> <span class="n">entry_point_dist</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_search_ef1</span><span class="p">(</span>
@@ -1159,6 +1163,8 @@
 <span class="sd">        """</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span> <span class="ow">or</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">KeyError</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
+        <span class="n">old_entry_point</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_entry_point</span>
+        <span class="n">removed_layers</span> <span class="o">=</span> <span class="p">[]</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_entry_point</span> <span class="o">==</span> <span class="n">key</span><span class="p">:</span>
             <span class="c1"># If the point is the entry point, we re-assign the entry point</span>
             <span class="c1"># to the next point in the highest layer besides the point to be</span>
@@ -1172,7 +1178,7 @@
                 <span class="k">if</span> <span class="n">new_entry_point</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
                     <span class="k">break</span>
                 <span class="c1"># As the layer is going to be empty after deletion, we remove it.</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="o">.</span><span class="n">pop</span><span class="p">()</span>
+                <span class="n">removed_layers</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="o">.</span><span class="n">pop</span><span class="p">())</span>
             <span class="k">if</span> <span class="n">new_entry_point</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
                 <span class="c1"># If the point to be deleted is the only point in the index,</span>
                 <span class="c1"># we clear the index.</span>
@@ -1183,9 +1189,8 @@
         <span class="k">if</span> <span class="n">ef</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
             <span class="n">ef</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_ef_construction</span>
 
-        <span class="c1"># Soft remove.</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="o">.</span><span class="n">is_deleted</span> <span class="o">=</span> <span class="kc">True</span>
         <span class="k">if</span> <span class="ow">not</span> <span class="n">hard</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="o">.</span><span class="n">is_deleted</span> <span class="o">=</span> <span class="kc">True</span>
             <span class="k">return</span>
 
         <span class="c1"># Hard remove.</span>
@@ -1195,14 +1200,21 @@
             <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">layer</span><span class="p">:</span>
                 <span class="k">break</span>
             <span class="n">keys_to_update</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">layer</span><span class="o">.</span><span class="n">get_reverse_edges</span><span class="p">(</span><span class="n">key</span><span class="p">))</span>
-        <span class="c1"># Re-assign edges for these points.</span>
-        <span class="k">for</span> <span class="n">key_to_update</span> <span class="ow">in</span> <span class="n">keys_to_update</span><span class="p">:</span>
-            <span class="bp">self</span><span class="o">.</span><span class="n">_repair_connections</span><span class="p">(</span>
-                <span class="n">key_to_update</span><span class="p">,</span>
-                <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">key_to_update</span><span class="p">]</span><span class="o">.</span><span class="n">point</span><span class="p">,</span>
-                <span class="n">ef</span><span class="p">,</span>
-                <span class="n">key_to_delete</span><span class="o">=</span><span class="n">key</span><span class="p">,</span>
-            <span class="p">)</span>
+        <span class="c1"># Repairs see earlier repairs. Keep only the outgoing edges they can replace.</span>
+        <span class="n">saved_edges</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">neighbor</span> <span class="ow">in</span> <span class="n">keys_to_update</span><span class="p">:</span>
+                <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="p">:</span>
+                    <span class="k">if</span> <span class="n">neighbor</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">layer</span> <span class="ow">or</span> <span class="nb">len</span><span class="p">(</span><span class="n">layer</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span><span class="p">:</span>
+                        <span class="k">break</span>
+                    <span class="n">saved_edges</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">layer</span><span class="p">,</span> <span class="n">neighbor</span><span class="p">,</span> <span class="n">layer</span><span class="p">[</span><span class="n">neighbor</span><span class="p">]))</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_repair_connections</span><span class="p">(</span><span class="n">neighbor</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">neighbor</span><span class="p">]</span><span class="o">.</span><span class="n">point</span><span class="p">,</span> <span class="n">ef</span><span class="p">,</span> <span class="n">key_to_delete</span><span class="o">=</span><span class="n">key</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">BaseException</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">layer</span><span class="p">,</span> <span class="n">neighbor</span><span class="p">,</span> <span class="n">edges</span> <span class="ow">in</span> <span class="n">saved_edges</span><span class="p">:</span>
+                <span class="n">layer</span><span class="p">[</span><span class="n">neighbor</span><span class="p">]</span> <span class="o">=</span> <span class="n">edges</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="o">.</span><span class="n">extend</span><span class="p">(</span><span class="nb">reversed</span><span class="p">(</span><span class="n">removed_layers</span><span class="p">))</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_entry_point</span> <span class="o">=</span> <span class="n">old_entry_point</span>
+            <span class="k">raise</span>
         <span class="c1"># Remove the point to be deleted from the graph.</span>
         <span class="k">for</span> <span class="n">layer</span> <span class="ow">in</span> <span class="bp">self</span><span class="o">.</span><span class="n">_graphs</span><span class="p">:</span>
             <span class="k">if</span> <span class="n">key</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">layer</span><span class="p">:</span>
