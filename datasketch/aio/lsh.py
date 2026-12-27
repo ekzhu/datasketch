@@ -14,7 +14,6 @@ from datasketch.aio.storage import (
     async_ordered_storage,
     async_unordered_storage,
 )
-from datasketch.key_serialization import dumps_key, loads_key
 from datasketch.lsh import _optimal_param
 from datasketch.minhash import _check_scheme_consistency
 from datasketch.storage import (
@@ -24,6 +23,8 @@ from datasketch.storage import (
     _random_name,
     unordered_storage,
 )
+
+from ..key_serialization import dumps_key, loads_key
 
 
 async def _gather_or_cancel(coros):

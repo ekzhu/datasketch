@@ -7,11 +7,12 @@ from typing import Optional
 
 import numpy as np
 
-from datasketch.key_serialization import dumps_key
 from datasketch.lsh import MinHashLSH, integrate
 from datasketch.lshensemble_partition import optimal_partitions
 from datasketch.minhash import MinHash, _check_scheme_consistency
 from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
+
+from .key_serialization import dumps_key
 
 logger = logging.getLogger(__name__)
 
@@ -242,9 +243,9 @@ class MinHashLSHEnsemble:
         # partitions, which cannot see each other's keys or schemes.
         first_index = next(iter(self.indexes[0].values()))
         require_bytes_keys = getattr(first_index, "_require_bytes_keys", False)
-        prepickle = getattr(first_index, "prepickle", False)
         keys = set()
         scheme = None
+        prepickle = getattr(first_index, "prepickle", False)
         for key, minhash, _ in entries:
             if len(minhash) != self.h:
                 raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
