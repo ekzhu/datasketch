@@ -213,8 +213,8 @@ class MinHashLSHEnsemble:
         Raises:
             ValueError: If the index is not empty, ``entries`` is empty,
                 a set size is not positive, a MinHash has the wrong length,
-                MinHashes have mixed permutation schemes, or a key appears
-                more than once.
+                MinHashes have mixed permutation schemes, a key appears
+                more than once, or a raw Redis key is empty.
             TypeError: If non-dict storage is configured with
                 ``prepickle=False`` and a key is not ``bytes``.
 
@@ -235,7 +235,9 @@ class MinHashLSHEnsemble:
         # Check keys, lengths, and permutation schemes across all entries
         # before writing partitions: sets of different sizes go to different
         # partitions, which cannot see each other's keys or schemes.
-        require_bytes_keys = getattr(next(iter(self.indexes[0].values())), "_require_bytes_keys", False)
+        first_index = next(iter(self.indexes[0].values()))
+        require_bytes_keys = getattr(first_index, "_require_bytes_keys", False)
+        raw_redis = require_bytes_keys and getattr(first_index.keys, "config", {}).get("type") == "redis"
         keys = set()
         scheme = None
         for key, minhash, _ in entries:
@@ -247,6 +249,8 @@ class MinHashLSHEnsemble:
                     f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
                     "Either pass bytes keys or use prepickle=True for automatic serialization."
                 )
+            if raw_redis and not key:
+                raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
             if key in keys:
                 raise ValueError("The given key already exists")
             keys.add(key)

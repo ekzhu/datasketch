@@ -214,6 +214,36 @@ def test_index_rejects_non_bytes_keys_without_mutating_non_dict_index(container,
         assert b"good" in list(lsh.query(m1, sizes[0]))
 
 
+@pytest.mark.parametrize("container", [list, iter])
+@pytest.mark.parametrize("size", [1, 100])
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_empty_raw_redis_key_leaves_ensemble_reusable(container, size, empty_first):
+    sketch = MinHash(16)
+    sketch.update(b"apple")
+    entries = [(b"first", sketch, 1), (b"", sketch, size)]
+    if empty_first:
+        entries.reverse()
+    with patch("redis.Redis", fake_redis):
+        index = MinHashLSHEnsemble(
+            num_perm=16, num_part=2, m=2, storage_config={"type": "redis", "redis": {}}, prepickle=False
+        )
+        with pytest.raises(ValueError, match="nonempty bytes"):
+            index.index(container(entries))
+        assert index.is_empty()
+        assert all(bound is None for bound in index.lowers + index.uppers)
+        index.index([(b"first", sketch, 1), (b"\x00", sketch, size)])
+        assert b"first" in index
+        assert b"\x00" in index
+
+
+@pytest.mark.parametrize("config, prepickle", [({"type": "redis", "redis": {}}, True), ({"type": "dict"}, False)])
+def test_empty_key_allowed_outside_raw_redis(config, prepickle):
+    with patch("redis.Redis", fake_redis):
+        index = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, storage_config=config, prepickle=prepickle)
+        index.index([(b"", MinHash(16), 1)])
+        assert b"" in index
+
+
 def test_index_allows_non_bytes_keys_for_dict_with_prepickle_false():
     m = MinHash(num_perm=16)
     m.update(b"apple")
