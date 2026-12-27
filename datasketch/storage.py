@@ -995,6 +995,10 @@ if pymongo is not None:
                 for key, val in batch:
                     _remove_list_val(self._collection, key, val)
 
+    def _copy_settings(settings):
+        """Copy nested dicts. Other values, such as event listeners, are shared because some cannot be copied."""
+        return {key: _copy_settings(value) if isinstance(value, dict) else value for key, value in settings.items()}
+
     class MongoStorage:
         """Base class for synchronous MongoDB-based storage containers.
 
@@ -1019,7 +1023,8 @@ if pymongo is not None:
         def __init__(self, config, name=None):
             if config["type"] != "mongo":
                 raise ValueError(f"Storage type <{config['type']}> not supported")
-            self._config = config
+            # Pickling stores these settings, so later changes by the caller must not reach them.
+            self._config = _copy_settings(config)
             self._mongo_param = self._parse_config(self._config["mongo"])
 
             if name is None:

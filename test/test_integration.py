@@ -509,6 +509,32 @@ def test_minhash_lsh_mongo_layout_and_workflows(monkeypatch):
 
 
 @pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_minhash_lsh_mongo_pickle_after_config_change(monkeypatch):
+    server = _FakeMongoServer()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+
+    config = {
+        "type": "mongo",
+        "basename": b"idx",
+        "mongo": {"host": "localhost", "port": 27017, "db": "lsh_db", "args": {"tz_aware": False}},
+    }
+    m1, m2 = MinHash(8), MinHash(8)
+    m1.update(b"alpha")
+    m2.update(b"beta")
+    lsh = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    lsh.insert(b"k1", m1)
+    config["mongo"]["collection_name"] = "other"
+    config["mongo"]["args"]["tz_aware"] = True
+
+    restored = pickle.loads(pickle.dumps(lsh))
+    assert restored.query(m1) == [b"k1"]
+    assert server.clients[-1].kwargs["tz_aware"] is False
+    restored.insert(b"k2", m2)
+    assert restored.count() == 2
+    assert set(server.databases["lsh_db"]) == {"lsh_idx_keys", "lsh_idx_bucket_0", "lsh_idx_bucket_1"}
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
 def test_minhash_lsh_mongo_closes_clients(monkeypatch):
     server = _FakeMongoServer()
     monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
