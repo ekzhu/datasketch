@@ -8,6 +8,7 @@ from typing import Optional
 import numpy as np
 from scipy.integrate import quad as integrate
 
+from datasketch.hashfunc import sha1_hash64
 from datasketch.minhash import MinHash, _check_scheme_consistency
 
 try:
@@ -16,8 +17,6 @@ except ImportError:
     pybloomfilter = None
 
 logger = logging.getLogger(__name__)
-
-_mersenne_prime = np.uint64((1 << 61) - 1)
 
 
 def _false_positive_probability(threshold, b, r):
@@ -94,13 +93,7 @@ if pybloomfilter is not None:
                 )
 
         def _band_hash(self, hashvalues) -> int:
-            # https://en.wikipedia.org/wiki/Universal_hashing#Hashing_vectors
-            # as the hashvalues are the result of a universal hashing function,
-            # their sum is also a universal hash function.
-            # Sum in uint64 regardless of the MinHash scheme's value width so
-            # the result is deterministic across numpy versions and schemes.
-            x = np.sum(np.asarray(hashvalues, dtype=np.uint64), dtype=np.uint64)
-            return int(x % _mersenne_prime)
+            return sha1_hash64(np.asarray(hashvalues, dtype="<u8").tobytes())
 
         def insert(self, hashvalues: list[int]) -> None:
             """Takes as input the indices for a single band and inserts them into the corresponding bit arrays.

@@ -56,6 +56,20 @@ class TestBloomTable(unittest.TestCase):
         self.assertFalse(b.query(np.array([2, 3, 30], dtype=np.uint32)))
         self.assertRaises(RuntimeError, b.query, [2, 2])
 
+    def test_query_distinguishes_bands_with_equal_sums(self):
+        b = BloomTable(10, 1e-9, band_size=2)
+        b.insert(np.array([1, 4], dtype=np.uint32))
+        self.assertTrue(b.query(np.array([1, 4], dtype=np.uint32)))
+        self.assertFalse(b.query(np.array([2, 3], dtype=np.uint32)))
+        self.assertFalse(b.query(np.array([4, 1], dtype=np.uint32)))
+
+    def test_band_hash_is_independent_of_dtype(self):
+        b = BloomTable(10, 0.01, band_size=3)
+        self.assertEqual(
+            b._band_hash(np.array([2, 3, 31], dtype=np.uint32)),
+            b._band_hash(np.array([2, 3, 31], dtype=np.uint64)),
+        )
+
     def test_save(self):
         fname = "/tmp/bloomfilter.bf"  # noqa: S108
         if os.path.exists(fname):

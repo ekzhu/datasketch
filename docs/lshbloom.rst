@@ -97,3 +97,6 @@ The effective false positive and false negative rates for LSHBloom are then:
 
 So LSHBloom will slightly increase the false positive rate and slightly decrease the false negative rate,
 depending on the value of p.
+
+Each band is hashed with SHA1 before it enters the Bloom filter. Filters saved to ``save_dir``
+by earlier versions, which hashed a band as the sum of its values, must be rebuilt.
