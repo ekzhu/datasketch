@@ -257,6 +257,9 @@ class AsyncMinHashLSH:
 
         Duplicate checks include keys submitted in this session. The session
         keeps their serialized keys in memory until it flushes on close.
+        If all writes fail, the session releases that attempt's reservation.
+        Partial writes and cancellation can leave data in a backend. Check
+        the index before retrying after a storage error.
 
         :param int batch_size: the size of chunks to use in insert_session mode (default=10000).
 
@@ -345,15 +348,24 @@ class AsyncMinHashLSH:
         if pending_keys is not None:
             if check_duplication and key in pending_keys:
                 raise ValueError("The given key already exists")
-            pending_keys.add(key)
+            # An unchecked insert can overlap another attempt for the same key.
+            pending_keys[key] = pending_keys.get(key, 0) + 1
 
         fs = chain(
             (self.keys.insert(key, *Hs, buffer=buffer),),
             (hashtable.insert(H, key, buffer=buffer) for H, hashtable in zip(Hs, self.hashtables)),
         )
         if buffer:
-            # Cancelling a flush would drop buffered writes of other keys.
-            await asyncio.gather(*fs)
+            # Let every flush finish. A sibling may have accepted the key even
+            # when the first write failed, and can also be flushing other keys.
+            results = await asyncio.gather(*fs, return_exceptions=True)
+            if pending_keys is not None and all(isinstance(r, Exception) for r in results):
+                pending_keys[key] -= 1
+                if not pending_keys[key]:
+                    del pending_keys[key]
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
         else:
             await _gather_or_cancel(fs)
 
@@ -480,7 +492,7 @@ class AsyncMinHashLSHInsertionSession:
     def __init__(self, lsh: AsyncMinHashLSH, batch_size: int):
         self.lsh = lsh
         self.lsh.batch_size = batch_size
-        self._pending_keys = set()
+        self._pending_keys = {}
 
     async def __aenter__(self):
         return self

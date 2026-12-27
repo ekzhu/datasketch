@@ -538,6 +538,14 @@ Use ``await lsh.count()`` to count stored key records without fetching bucket
 statistics. Two different keys with identical sketches count separately.
 Finish buffered writes before checking the count.
 
+An asynchronous insertion session checks for duplicate keys even before
+the buffer is flushed. It tracks keys until the session closes, including
+keys inserted with ``check_duplication=False``. If every write reports an
+error, the session releases that attempt's reservation. If any write
+succeeds or the operation is cancelled, the key stays reserved until the
+session closes. Writes are not transactional. After a storage error,
+check what reached the backend before retrying.
+
 To build an index over a large number of MinHashes with an asynchronous
 insertion session:
 
