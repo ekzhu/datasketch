@@ -341,21 +341,20 @@ class AsyncMinHashLSH:
         # storage primitive directly so we don't re-pickle through has_key().
         if check_duplication and await self.keys.has_key(key):
             raise ValueError("The given key already exists")
+        # Check before creating any write coroutines. Nothing yields between
+        # this check and the reservation below.
+        if pending_keys is not None and check_duplication and key in pending_keys:
+            raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
-
-        # Check and reserve together after the storage lookup, before yielding
-        # to concurrent inserts. Unchecked writes still count for later checks.
-        if pending_keys is not None:
-            if check_duplication and key in pending_keys:
-                raise ValueError("The given key already exists")
-            # An unchecked insert can overlap another attempt for the same key.
-            pending_keys[key] = pending_keys.get(key, 0) + 1
 
         fs = chain(
             (self.keys.insert(key, *Hs, buffer=buffer),),
             (hashtable.insert(H, key, buffer=buffer) for H, hashtable in zip(Hs, self.hashtables)),
         )
         if buffer:
+            if pending_keys is not None:
+                # Unchecked inserts can overlap another attempt for the same key.
+                pending_keys[key] = pending_keys.get(key, 0) + 1
             # Let every flush finish. A sibling may have accepted the key even
             # when the first write failed, and can also be flushing other keys.
             results = await asyncio.gather(*fs, return_exceptions=True)
