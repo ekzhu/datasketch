@@ -9,6 +9,7 @@ import pytest
 
 import datasketch.storage as storage_module
 from datasketch.lsh import MinHashLSH
+from datasketch.lshensemble import MinHashLSHEnsemble
 from datasketch.minhash import MinHash
 from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
@@ -654,6 +655,18 @@ def test_cassandra_legacy_ordering_and_new_storage_semantics():
     finally:
         for name in names:
             session.execute(storage_module.CassandraClient.QUERY_DROP_TABLE.format("lsh_" + name.decode("ascii")))
+
+
+@pytest.mark.skipif(not DO_TEST_CASSANDRA, reason="DO_TEST_CASSANDRA not set")
+def test_cassandra_ensemble():
+    small, large = MinHash(num_perm=16), MinHash(num_perm=16)
+    small.update(b"a")
+    large.update_batch([b"b", b"c", b"d"])
+    lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, storage_config=STORAGE_CONFIG_CASSANDRA, prepickle=False)
+    lsh.index([(b"small", small, 1), (b"large", large, 3)])
+    assert b"small" in lsh
+    assert list(lsh.query(small, 1)) == [b"small"]
+    assert list(lsh.query(large, 3)) == [b"large"]
 
 
 def _clear_redis_keys(pattern="lsh_test*"):
