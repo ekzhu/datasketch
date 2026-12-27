@@ -42,3 +42,38 @@ def test_optimal_partitions_minimize_expected_false_positives(num_part):
     expected = _brute_force_nfps(num_part, sizes, nfps)
     assert _partition_nfps(partitions, sizes, nfps) == pytest.approx(expected)
     assert total_nfps == pytest.approx(expected)
+
+
+def test_small_distributions_against_dense_planner():
+    sizes = np.array([1, 2, 4, 7, 13])
+    for frequencies in itertools.product([1, 1000], repeat=len(sizes)):
+        counts = np.array(frequencies)
+        nfps = _compute_nfps_real(counts, sizes)
+        for parts in range(2, len(sizes)):
+            actual = optimal_partitions(sizes, counts, parts)
+            baseline, _, _ = _compute_best_partitions(parts, sizes, nfps)
+            assert actual == baseline
+            assert _partition_nfps(actual, sizes, nfps) == pytest.approx(_brute_force_nfps(parts, sizes, nfps))
+
+
+def test_large_products_and_adjacent_sizes():
+    base = 2**62
+    sizes = np.array([base, base + 1, base + 5])
+    counts = np.array([3, 2, 1])
+    assert optimal_partitions(sizes, counts, 2) == [(base, base + 1), (base + 5, base + 5)]
+
+
+def test_planner_does_not_build_dense_costs(monkeypatch):
+    def unexpected(*args):
+        pytest.fail("dense interval matrix requested")
+
+    monkeypatch.setattr("datasketch.lshensemble_partition._compute_nfps_real", unexpected)
+    sizes = np.arange(1, 1025)
+    assert len(optimal_partitions(sizes, np.ones_like(sizes), 4)) == 4
+
+
+def test_rounding_in_multistage_tie():
+    sizes = np.array([1, 3, 5, 11, 14, 15, 24, 26])
+    counts = np.array([2, 5, 5, 5, 3, 3, 5, 7])
+    baseline, _, _ = _compute_best_partitions(5, sizes, _compute_nfps_real(counts, sizes))
+    assert optimal_partitions(sizes, counts, 5) == baseline

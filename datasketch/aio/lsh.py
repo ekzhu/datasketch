@@ -1,13 +1,14 @@
 """Asynchronous MinHash LSH implementation.
 
 This module provides AsyncMinHashLSH for use with async storage backends
-like MongoDB (via motor) and Redis (via redis.asyncio).
+like MongoDB (via PyMongo Async) and Redis (via redis.asyncio).
 """
 
 import asyncio
 import pickle
 from contextlib import AsyncExitStack
-from itertools import chain
+from itertools import chain, islice
+from numbers import Integral
 from typing import Optional
 
 from datasketch.aio.storage import (
@@ -23,6 +24,46 @@ from datasketch.storage import (
     _random_name,
     unordered_storage,
 )
+
+
+async def _gather_or_cancel(coros):
+    """Cancel and drain sibling operations before propagating a failure."""
+    tasks = []
+    try:
+        for coro in coros:
+            tasks.append(asyncio.create_task(coro))
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+
+def _reject_fixed_collection(storage_config):
+    if storage_config["type"] == "aiomongo" and "collection_name" in storage_config.get("mongo", {}):
+        raise ValueError(
+            "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
+            "Use collection_prefix instead."
+        )
+
+
+async def _open_storages(coros):
+    """Close the storages that opened when one of them fails."""
+    tasks = []
+    try:
+        for coro in coros:
+            tasks.append(asyncio.create_task(coro))
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        async with AsyncExitStack() as cleanup:
+            for storage in results:
+                if not isinstance(storage, BaseException):
+                    cleanup.push_async_callback(storage.close)
+        raise
 
 
 class AsyncMinHashLSH:
@@ -63,6 +104,7 @@ class AsyncMinHashLSH:
     ):
         if storage_config is None:
             storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
+        _reject_fixed_collection(storage_config)
         self._storage_config = storage_config.copy()
         self._storage_config["basename"] = self._storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self._basename = self._storage_config["basename"]
@@ -85,6 +127,8 @@ class AsyncMinHashLSH:
         self.h = self._num_perm
         if self._params is not None:
             self.b, self.r = self._params
+            if self.b < 1 or self.r < 1:
+                raise ValueError("The number of bands and rows in params must be positive")
             if self.b * self.r > self._num_perm:
                 raise ValueError("The product of b and r must be less than num_perm")
         else:
@@ -142,6 +186,8 @@ class AsyncMinHashLSH:
 
     @batch_size.setter
     def batch_size(self, value):
+        if not isinstance(value, Integral) or value < 1:
+            raise ValueError("batch_size must be a positive integer")
         if self.keys is not None:
             self.keys.batch_size = value
         else:
@@ -153,6 +199,8 @@ class AsyncMinHashLSH:
         self._batch_size = value
 
     async def _create_storages(self):
+        # The caller can still change the nested settings until here.
+        _reject_fixed_collection(self._storage_config)
         if self._storage_config["type"] == "aioredis":
             name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
             fs = (
@@ -172,9 +220,9 @@ class AsyncMinHashLSH:
                 for i in range(self.b)
             )
 
-        fs = chain(fs, (async_ordered_storage(self._storage_config, name=name_ordered),))
-        storages = await asyncio.gather(*fs)
-        *self.hashtables, self.keys = storages
+        # The key storage comes first, so that its coroutine is always awaited.
+        fs = chain((async_ordered_storage(self._storage_config, name=name_ordered),), fs)
+        self.keys, *self.hashtables = await _open_storages(fs)
 
     async def init_storages(self):
         if self.keys is None:
@@ -221,6 +269,7 @@ class AsyncMinHashLSH:
                 from datasketch.aio import AsyncMinHashLSH
                 from datasketch import MinHash
 
+
                 async def main():
                     storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
                     async with AsyncMinHashLSH(
@@ -230,6 +279,7 @@ class AsyncMinHashLSH:
                             m = MinHash(num_perm=16)
                             m.update(b"data")
                             await session.insert("key", m)
+
 
                 asyncio.run(main())
 
@@ -251,6 +301,7 @@ class AsyncMinHashLSH:
                 from datasketch.aio import AsyncMinHashLSH
                 from datasketch import MinHash
 
+
                 async def main():
                     storage_config = {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}}
                     async with AsyncMinHashLSH(
@@ -264,6 +315,7 @@ class AsyncMinHashLSH:
                         # Delete using session
                         async with lsh.delete_session(batch_size=100) as session:
                             await session.remove("key1")
+
 
                 asyncio.run(main())
 
@@ -299,7 +351,11 @@ class AsyncMinHashLSH:
             (self.keys.insert(key, *Hs, buffer=buffer),),
             (hashtable.insert(H, key, buffer=buffer) for H, hashtable in zip(Hs, self.hashtables)),
         )
-        await asyncio.gather(*fs)
+        if buffer:
+            # Cancelling a flush would drop buffered writes of other keys.
+            await asyncio.gather(*fs)
+        else:
+            await _gather_or_cancel(fs)
 
     async def query(self, minhash):
         """See :class:`datasketch.MinHashLSH`."""
@@ -311,10 +367,24 @@ class AsyncMinHashLSH:
             hashtable.get(self._H(minhash.hashvalues[start:end]))
             for (start, end), hashtable in zip(self.hashranges, self.hashtables)
         )
-        candidates = frozenset(chain.from_iterable(await asyncio.gather(*fs)))
+        candidates = frozenset(chain.from_iterable(await _gather_or_cancel(fs)))
         if self.prepickle:
             return [pickle.loads(key) for key in candidates]
         return list(candidates)
+
+    async def query_many(self, minhashes, batch_size: int = 100):
+        """Return one candidate list per input sketch, in input order.
+
+        At most batch_size queries run concurrently. Each query can issue
+        one request per band. On failure, stop before starting another batch.
+        """
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        results = []
+        sketches = iter(minhashes)
+        while batch := list(islice(sketches, batch_size)):
+            results.extend(await _gather_or_cancel(self.query(m) for m in batch))
+        return results
 
     async def has_key(self, key):
         """See :class:`datasketch.MinHashLSH`."""
@@ -342,6 +412,17 @@ class AsyncMinHashLSH:
 
         await self.keys.remove(key, buffer=buffer)
 
+    async def clear(self) -> None:
+        """Remove this index's buckets and keys so it can be reused.
+
+        Finish write sessions and stop concurrent access first. This operation
+        is not atomic. Retry after a failure before using the index again.
+        """
+        for table in self.hashtables:
+            await table._clear()
+        await self.keys._clear()
+        self._minhash_scheme = None
+
     async def is_empty(self):
         """See :class:`datasketch.MinHashLSH`."""
         for t in self.hashtables:
@@ -368,6 +449,10 @@ class AsyncMinHashLSH:
         if self.prepickle:
             return {pickle.loads(key) for key in candidates}
         return candidates
+
+    async def count(self) -> int:
+        """Return the number of stored key records, excluding pending writes."""
+        return await self.keys.size()
 
     async def get_counts(self):
         """See :class:`datasketch.MinHashLSH`."""
