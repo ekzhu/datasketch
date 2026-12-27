@@ -1,5 +1,6 @@
 import os
 import pickle
+import uuid
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
@@ -30,6 +31,9 @@ else:
         "port": 27017,
         "db": "lsh_sync_test",
     }
+# The cleanup drops only the collections with the prefix of this test run.
+MONGO_PREFIX = f"lsh_test_{uuid.uuid4().hex}_"
+STORAGE_CONFIG_MONGO["mongo"]["collection_prefix"] = MONGO_PREFIX
 
 STORAGE_CONFIG_CASSANDRA = {
     "basename": b"test",
@@ -357,7 +361,7 @@ def test_mongo_list_storage_operations(monkeypatch):
 
     storage.buffer_size = 7
     restored = pickle.loads(pickle.dumps(storage))
-    assert restored.buffer_size == 7
+    assert restored.buffer_size == restored._buffer.buffer_size == 7
     assert restored._collection_name == "lsh_keys"
     storage.close()
     restored.close()
@@ -502,6 +506,56 @@ def test_minhash_lsh_mongo_layout_and_workflows(monkeypatch):
     reopened.clear()
     assert reopened.count() == 0
     assert reopened.is_empty()
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_minhash_lsh_mongo_closes_clients(monkeypatch):
+    server = _FakeMongoServer()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+    config = {
+        "type": "mongo",
+        "basename": b"close_idx",
+        "mongo": {"host": "localhost", "port": 27017, "db": "lsh_db"},
+    }
+
+    # An index with two bands has three clients. close() writes the buffered operations first.
+    lsh = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    lsh.keys.insert(b"k1", b"band", buffer=True)
+    lsh.close()
+    assert [client.closed for client in server.clients] == [1, 1, 1]
+    assert len(server.databases["lsh_db"]["lsh_close_idx_keys"].docs) == 1
+
+    # Every client is closed, even if one storage cannot write its operations.
+    server.clients.clear()
+    lsh = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+    lsh.hashtables[1]._buffer.flush = Mock(side_effect=OSError("flush failed"))
+    with pytest.raises(OSError, match="flush failed"):
+        lsh.close()
+    assert [client.closed for client in server.clients] == [1, 1, 1]
+
+    # The clients that are already open are closed if a later collection fails to open.
+    create_index = _FakeMongoCollection.create_index
+    for failing in (2, 3):
+        server.clients.clear()
+
+        def fail(self, keys, failing=failing):
+            if len(server.clients) == failing:
+                raise RuntimeError("index boom")
+            return create_index(self, keys)
+
+        monkeypatch.setattr(_FakeMongoCollection, "create_index", fail)
+        with pytest.raises(RuntimeError, match="index boom"):
+            MinHashLSH(num_perm=8, params=(2, 4), storage_config=config)
+        assert [client.closed for client in server.clients] == [1] * failing
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_ensemble_rejects_mongo(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", client)
+    with pytest.raises(ValueError, match="does not support MongoDB"):
+        MinHashLSHEnsemble(storage_config={"type": "mongo", "mongo": {"host": "localhost", "port": 27017}})
+    client.assert_not_called()
 
 
 @pytest.mark.skipif(
@@ -688,7 +742,9 @@ def _clear_mongo():
     dsn = MONGO_URL or "mongodb://{host}:{port}".format(**STORAGE_CONFIG_MONGO["mongo"])
     default_db = STORAGE_CONFIG_MONGO["mongo"].get("db", "lsh_sync_test")
     with storage_module.pymongo.MongoClient(dsn) as client:
-        client.drop_database(client.get_default_database(default_db).name)
+        database = client.get_default_database(default_db)
+        for name in database.list_collection_names(filter={"name": {"$regex": f"^{MONGO_PREFIX}"}}):
+            database.drop_collection(name)
 
 
 @pytest.fixture(

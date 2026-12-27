@@ -325,7 +325,9 @@ Synchronous MongoDB Storage
 
 MinHash LSH also supports synchronous MongoDB storage via ``pymongo``. This backend suits environments that do not run an ``asyncio`` event loop. It uses the same collection naming and document layout as the ``aiomongo`` backend, so indexes written by either backend can be reopened by the other.
 
-Install ``pymongo`` and pass ``'type': 'mongo'`` with connection settings under ``'mongo'``. Each band and the keys collection require separate MongoDB collections. Use ``collection_prefix`` to customize collection names. A fixed ``collection_name`` is rejected by ``MinHashLSH``.
+Install ``pymongo`` and pass ``'type': 'mongo'`` with connection settings under ``'mongo'``. Each band and the keys collection require separate MongoDB collections. Use ``collection_prefix`` to customize collection names. A fixed ``collection_name`` is rejected by ``MinHashLSH``. ``MinHashLSHEnsemble`` does not support this backend.
+
+Each collection has its own MongoDB client. Call ``close()`` when you no longer need the index, to write buffered operations and close the clients.
 
 .. code:: python
 
@@ -342,6 +344,10 @@ Install ``pymongo`` and pass ``'type': 'mongo'`` with connection settings under 
             },
         }
     )
+    try:
+        ...
+    finally:
+        lsh.close()
 
 Connecting to Existing MinHash LSH
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -1100,7 +1100,7 @@ if pymongo is not None:
             self.__init__(self._config, name=self._name)
             self.buffer_size = buffer_size
 
-    class MongoListStorage(OrderedStorage, MongoStorage):
+    class MongoListStorage(MongoStorage, OrderedStorage):  # MongoStorage overrides defaults of Storage
         """Ordered storage implementation backed by synchronous PyMongo."""
 
         def _clear(self):
