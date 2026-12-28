@@ -162,6 +162,34 @@ class TestMinHashLSHBloom(unittest.TestCase):
         result = lsh2.query(m2)
         self.assertTrue(result)
 
+    def test_save_writes_format_marker_and_reloads(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lsh = MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=tmpdir)
+            m1 = MinHash(16)
+            m1.update(b"a")
+            lsh.insert(m1)
+            lsh.sync()
+            self.assertTrue(os.path.exists(os.path.join(tmpdir, "format.json")))
+            lsh2 = MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=tmpdir)
+            self.assertTrue(lsh2.query(m1))
+
+    def test_load_rejects_directory_without_marker(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lsh = MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=tmpdir)
+            lsh.sync()
+            os.remove(os.path.join(tmpdir, "format.json"))
+            with self.assertRaisesRegex(ValueError, "Rebuild the index"):
+                MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=tmpdir)
+
+    def test_load_rejects_older_format_version(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lsh = MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=tmpdir)
+            lsh.sync()
+            with open(os.path.join(tmpdir, "format.json"), "w", encoding="utf-8") as f:
+                f.write('{"format_version": 1}')
+            with self.assertRaisesRegex(ValueError, "Rebuild the index"):
+                MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=tmpdir)
+
     def test_save_in_memory(self):
         with self.assertWarns(RuntimeWarning):
             lsh = MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=None)

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import glob
+import json
 import logging
 import os
 import warnings
@@ -17,6 +19,31 @@ except ImportError:
     pybloomfilter = None
 
 logger = logging.getLogger(__name__)
+
+FORMAT_FILENAME = "format.json"
+FORMAT_VERSION = 2
+
+
+def _check_save_dir_format(save_dir: str) -> None:
+    marker = os.path.join(save_dir, FORMAT_FILENAME)
+    has_filters = bool(glob.glob(os.path.join(save_dir, "band-*.bf")))
+    version = None
+    if os.path.exists(marker):
+        try:
+            with open(marker, encoding="utf-8") as f:
+                version = json.load(f).get("format_version")
+        except (OSError, ValueError, AttributeError):
+            version = None
+    if version == FORMAT_VERSION:
+        return
+    if has_filters or os.path.exists(marker):
+        found = "no format version" if version is None else f"format version {version}"
+        raise ValueError(
+            f"The Bloom filters in {save_dir!r} were saved with {found}, but this version of datasketch "
+            f"requires format version {FORMAT_VERSION}. Rebuild the index from scratch and save it again."
+        )
+    with open(marker, "w", encoding="utf-8") as f:
+        json.dump({"format_version": FORMAT_VERSION}, f)
 
 
 def _false_positive_probability(threshold, b, r):
@@ -285,6 +312,7 @@ class MinHashLSHBloom:
         # create a Bloom filter for each band in the signature matrix
         if save_dir is not None:
             os.makedirs(save_dir, exist_ok=True)
+            _check_save_dir_format(save_dir)
         self.hashtables = [
             BloomTable(
                 item_count=n,

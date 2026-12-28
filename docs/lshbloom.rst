@@ -100,3 +100,6 @@ depending on the value of p.
 
 Each band is hashed with SHA1 before it enters the Bloom filter. Filters saved to ``save_dir``
 by earlier versions, which hashed a band as the sum of its values, must be rebuilt.
+A ``format.json`` file in ``save_dir`` records the saved format version. Opening a ``save_dir``
+that holds Bloom filters without it, or with an older version, raises a ``ValueError`` asking
+you to rebuild the index.
