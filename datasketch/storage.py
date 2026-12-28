@@ -14,6 +14,25 @@ _RANDOM_NAME_LENGTH = 11
 _BUCKET_NAME_MARKER = b"bucket"
 _BUCKET_NAME_SUFFIX = b"_" + _BUCKET_NAME_MARKER + b"_"
 _KEYS_NAME_SUFFIX = b"_keys"
+_MONGO_STATUS_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "db",
+        "replica_set",
+        "collection_prefix",
+        "collection_name",
+    }
+)
+_REDIS_STATUS_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "db",
+        "unix_socket_path",
+        "ssl",
+    }
+)
 
 try:
     import redis
@@ -1169,6 +1188,13 @@ if pymongo is not None:
         def has_key(self, key):
             return self._collection.find_one({"key": key}, projection={"_id": True}) is not None
 
+        def status(self):
+            status = self._parse_config(
+                {key: value for key, value in self._config["mongo"].items() if key in _MONGO_STATUS_FIELDS}
+            )
+            status.update(Storage.status(self))
+            return status
+
         def empty_buffer(self):
             self._buffer.flush()
 
@@ -1407,7 +1433,9 @@ if redis is not None:
             client.delete(self._name)
 
         def status(self):
-            status = self._parse_config(self.config["redis"])
+            status = self._parse_config(
+                {key: value for key, value in self.config["redis"].items() if key in _REDIS_STATUS_FIELDS}
+            )
             status.update(Storage.status(self))
             return status
 
