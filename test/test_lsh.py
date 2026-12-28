@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import mockredis
 import numpy as np
 
-from datasketch.lsh import MinHashLSH
+from datasketch.lsh import MinHashLSH, _false_positive_probability
 from datasketch.minhash import MinHash
 from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
@@ -99,6 +99,55 @@ class TestMinHashLSH(unittest.TestCase):
         b2, r2 = lsh.b, lsh.r
         self.assertTrue(b1 < b2)
         self.assertTrue(r1 > r2)
+
+    def test_min_recall_bounds_recall_at_threshold(self):
+        for threshold in (0.3, 0.5, 0.7, 0.9):
+            false_positives = []
+            for min_recall in (0.8, 0.9, 0.95, 0.99):
+                with self.subTest(threshold=threshold, min_recall=min_recall):
+                    lsh = MinHashLSH(threshold=threshold, num_perm=128, min_recall=min_recall)
+                    self.assertLessEqual(lsh.b * lsh.r, 128)
+                    self.assertGreaterEqual(1 - (1 - threshold**lsh.r) ** lsh.b, min_recall)
+                    false_positives.append(_false_positive_probability(threshold, lsh.b, lsh.r))
+            self.assertEqual(false_positives, sorted(false_positives))
+
+    def test_min_recall_picks_fewest_false_positives(self):
+        threshold, num_perm, min_recall = 0.6, 32, 0.9
+        candidates = [
+            (_false_positive_probability(threshold, b, r), b, r)
+            for b in range(2, num_perm + 1)
+            for r in range(1, num_perm // b + 1)
+            if 1 - (1 - threshold**r) ** b >= min_recall
+        ]
+        lsh = MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=min_recall)
+        self.assertEqual((lsh.b, lsh.r), min(candidates)[1:])
+
+    def test_min_recall_finds_similar_sets_missed_by_default(self):
+        # 97 of 103 distinct items are shared, a Jaccard similarity of 0.94.
+        default = MinHashLSH(threshold=0.9)
+        recall = MinHashLSH(threshold=0.9, min_recall=0.95)
+        found_default = found_recall = 0
+        for i in range(200):
+            shared = [f"{i}-{j}".encode() for j in range(97)]
+            value, query = MinHash(), MinHash()
+            value.update_batch([*shared, *(f"{i}-v{j}".encode() for j in range(3))])
+            query.update_batch([*shared, *(f"{i}-q{j}".encode() for j in range(3))])
+            default.insert(i, value)
+            recall.insert(i, value)
+            found_default += i in default.query(query)
+            found_recall += i in recall.query(query)
+        self.assertLess(found_default, 170)
+        self.assertGreaterEqual(found_recall, 190)
+
+    def test_min_recall_rejects_invalid_values(self):
+        for min_recall in (0.0, 1.0, -0.1, 1.1, float("nan")):
+            with self.subTest(min_recall=min_recall), self.assertRaisesRegex(ValueError, r"in \(0\.0, 1\.0\)"):
+                MinHashLSH(threshold=0.5, min_recall=min_recall)
+        with self.assertRaisesRegex(ValueError, "cannot be used together"):
+            MinHashLSH(params=(16, 8), min_recall=0.9)
+        for threshold, num_perm in [(0.0, 128), (0.1, 16)]:
+            with self.subTest(threshold=threshold), self.assertRaisesRegex(ValueError, "cannot be reached"):
+                MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=0.95)
 
     def test__H(self):
         """Check _H output consistent bytes length given

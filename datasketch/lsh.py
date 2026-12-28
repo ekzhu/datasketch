@@ -65,6 +65,30 @@ def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_we
     return opt
 
 
+def _optimal_param_for_recall(threshold, num_perm, min_recall):
+    """Compute the `MinHashLSH` parameter that minimizes the false positive
+    probability among those that return a set at the threshold with a
+    probability of at least `min_recall`.
+    """
+    min_error = float("inf")
+    opt = None
+    for r in range(1, num_perm // 2 + 1):
+        for b in range(2, num_perm // r + 1):
+            if 1 - (1 - threshold**r) ** b >= min_recall:
+                # More bands of the same size only add false positives.
+                fp = _false_positive_probability(threshold, b, r)
+                if fp < min_error:
+                    min_error = fp
+                    opt = (b, r)
+                break
+    if opt is None:
+        raise ValueError(
+            f"min_recall {min_recall} cannot be reached at threshold {threshold} with num_perm {num_perm}. "
+            "Use a larger num_perm or a lower min_recall."
+        )
+    return opt
+
+
 class MinHashLSH:
     """The :ref:`minhash_lsh` index.
     It supports query with `Jaccard similarity`_ threshold.
@@ -98,6 +122,11 @@ class MinHashLSH:
         hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to
             compress the index keys to reduce the memory footprint. This could cause a higher
             false positive rate.
+        min_recall (Optional[float]): If given, the optimizer only considers parameters that
+            return a set whose Jaccard similarity equals `threshold` with at least this
+            probability, and picks the one with the smallest probability of false positive.
+            More similar sets are returned with a higher probability. Must be between 0.0 and
+            1.0, exclusive. `weights` will be ignored if this is given. Cannot be combined with `params`.
 
     Note:
         `weights` must sum to 1.0, and the format is
@@ -115,6 +144,17 @@ class MinHashLSH:
             lsh = MinHashLSH(threshold=0.9, num_perm=128)
             print(lsh.b, lsh.r)
             # 5 25
+
+        These parameters favor precision: a set with a Jaccard similarity of
+        exactly 0.9 is returned with a probability of only 0.31. Use
+        `min_recall` to return it with a probability of at least 0.95, at the
+        cost of more candidates below the threshold:
+
+        .. code-block:: python
+
+            lsh = MinHashLSH(threshold=0.9, num_perm=128, min_recall=0.95)
+            print(lsh.b, lsh.r)
+            # 10 12
 
         The built-in optimizer will try to minimize the weighted sum of
         probabilities of false positive and false negative. The algorithm is
@@ -170,6 +210,7 @@ class MinHashLSH:
         storage_config: Optional[dict] = None,
         prepickle: Optional[bool] = None,
         hashfunc: Optional[Callable[[bytes], bytes]] = None,
+        min_recall: Optional[float] = None,
     ) -> None:
         storage_config = storage_config if storage_config else {"type": "dict"}
         if storage_config["type"] == "mongo" and "collection_name" in storage_config.get("mongo", {}):
@@ -186,6 +227,11 @@ class MinHashLSH:
             raise ValueError("Weight must be in [0.0, 1.0]")
         if sum(weights) != 1.0:
             raise ValueError("Weights must sum to 1.0")
+        if min_recall is not None:
+            if params is not None:
+                raise ValueError("min_recall and params cannot be used together")
+            if not 0.0 < min_recall < 1.0:
+                raise ValueError("min_recall must be in (0.0, 1.0)")
         self.h = num_perm
         if params is not None:
             self.b, self.r = params
@@ -197,6 +243,8 @@ class MinHashLSH:
                     f"{self.b} * {self.r} = {self.b * self.r} -- it must be less than num_perm {num_perm}. "
                     "Did you forget to specify num_perm?"
                 )
+        elif min_recall is not None:
+            self.b, self.r = _optimal_param_for_recall(threshold, num_perm, min_recall)
         else:
             false_positive_weight, false_negative_weight = weights
             self.b, self.r = _optimal_param(threshold, num_perm, false_positive_weight, false_negative_weight)
