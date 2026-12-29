@@ -345,6 +345,27 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
                 generator = WeightedMinHashGenerator(3, dtype(8))
                 self.assertEqual(generator.minhash_many(rows), [generator.minhash(row) for row in rows])
 
+    def test_sparse_row_larger_than_a_batch(self):
+        mg = WeightedMinHashGenerator(4096, 128, seed=4)
+        row = np.arange(4096, dtype=np.float32)
+        row[::4] = 0
+        expected = mg.minhash(row)
+        sparse = sp.sparse.csr_matrix(row)
+        rows = sp.sparse.vstack([sparse, sparse.multiply(0), sparse], format="csr")
+        with (
+            patch("datasketch.weighted_minhash._BATCH_VALUES", 1 << 16),
+            patch("datasketch.weighted_minhash._BLOCK_VALUES", 1 << 15),
+        ):
+            tracemalloc.start()
+            try:
+                self.assertEqual(mg.minhash(sparse), expected)
+                self.assertEqual(mg.minhash_many(rows), [expected, None, expected])
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        # Three full gathers would take 128 * 3072 * 3 * 4 bytes before hashing.
+        self.assertLess(peak, 4_000_000)
+
     def test_minhash_many_memory_does_not_grow_with_rows(self):
         mg = WeightedMinHashGenerator(100, 128)
         X = sp.sparse.csr_matrix(np.ones((2500, 100), dtype=np.float32))
