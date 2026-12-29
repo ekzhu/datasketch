@@ -749,6 +749,16 @@ class MinHash:
             and np.array_equal(self.hashvalues, other.hashvalues)
         )
 
+    @staticmethod
+    def _union_hashvalues(sketches: Iterable[MinHash]) -> np.ndarray:
+        # Reducing a list of arrays would first stack every sketch into
+        # a dense matrix. Keep just one independent row of running minima.
+        inputs = iter(sketches)
+        values = next(inputs).hashvalues.copy()
+        for sketch in inputs:
+            np.minimum(values, sketch.hashvalues, out=values)
+        return values
+
     @classmethod
     def union(cls, *mhs: MinHash) -> MinHash:
         """Create a MinHash which is the union of the MinHash objects passed as arguments.
@@ -795,7 +805,7 @@ class MinHash:
         key = _hashfunc_key(mhs[0])
         for minhash in mhs[1:]:
             key = _check_hashfunc(key, _hashfunc_key(minhash))
-        hashvalues = np.minimum.reduce([m.hashvalues for m in mhs])
+        hashvalues = cls._union_hashvalues(mhs)
         permutations = mhs[0].permutations
         return cls(
             num_perm=num_perm,
