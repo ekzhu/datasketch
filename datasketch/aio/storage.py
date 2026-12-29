@@ -12,7 +12,9 @@ from itertools import chain
 
 from datasketch.storage import (
     _DEFAULT_BUFFER_SIZE,
+    _MONGO_STATUS_FIELDS,
     _RANDOM_NAME_LENGTH,
+    _REDIS_STATUS_FIELDS,
     OrderedStorage,
     UnorderedStorage,
     _random_name,
@@ -28,25 +30,6 @@ except ImportError:
 ABC = ABCMeta("ABC", (object,), {})
 
 _MIN_PYMONGO_VERSION = (4, 13)
-_MONGO_STATUS_FIELDS = frozenset(
-    {
-        "host",
-        "port",
-        "db",
-        "replica_set",
-        "collection_prefix",
-        "collection_name",
-    }
-)
-_REDIS_STATUS_FIELDS = frozenset(
-    {
-        "host",
-        "port",
-        "db",
-        "unix_socket_path",
-        "ssl",
-    }
-)
 
 
 def _supports_pymongo_async(pymongo_mod) -> bool:

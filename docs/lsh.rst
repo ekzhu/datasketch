@@ -185,6 +185,24 @@ below-threshold candidates. Penalizing false positives (``(0.9, 0.1)`` ->
 neighbours are dropped. Use the former when you post-filter results
 anyway, the latter when every returned candidate is expensive to verify.
 
+**min_recall.** ``weights`` balances errors over the whole similarity range,
+so it does not say how often a set right at the threshold is returned: with
+the default weights and ``num_perm=128``, that probability is 0.55 at
+threshold 0.5 and 0.31 at threshold 0.9. Pass ``min_recall`` to set a lower
+bound for :math:`P(s)` at the threshold instead. The optimizer then picks
+the ``(b, r)`` with the smallest false-positive area below the threshold
+that satisfies the bound:
+
+.. code-block:: python
+
+    lsh = MinHashLSH(threshold=0.9, num_perm=128, min_recall=0.95)
+    print(lsh.b, lsh.r)  # 10 12, instead of 5 25
+
+Sets above the threshold are returned with a higher probability, so the
+recall you measure depends on the similarities in your data. A higher
+``min_recall`` returns more candidates below the threshold. The
+constructor raises a ``ValueError`` if ``num_perm`` is too small to reach it.
+
 Two further notes. You can bypass the optimizer entirely with
 ``params=(b, r)`` to pin the curve yourself (``threshold`` and
 ``weights`` are then ignored). And because ``query`` returns *candidates*
