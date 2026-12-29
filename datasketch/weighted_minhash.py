@@ -193,7 +193,7 @@ class WeightedMinHashGenerator:
         # never the minimum, because at least one weight is not zero.
         with np.errstate(divide="ignore"):
             vlog = np.log(v)
-        return self._hash_from_log(vlog, self.rs, self.betas, self.ln_cs)
+        return self._hash_from_log(vlog)
 
     def _minhash_sparse(self, v) -> WeightedMinHash:
         if v.shape not in ((self.dim,), (1, self.dim), (self.dim, 1)):
@@ -218,25 +218,26 @@ class WeightedMinHashGenerator:
         else:
             cidx = coo.row
         vlog = np.log(coo.data)
-        return self._hash_from_log(vlog, self.rs[:, cidx], self.betas[:, cidx], self.ln_cs[:, cidx], cidx=cidx)
+        return self._hash_from_log(vlog, cidx)
 
     def _hash_from_log(
         self,
         vlog: np.ndarray,
-        rs: np.ndarray,
-        betas: np.ndarray,
-        ln_cs: np.ndarray,
         cidx: Optional[np.ndarray] = None,
     ) -> WeightedMinHash:
         hashvalues = np.empty((self.sample_size, 2), dtype=int)
         # Many samples of a short vector fit in one block. A long vector gets
         # one sample per block, so the temporary arrays stay small.
         block_size = max(1, _BLOCK_VALUES // len(vlog))
+        # Sparse column selection makes a copy, so gather only this block's samples.
+        columns = slice(None) if cidx is None else cidx
         for start in range(0, self.sample_size, block_size):
             block = slice(start, start + block_size)
-            t = np.floor(vlog / rs[block] + betas[block])
-            ln_y = (t - betas[block]) * rs[block]
-            ln_a = ln_cs[block] - ln_y - rs[block]
+            rs = self.rs[block, columns]
+            betas = self.betas[block, columns]
+            t = np.floor(vlog / rs + betas)
+            ln_y = (t - betas) * rs
+            ln_a = self.ln_cs[block, columns] - ln_y - rs
             k = np.argmin(ln_a, axis=1)
             hashvalues[block, 0] = k if cidx is None else cidx[k]
             hashvalues[block, 1] = t[np.arange(len(k)), k]
@@ -316,9 +317,14 @@ class WeightedMinHashGenerator:
         max_batch_nnz = max(1, _BATCH_VALUES // int(self.sample_size))
         begin = 0
         while begin < X.shape[0]:
-            # Take as many rows as fit into the batch, but at least one.
             max_indptr = int(X.indptr[begin]) + max_batch_nnz
-            end = max(begin + 1, int(np.searchsorted(X.indptr, max_indptr, side="right")) - 1)
+            if X.indptr[begin + 1] > max_indptr:
+                # One row alone exceeds the batch budget. Split by sample instead.
+                row = slice(X.indptr[begin], X.indptr[begin + 1])
+                result[begin] = self._hash_from_log(np.log(X.data[row]), X.indices[row])
+                begin += 1
+                continue
+            end = int(np.searchsorted(X.indptr, max_indptr, side="right")) - 1
             result[begin:end] = self._minhash_rows(X, begin, end)
             begin = end
         return result
