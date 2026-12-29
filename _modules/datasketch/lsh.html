@@ -82,6 +82,7 @@
 <span></span><span class="kn">from</span><span class="w"> </span><span class="nn">__future__</span><span class="w"> </span><span class="kn">import</span> <span class="n">annotations</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">pickle</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">struct</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hashable</span>
@@ -146,6 +147,40 @@
     <span class="k">return</span> <span class="n">opt</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_reaches_recall</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">r</span><span class="p">,</span> <span class="n">min_recall</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Whether a set at the threshold is returned with a probability of at least `min_recall`."""</span>
+    <span class="c1"># The threshold is often a rounded decimal such as 0.1. Use the next float up and allow for the last digits, so</span>
+    <span class="c1"># that a target that is met exactly is not missed. This can overstate the recall by a similarly tiny amount.</span>
+    <span class="n">band_match</span> <span class="o">=</span> <span class="n">math</span><span class="o">.</span><span class="n">nextafter</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">)</span> <span class="o">**</span> <span class="n">r</span>
+    <span class="c1"># 1 - (1 - band_match) ** b, without losing digits when band_match is small.</span>
+    <span class="n">recall</span> <span class="o">=</span> <span class="mf">1.0</span> <span class="k">if</span> <span class="n">band_match</span> <span class="o">==</span> <span class="mi">1</span> <span class="k">else</span> <span class="o">-</span><span class="n">math</span><span class="o">.</span><span class="n">expm1</span><span class="p">(</span><span class="n">b</span> <span class="o">*</span> <span class="n">math</span><span class="o">.</span><span class="n">log1p</span><span class="p">(</span><span class="o">-</span><span class="n">band_match</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">recall</span> <span class="o">&gt;=</span> <span class="n">min_recall</span> <span class="ow">or</span> <span class="n">math</span><span class="o">.</span><span class="n">isclose</span><span class="p">(</span><span class="n">recall</span><span class="p">,</span> <span class="n">min_recall</span><span class="p">,</span> <span class="n">rel_tol</span><span class="o">=</span><span class="mf">1e-15</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_optimal_param_for_recall</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">,</span> <span class="n">min_recall</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Compute the `MinHashLSH` parameter that minimizes the false positive</span>
+<span class="sd">    probability among those that return a set at the threshold with a</span>
+<span class="sd">    probability of at least `min_recall`.</span>
+<span class="sd">    """</span>
+    <span class="n">min_error</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="s2">"inf"</span><span class="p">)</span>
+    <span class="n">opt</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">for</span> <span class="n">r</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">num_perm</span> <span class="o">//</span> <span class="mi">2</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">b</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">2</span><span class="p">,</span> <span class="n">num_perm</span> <span class="o">//</span> <span class="n">r</span> <span class="o">+</span> <span class="mi">1</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">_reaches_recall</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">r</span><span class="p">,</span> <span class="n">min_recall</span><span class="p">):</span>
+                <span class="c1"># More bands of the same size only add false positives.</span>
+                <span class="n">fp</span> <span class="o">=</span> <span class="n">_false_positive_probability</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">r</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">fp</span> <span class="o">&lt;</span> <span class="n">min_error</span><span class="p">:</span>
+                    <span class="n">min_error</span> <span class="o">=</span> <span class="n">fp</span>
+                    <span class="n">opt</span> <span class="o">=</span> <span class="p">(</span><span class="n">b</span><span class="p">,</span> <span class="n">r</span><span class="p">)</span>
+                <span class="k">break</span>
+    <span class="k">if</span> <span class="n">opt</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span>
+            <span class="sa">f</span><span class="s2">"min_recall </span><span class="si">{</span><span class="n">min_recall</span><span class="si">}</span><span class="s2"> cannot be reached at threshold </span><span class="si">{</span><span class="n">threshold</span><span class="si">}</span><span class="s2"> with num_perm </span><span class="si">{</span><span class="n">num_perm</span><span class="si">}</span><span class="s2">. "</span>
+            <span class="s2">"Use a larger num_perm or a lower min_recall."</span>
+        <span class="p">)</span>
+    <span class="k">return</span> <span class="n">opt</span>
+
+
 <div class="viewcode-block" id="MinHashLSH">
 <a class="viewcode-back" href="../../documentation.html#datasketch.MinHashLSH">[docs]</a>
 <span class="k">class</span><span class="w"> </span><span class="nc">MinHashLSH</span><span class="p">:</span>
@@ -181,6 +216,11 @@
 <span class="sd">        hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to</span>
 <span class="sd">            compress the index keys to reduce the memory footprint. This could cause a higher</span>
 <span class="sd">            false positive rate.</span>
+<span class="sd">        min_recall (Optional[float]): If given, the optimizer only considers parameters that</span>
+<span class="sd">            return a set whose Jaccard similarity equals `threshold` with at least this</span>
+<span class="sd">            probability, and picks the one with the smallest probability of false positive.</span>
+<span class="sd">            More similar sets are returned with a higher probability. Must be between 0.0 and</span>
+<span class="sd">            1.0, exclusive. `weights` will be ignored if this is given. Cannot be combined with `params`.</span>
 
 <span class="sd">    Note:</span>
 <span class="sd">        `weights` must sum to 1.0, and the format is</span>
@@ -198,6 +238,17 @@
 <span class="sd">            lsh = MinHashLSH(threshold=0.9, num_perm=128)</span>
 <span class="sd">            print(lsh.b, lsh.r)</span>
 <span class="sd">            # 5 25</span>
+
+<span class="sd">        These parameters favor precision: a set with a Jaccard similarity of</span>
+<span class="sd">        exactly 0.9 is returned with a probability of only 0.31. Use</span>
+<span class="sd">        `min_recall` to return it with a probability of at least 0.95, at the</span>
+<span class="sd">        cost of more candidates below the threshold:</span>
+
+<span class="sd">        .. code-block:: python</span>
+
+<span class="sd">            lsh = MinHashLSH(threshold=0.9, num_perm=128, min_recall=0.95)</span>
+<span class="sd">            print(lsh.b, lsh.r)</span>
+<span class="sd">            # 10 12</span>
 
 <span class="sd">        The built-in optimizer will try to minimize the weighted sum of</span>
 <span class="sd">        probabilities of false positive and false negative. The algorithm is</span>
@@ -255,6 +306,7 @@
         <span class="n">storage_config</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">prepickle</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
         <span class="n">hashfunc</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="nb">bytes</span><span class="p">],</span> <span class="nb">bytes</span><span class="p">]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">min_recall</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">float</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
         <span class="n">storage_config</span> <span class="o">=</span> <span class="n">storage_config</span> <span class="k">if</span> <span class="n">storage_config</span> <span class="k">else</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"dict"</span><span class="p">}</span>
         <span class="k">if</span> <span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"mongo"</span> <span class="ow">and</span> <span class="s2">"collection_name"</span> <span class="ow">in</span> <span class="n">storage_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"mongo"</span><span class="p">,</span> <span class="p">{}):</span>
@@ -271,6 +323,11 @@
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Weight must be in [0.0, 1.0]"</span><span class="p">)</span>
         <span class="k">if</span> <span class="nb">sum</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span> <span class="o">!=</span> <span class="mf">1.0</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"Weights must sum to 1.0"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">min_recall</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">params</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"min_recall and params cannot be used together"</span><span class="p">)</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="mf">0.0</span> <span class="o">&lt;</span> <span class="n">min_recall</span> <span class="o">&lt;</span> <span class="mf">1.0</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"min_recall must be in (0.0, 1.0)"</span><span class="p">)</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">h</span> <span class="o">=</span> <span class="n">num_perm</span>
         <span class="k">if</span> <span class="n">params</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">r</span> <span class="o">=</span> <span class="n">params</span>
@@ -282,6 +339,8 @@
                     <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="si">}</span><span class="s2"> * </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">r</span><span class="si">}</span><span class="s2"> = </span><span class="si">{</span><span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="bp">self</span><span class="o">.</span><span class="n">r</span><span class="si">}</span><span class="s2"> -- it must be less than num_perm </span><span class="si">{</span><span class="n">num_perm</span><span class="si">}</span><span class="s2">. "</span>
                     <span class="s2">"Did you forget to specify num_perm?"</span>
                 <span class="p">)</span>
+        <span class="k">elif</span> <span class="n">min_recall</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">r</span> <span class="o">=</span> <span class="n">_optimal_param_for_recall</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">,</span> <span class="n">min_recall</span><span class="p">)</span>
         <span class="k">else</span><span class="p">:</span>
             <span class="n">false_positive_weight</span><span class="p">,</span> <span class="n">false_negative_weight</span> <span class="o">=</span> <span class="n">weights</span>
             <span class="bp">self</span><span class="o">.</span><span class="n">b</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">r</span> <span class="o">=</span> <span class="n">_optimal_param</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">,</span> <span class="n">false_positive_weight</span><span class="p">,</span> <span class="n">false_negative_weight</span><span class="p">)</span>

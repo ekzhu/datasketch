@@ -258,6 +258,21 @@ below-threshold candidates. Penalizing false positives (<code class="docutils li
 <code class="docutils literal notranslate"><span class="pre">b=16,</span> <span class="pre">r=8</span></code>) shifts it right: results are more precise, but borderline
 neighbours are dropped. Use the former when you post-filter results
 anyway, the latter when every returned candidate is expensive to verify.</p>
+<p><strong>min_recall.</strong> <code class="docutils literal notranslate"><span class="pre">weights</span></code> balances errors over the whole similarity range,
+so it does not say how often a set right at the threshold is returned: with
+the default weights and <code class="docutils literal notranslate"><span class="pre">num_perm=128</span></code>, that probability is 0.55 at
+threshold 0.5 and 0.31 at threshold 0.9. Pass <code class="docutils literal notranslate"><span class="pre">min_recall</span></code> to set a lower
+bound for <span class="math notranslate nohighlight">\(P(s)\)</span> at the threshold instead. The optimizer then picks
+the <code class="docutils literal notranslate"><span class="pre">(b,</span> <span class="pre">r)</span></code> with the smallest false-positive area below the threshold
+that satisfies the bound:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span><span class="n">threshold</span><span class="o">=</span><span class="mf">0.9</span><span class="p">,</span> <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">min_recall</span><span class="o">=</span><span class="mf">0.95</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="n">lsh</span><span class="o">.</span><span class="n">b</span><span class="p">,</span> <span class="n">lsh</span><span class="o">.</span><span class="n">r</span><span class="p">)</span>  <span class="c1"># 10 12, instead of 5 25</span>
+</pre></div>
+</div>
+<p>Sets above the threshold are returned with a higher probability, so the
+recall you measure depends on the similarities in your data. A higher
+<code class="docutils literal notranslate"><span class="pre">min_recall</span></code> returns more candidates below the threshold. The
+constructor raises a <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> if <code class="docutils literal notranslate"><span class="pre">num_perm</span></code> is too small to reach it.</p>
 <p>Two further notes. You can bypass the optimizer entirely with
 <code class="docutils literal notranslate"><span class="pre">params=(b,</span> <span class="pre">r)</span></code> to pin the curve yourself (<code class="docutils literal notranslate"><span class="pre">threshold</span></code> and
 <code class="docutils literal notranslate"><span class="pre">weights</span></code> are then ignored). And because <code class="docutils literal notranslate"><span class="pre">query</span></code> returns <em>candidates</em>
