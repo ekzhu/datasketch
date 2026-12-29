@@ -87,6 +87,19 @@ class TestLeanMinHash(unittest.TestCase):
         u = LeanMinHash.union(lm1, lm2)
         self.assertTrue(u.jaccard(lm2) == 1.0)
 
+    def test_union_many_preserves_inputs(self):
+        for scheme in ("legacy", "affine32", "affine64"):
+            full = [MinHash(hashvalues=np.roll([1, 2, 3, 4], i), scheme=scheme) for i in range(4)]
+            for cls, inputs in ((MinHash, full), (LeanMinHash, list(map(LeanMinHash, full)))):
+                with self.subTest(scheme=scheme, cls=cls):
+                    expected = [m.hashvalues.copy() for m in inputs]
+                    result = cls.union(*inputs)
+                    np.testing.assert_array_equal(result.hashvalues, [1, 1, 1, 1])
+                    self.assertEqual(result.hashvalues.dtype, expected[0].dtype)
+                    for sketch, values in zip(inputs, expected):
+                        np.testing.assert_array_equal(sketch.hashvalues, values)
+                        self.assertFalse(np.shares_memory(result.hashvalues, sketch.hashvalues))
+
     def test_bytesize(self):
         m1 = MinHash(4, 1, hashfunc=fake_hash_func, scheme="legacy")
         lm1 = LeanMinHash(m1)

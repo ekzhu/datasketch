@@ -4,8 +4,6 @@ import struct
 from collections.abc import Iterable
 from typing import Optional
 
-import numpy as np
-
 from datasketch.minhash import (
     _SCHEME_AFFINE32,
     _SCHEME_AFFINE64,
@@ -360,7 +358,7 @@ class LeanMinHash(MinHash):
             raise ValueError(
                 "The unioning MinHash must have the same seed, number of permutation functions and scheme."
             )
-        hashvalues = np.minimum.reduce([m.hashvalues for m in lmhs])
+        hashvalues = cls._union_hashvalues(lmhs)
 
         lmh = object.__new__(LeanMinHash)
         lmh._initialize_slots(seed, hashvalues, scheme)
