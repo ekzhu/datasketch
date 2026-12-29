@@ -1,5 +1,6 @@
 import os
 import pickle
+import uuid
 from unittest.mock import MagicMock
 
 import pytest
@@ -350,17 +351,17 @@ def test_mongo_status_returns_only_safe_fields_and_omits_credentials_and_uri(mon
 @_requires_mongo
 @pytest.mark.skipif(not DO_TEST_MONGO, reason="DO_TEST_MONGO not set")
 @pytest.mark.parametrize(
-    ("open_storage", "name", "values"),
+    ("open_storage", "name_prefix", "values"),
     [
-        (sync_storage.ordered_storage, b"sync_status_live_list", (b"v1", b"v2")),
-        (sync_storage.unordered_storage, b"sync_status_live_set", (b"v1",)),
+        (sync_storage.ordered_storage, "sync_status_live_list", (b"v1", b"v2")),
+        (sync_storage.unordered_storage, "sync_status_live_set", (b"v1",)),
     ],
 )
-def test_mongo_status_live(open_storage, name, values):
-    """Verify sync MongoDB status() against a live MongoDB server."""
-    storage = open_storage(STORAGE_CONFIG_MONGO, name=name)
+def test_mongo_status_live(open_storage, name_prefix, values):
+    """Verify sync MongoDB status() against a live MongoDB server using an isolated collection."""
+    unique_name = f"{name_prefix}_{uuid.uuid4().hex}".encode("ascii")
+    storage = open_storage(STORAGE_CONFIG_MONGO, name=unique_name)
     try:
-        storage._collection.delete_many({})
         assert storage.status()["keyspace_size"] == 0
 
         storage.insert(b"k1", *values)
@@ -374,24 +375,26 @@ def test_mongo_status_live(open_storage, name, values):
             assert status["port"] == 27017
             assert status["db"] == "lsh_test"
     finally:
-        storage._collection.drop()
-        storage.close()
+        try:
+            storage._collection.drop()
+        finally:
+            storage.close()
 
 
 @_requires_redis
 @pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
 @pytest.mark.parametrize(
-    ("open_storage", "name", "values"),
+    ("open_storage", "name_prefix", "values"),
     [
-        (sync_storage.ordered_storage, b"sync_storage_status_list", (b"v1", b"v2")),
-        (sync_storage.unordered_storage, b"sync_storage_status_set", (b"v1",)),
+        (sync_storage.ordered_storage, "sync_storage_status_list", (b"v1", b"v2")),
+        (sync_storage.unordered_storage, "sync_storage_status_set", (b"v1",)),
     ],
 )
-def test_redis_status_live(open_storage, name, values):
-    """Verify sync Redis status() against a live Redis server."""
-    storage = open_storage(STORAGE_CONFIG_REDIS, name=name)
+def test_redis_status_live(open_storage, name_prefix, values):
+    """Verify sync Redis status() against a live Redis server using an isolated prefix."""
+    unique_prefix = f"{name_prefix}_{uuid.uuid4().hex}_".encode("ascii")
+    storage = open_storage(STORAGE_CONFIG_REDIS, name=unique_prefix)
     try:
-        storage._clear()
         assert storage.status()["keyspace_size"] == 0
 
         storage.insert(b"k1", *values)
@@ -402,8 +405,10 @@ def test_redis_status_live(open_storage, name, values):
             "keyspace_size": 2,
         }
     finally:
-        storage._clear()
-        storage._close_client(storage._redis)
+        try:
+            storage._clear()
+        finally:
+            storage._close_client(storage._redis)
 
 
 @_requires_redis
