@@ -172,6 +172,25 @@ class TestMinHash(unittest.TestCase):
         self.assertTrue(np.array_equal(m1.hashvalues, m3.hashvalues))
 
 
+@pytest.mark.parametrize("scheme", ["affine32", "affine64", "legacy"])
+def test_changing_permutations_does_not_affect_other_minhashes(scheme):
+    first = minhash.MinHash(num_perm=16, seed=7, scheme=scheme)
+    expected = first.permutations.copy()
+    first.permutations[:] = 1
+
+    second = minhash.MinHash(num_perm=16, seed=7, scheme=scheme)
+    np.testing.assert_array_equal(second.permutations, expected)
+    # Not taken from an entry for another seed, size or scheme
+    assert not np.array_equal(minhash.MinHash(num_perm=16, seed=8, scheme=scheme).permutations, expected)
+    assert minhash.MinHash(num_perm=8, seed=7, scheme=scheme).permutations.shape == (2, 8)
+
+
+def test_seed_none_gives_different_permutations():
+    first = minhash.MinHash(num_perm=16, seed=None)
+    second = minhash.MinHash(num_perm=16, seed=None)
+    assert not np.array_equal(first.permutations, second.permutations)
+
+
 def test_update_batch_limits_cpu_blocks(monkeypatch):
     m = minhash.MinHash(num_perm=16)
     block_bytes = 2 * m.hashvalues.nbytes
