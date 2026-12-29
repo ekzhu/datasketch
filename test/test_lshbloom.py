@@ -215,3 +215,38 @@ def test_minhash_lsh_bloom_init_rejects_nonpositive_rows(tmp_path, params):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _InMemoryBloomTable:
+    def __init__(self, item_count, fp, band_size, fname=None):
+        self.fname = fname
+        if fname is not None:
+            with open(fname, "wb") as f:
+                f.write(b"")
+
+
+def _listing(directory):
+    return sorted(os.listdir(directory))
+
+
+def test_old_format_directory_with_brackets_is_rejected_unmodified(tmp_path):
+    old_dir = tmp_path / "index[1]"
+    old_dir.mkdir()
+    for i in range(3):
+        (old_dir / f"band-{i}.bf").write_bytes(b"old")
+    before = _listing(old_dir)
+    with pytest.raises(ValueError, match="Rebuild the index"):
+        MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=str(old_dir))
+    assert _listing(old_dir) == before
+    assert not (old_dir / "format.json").exists()
+    assert [p.read_bytes() for p in sorted(old_dir.glob("band-*.bf"))] == [b"old"] * 3
+
+
+def test_new_directory_with_brackets_gets_marker(tmp_path, monkeypatch):
+    import datasketch.lsh_bloom as lsh_bloom
+
+    monkeypatch.setattr(lsh_bloom, "BloomTable", _InMemoryBloomTable)
+    new_dir = tmp_path / "index[1]"
+    MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=str(new_dir))
+    assert (new_dir / "format.json").exists()
+    MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=str(new_dir))

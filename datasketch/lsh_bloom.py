@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import glob
 import json
 import logging
 import os
 import warnings
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -26,7 +26,7 @@ FORMAT_VERSION = 2
 
 def _check_save_dir_format(save_dir: str) -> None:
     marker = os.path.join(save_dir, FORMAT_FILENAME)
-    has_filters = bool(glob.glob(os.path.join(save_dir, "band-*.bf")))
+    has_filters = any(Path(save_dir).glob("band-*.bf"))
     version = None
     if os.path.exists(marker):
         try:
