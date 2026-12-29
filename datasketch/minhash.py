@@ -136,6 +136,41 @@ def _check_scheme_consistency(known: Optional[str], minhash) -> Optional[str]:
     return known
 
 
+def _generate_permutations(seed, num_perm: int, scheme: str) -> np.ndarray:
+    gen = np.random.RandomState(seed)
+    if scheme == _SCHEME_LEGACY:
+        # Create parameters for a random bijective permutation function
+        # that maps a 32-bit hash value to another 32-bit hash value.
+        # http://en.wikipedia.org/wiki/Universal_hashing
+        return np.array(
+            [
+                (
+                    gen.randint(1, _mersenne_prime, dtype=np.uint64),
+                    gen.randint(0, _mersenne_prime, dtype=np.uint64),
+                )
+                for _ in range(num_perm)
+            ],
+            dtype=np.uint64,
+        ).T
+    # Affine permutations h -> a * h + b mod 2^width. An odd `a` makes the
+    # map bijective: a collision requires 2^width to divide a * (h1 - h2),
+    # and an odd `a` contributes no factors of two. (An even `a` would
+    # collapse the value range instead.)
+    width = _SCHEME_WIDTHS[scheme]
+    dtype = _SCHEME_DTYPES[scheme]
+    a = gen.randint(0, 1 << (width - 1), num_perm, dtype=dtype) * dtype(2) + dtype(1)
+    b = gen.randint(0, 1 << width, num_perm, dtype=dtype)
+    return np.array([a, b])
+
+
+# Seeding a generator takes longer than hashing a short document, and most programs
+# create all their MinHashes with the same seed and number of permutations.
+# A dict and not `lru_cache`, which cloudpickle cannot send by value.
+_MAX_CACHED_NUM_PERM = 4096
+_MAX_CACHED_PERMUTATIONS = 16
+_permutations_cache: dict[tuple[int, int, str], np.ndarray] = {}
+
+
 _GPU_OK_CACHE: Optional[bool] = None
 
 
@@ -333,30 +368,18 @@ class MinHash:
         return np.full(num_perm, _SCHEME_MAX_HASHES[self.scheme], dtype=_SCHEME_DTYPES[self.scheme])
 
     def _init_permutations(self, num_perm: int) -> np.ndarray:
-        gen = np.random.RandomState(self.seed)
-        if self.scheme == _SCHEME_LEGACY:
-            # Create parameters for a random bijective permutation function
-            # that maps a 32-bit hash value to another 32-bit hash value.
-            # http://en.wikipedia.org/wiki/Universal_hashing
-            return np.array(
-                [
-                    (
-                        gen.randint(1, _mersenne_prime, dtype=np.uint64),
-                        gen.randint(0, _mersenne_prime, dtype=np.uint64),
-                    )
-                    for _ in range(num_perm)
-                ],
-                dtype=np.uint64,
-            ).T
-        # Affine permutations h -> a * h + b mod 2^width. An odd `a` makes the
-        # map bijective: a collision requires 2^width to divide a * (h1 - h2),
-        # and an odd `a` contributes no factors of two. (An even `a` would
-        # collapse the value range instead.)
-        width = _SCHEME_WIDTHS[self.scheme]
-        dtype = _SCHEME_DTYPES[self.scheme]
-        a = gen.randint(0, 1 << (width - 1), num_perm, dtype=dtype) * dtype(2) + dtype(1)
-        b = gen.randint(0, 1 << width, num_perm, dtype=dtype)
-        return np.array([a, b])
+        # Only plain integers: a seed of None must give different permutations every time.
+        if type(self.seed) is not int or type(num_perm) is not int or num_perm > _MAX_CACHED_NUM_PERM:
+            return _generate_permutations(self.seed, num_perm, self.scheme)
+        key = (self.seed, num_perm, self.scheme)
+        permutations = _permutations_cache.get(key)
+        if permutations is None:
+            permutations = _generate_permutations(*key)
+            if len(_permutations_cache) >= _MAX_CACHED_PERMUTATIONS:
+                _permutations_cache.clear()
+            _permutations_cache[key] = permutations
+        # Copy, so that changing the permutations of one MinHash does not change another.
+        return permutations.copy(order="K")
 
     def _to_scheme_array(self, values, what: str) -> np.ndarray:
         """Convert values to an array of the scheme's dtype without loss.
