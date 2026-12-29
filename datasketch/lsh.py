@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import itertools
+import math
 import pickle
 import struct
 from collections.abc import Hashable
@@ -65,6 +66,16 @@ def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_we
     return opt
 
 
+def _reaches_recall(threshold, b, r, min_recall):
+    """Whether a set at the threshold is returned with a probability of at least `min_recall`."""
+    # The threshold is often a rounded decimal such as 0.1. Use the next float up and allow for the last digits, so
+    # that a target that is met exactly is not missed. This can overstate the recall by a similarly tiny amount.
+    band_match = math.nextafter(threshold, 1.0) ** r
+    # 1 - (1 - band_match) ** b, without losing digits when band_match is small.
+    recall = 1.0 if band_match == 1 else -math.expm1(b * math.log1p(-band_match))
+    return recall >= min_recall or math.isclose(recall, min_recall, rel_tol=1e-15)
+
+
 def _optimal_param_for_recall(threshold, num_perm, min_recall):
     """Compute the `MinHashLSH` parameter that minimizes the false positive
     probability among those that return a set at the threshold with a
@@ -74,7 +85,7 @@ def _optimal_param_for_recall(threshold, num_perm, min_recall):
     opt = None
     for r in range(1, num_perm // 2 + 1):
         for b in range(2, num_perm // r + 1):
-            if 1 - (1 - threshold**r) ** b >= min_recall:
+            if _reaches_recall(threshold, b, r, min_recall):
                 # More bands of the same size only add false positives.
                 fp = _false_positive_probability(threshold, b, r)
                 if fp < min_error:

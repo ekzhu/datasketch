@@ -122,6 +122,35 @@ class TestMinHashLSH(unittest.TestCase):
         lsh = MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=min_recall)
         self.assertEqual((lsh.b, lsh.r), min(candidates)[1:])
 
+    def test_min_recall_at_exact_boundary(self):
+        # The recall of (2, 1) is 1 - (1 - threshold)**2.
+        for threshold, recall in ((0.1, 0.19), (0.15, 0.2775), (0.5, 0.75), (0.9, 0.99)):
+            with self.subTest(threshold=threshold):
+                lsh = MinHashLSH(threshold=threshold, num_perm=2, min_recall=recall)
+                self.assertEqual((lsh.b, lsh.r), (2, 1))
+                with self.assertRaisesRegex(ValueError, "cannot be reached"):
+                    MinHashLSH(threshold=threshold, num_perm=2, min_recall=recall + 1e-14)
+
+    def test_min_recall_at_exact_boundary_with_more_bands(self):
+        for threshold, num_perm, recall in ((0.031, 3, 0.090146791), (0.043, 5, 0.197288123003443)):
+            with self.subTest(threshold=threshold):
+                lsh = MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=recall)
+                self.assertEqual((lsh.b, lsh.r), (num_perm, 1))
+
+    def test_min_recall_just_above_boundary_with_many_rows(self):
+        # (2, 256) reaches 0.59951322417106.
+        lsh = MinHashLSH(threshold=0.99609375, num_perm=512, min_recall=0.5995132241710768)
+        self.assertEqual((lsh.b, lsh.r), (2, 255))
+
+    def test_min_recall_at_threshold_one(self):
+        # Every (b, r) returns an identical set, so the most selective one is picked.
+        lsh = MinHashLSH(threshold=1.0, num_perm=8, min_recall=0.99)
+        self.assertEqual((lsh.b, lsh.r), (2, 4))
+
+    def test_min_recall_at_tiny_threshold(self):
+        lsh = MinHashLSH(threshold=1e-20, num_perm=16, min_recall=9.5e-20)
+        self.assertEqual((lsh.b, lsh.r), (10, 1))
+
     def test_min_recall_finds_similar_sets_missed_by_default(self):
         # 97 of 103 distinct items are shared, a Jaccard similarity of 0.94.
         default = MinHashLSH(threshold=0.9)
