@@ -217,6 +217,41 @@
     <span class="k">return</span> <span class="n">known</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_generate_permutations</span><span class="p">(</span><span class="n">seed</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">scheme</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
+    <span class="n">gen</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">RandomState</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">scheme</span> <span class="o">==</span> <span class="n">_SCHEME_LEGACY</span><span class="p">:</span>
+        <span class="c1"># Create parameters for a random bijective permutation function</span>
+        <span class="c1"># that maps a 32-bit hash value to another 32-bit hash value.</span>
+        <span class="c1"># http://en.wikipedia.org/wiki/Universal_hashing</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
+            <span class="p">[</span>
+                <span class="p">(</span>
+                    <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">_mersenne_prime</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">),</span>
+                    <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">_mersenne_prime</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">),</span>
+                <span class="p">)</span>
+                <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_perm</span><span class="p">)</span>
+            <span class="p">],</span>
+            <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
+        <span class="p">)</span><span class="o">.</span><span class="n">T</span>
+    <span class="c1"># Affine permutations h -&gt; a * h + b mod 2^width. An odd `a` makes the</span>
+    <span class="c1"># map bijective: a collision requires 2^width to divide a * (h1 - h2),</span>
+    <span class="c1"># and an odd `a` contributes no factors of two. (An even `a` would</span>
+    <span class="c1"># collapse the value range instead.)</span>
+    <span class="n">width</span> <span class="o">=</span> <span class="n">_SCHEME_WIDTHS</span><span class="p">[</span><span class="n">scheme</span><span class="p">]</span>
+    <span class="n">dtype</span> <span class="o">=</span> <span class="n">_SCHEME_DTYPES</span><span class="p">[</span><span class="n">scheme</span><span class="p">]</span>
+    <span class="n">a</span> <span class="o">=</span> <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="p">(</span><span class="n">width</span> <span class="o">-</span> <span class="mi">1</span><span class="p">),</span> <span class="n">num_perm</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span> <span class="o">*</span> <span class="n">dtype</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span> <span class="o">+</span> <span class="n">dtype</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">b</span> <span class="o">=</span> <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="n">width</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">])</span>
+
+
+<span class="c1"># Seeding a generator takes longer than hashing a short document, and most programs</span>
+<span class="c1"># create all their MinHashes with the same seed and number of permutations.</span>
+<span class="c1"># A dict and not `lru_cache`, which cloudpickle cannot send by value.</span>
+<span class="n">_MAX_CACHED_NUM_PERM</span> <span class="o">=</span> <span class="mi">4096</span>
+<span class="n">_MAX_CACHED_PERMUTATIONS</span> <span class="o">=</span> <span class="mi">16</span>
+<span class="n">_permutations_cache</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">tuple</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+
+
 <span class="n">_GPU_OK_CACHE</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>
 
 
@@ -419,30 +454,18 @@
         <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">num_perm</span><span class="p">,</span> <span class="n">_SCHEME_MAX_HASHES</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="n">_SCHEME_DTYPES</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">])</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_init_permutations</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
-        <span class="n">gen</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">RandomState</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">)</span>
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span> <span class="o">==</span> <span class="n">_SCHEME_LEGACY</span><span class="p">:</span>
-            <span class="c1"># Create parameters for a random bijective permutation function</span>
-            <span class="c1"># that maps a 32-bit hash value to another 32-bit hash value.</span>
-            <span class="c1"># http://en.wikipedia.org/wiki/Universal_hashing</span>
-            <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
-                <span class="p">[</span>
-                    <span class="p">(</span>
-                        <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">_mersenne_prime</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">),</span>
-                        <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">_mersenne_prime</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">),</span>
-                    <span class="p">)</span>
-                    <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">num_perm</span><span class="p">)</span>
-                <span class="p">],</span>
-                <span class="n">dtype</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">uint64</span><span class="p">,</span>
-            <span class="p">)</span><span class="o">.</span><span class="n">T</span>
-        <span class="c1"># Affine permutations h -&gt; a * h + b mod 2^width. An odd `a` makes the</span>
-        <span class="c1"># map bijective: a collision requires 2^width to divide a * (h1 - h2),</span>
-        <span class="c1"># and an odd `a` contributes no factors of two. (An even `a` would</span>
-        <span class="c1"># collapse the value range instead.)</span>
-        <span class="n">width</span> <span class="o">=</span> <span class="n">_SCHEME_WIDTHS</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">]</span>
-        <span class="n">dtype</span> <span class="o">=</span> <span class="n">_SCHEME_DTYPES</span><span class="p">[</span><span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">]</span>
-        <span class="n">a</span> <span class="o">=</span> <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="p">(</span><span class="n">width</span> <span class="o">-</span> <span class="mi">1</span><span class="p">),</span> <span class="n">num_perm</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span> <span class="o">*</span> <span class="n">dtype</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span> <span class="o">+</span> <span class="n">dtype</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
-        <span class="n">b</span> <span class="o">=</span> <span class="n">gen</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span> <span class="o">&lt;&lt;</span> <span class="n">width</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="n">dtype</span><span class="p">)</span>
-        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">])</span>
+        <span class="c1"># Only plain integers: a seed of None must give different permutations every time.</span>
+        <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="nb">int</span> <span class="ow">or</span> <span class="nb">type</span><span class="p">(</span><span class="n">num_perm</span><span class="p">)</span> <span class="ow">is</span> <span class="ow">not</span> <span class="nb">int</span> <span class="ow">or</span> <span class="n">num_perm</span> <span class="o">&gt;</span> <span class="n">_MAX_CACHED_NUM_PERM</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">_generate_permutations</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">)</span>
+        <span class="n">key</span> <span class="o">=</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">seed</span><span class="p">,</span> <span class="n">num_perm</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">scheme</span><span class="p">)</span>
+        <span class="n">permutations</span> <span class="o">=</span> <span class="n">_permutations_cache</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">permutations</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">permutations</span> <span class="o">=</span> <span class="n">_generate_permutations</span><span class="p">(</span><span class="o">*</span><span class="n">key</span><span class="p">)</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">_permutations_cache</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">_MAX_CACHED_PERMUTATIONS</span><span class="p">:</span>
+                <span class="n">_permutations_cache</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+            <span class="n">_permutations_cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">permutations</span>
+        <span class="c1"># Copy, so that changing the permutations of one MinHash does not change another.</span>
+        <span class="k">return</span> <span class="n">permutations</span><span class="o">.</span><span class="n">copy</span><span class="p">(</span><span class="n">order</span><span class="o">=</span><span class="s2">"K"</span><span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_to_scheme_array</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">what</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">np</span><span class="o">.</span><span class="n">ndarray</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Convert values to an array of the scheme's dtype without loss.</span>
