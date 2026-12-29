@@ -162,6 +162,11 @@ and <em>r</em> is the band size.</p>
 FN_{Bloom} = (1 - p) * FN_{MinHash}\end{split}\]</div>
 <p>So LSHBloom will slightly increase the false positive rate and slightly decrease the false negative rate,
 depending on the value of p.</p>
+<p>Each band is hashed with SHA1 before it enters the Bloom filter. Filters saved to <code class="docutils literal notranslate"><span class="pre">save_dir</span></code>
+by earlier versions, which hashed a band as the sum of its values, must be rebuilt.
+A <code class="docutils literal notranslate"><span class="pre">format.json</span></code> file in <code class="docutils literal notranslate"><span class="pre">save_dir</span></code> records the saved format version. Opening a <code class="docutils literal notranslate"><span class="pre">save_dir</span></code>
+that holds Bloom filters without it, or with an older version, raises a <code class="docutils literal notranslate"><span class="pre">ValueError</span></code> asking
+you to rebuild the index.</p>
 </section>
 </section>
 
