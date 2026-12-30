@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import itertools
-import pickle
+import math
 import struct
 from collections.abc import Hashable
+from contextlib import ExitStack
+from numbers import Integral
 from typing import Callable, List, Optional, Union
 
 from scipy.integrate import quad as integrate
 
-from datasketch.minhash import MinHash, _check_scheme_consistency
+from datasketch.minhash import _SCHEME_LEGACY, MinHash, _check_scheme_consistency
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
     _DEFAULT_BUFFER_SIZE,
     _KEYS_NAME_SUFFIX,
     _RANDOM_NAME_LENGTH,
+    DictListStorage,
     OrderedStorage,
     UnorderedStorage,
     _random_name,
@@ -21,6 +24,8 @@ from datasketch.storage import (
     unordered_storage,
 )
 from datasketch.weighted_minhash import WeightedMinHash
+
+from .key_serialization import dumps_key, loads_key
 
 
 def _false_positive_probability(threshold, b, r):
@@ -33,6 +38,15 @@ def _false_negative_probability(threshold, b, r):
     _probability = lambda s: 1 - (1 - (1 - s ** float(r)) ** float(b))
     a, _err = integrate(_probability, threshold, 1.0)
     return a
+
+
+def _close_storages(storages):
+    """Close all storages that have connections to close, even if one of them raises an error."""
+    with ExitStack() as stack:
+        for storage in storages:
+            close = getattr(storage, "close", None)
+            if close is not None:
+                stack.callback(close)
 
 
 def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_weight):
@@ -50,6 +64,40 @@ def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_we
             if error < min_error:
                 min_error = error
                 opt = (b, r)
+    return opt
+
+
+def _reaches_recall(threshold, b, r, min_recall):
+    """Whether a set at the threshold is returned with a probability of at least `min_recall`."""
+    # The threshold is often a rounded decimal such as 0.1. Use the next float up and allow for the last digits, so
+    # that a target that is met exactly is not missed. This can overstate the recall by a similarly tiny amount.
+    band_match = math.nextafter(threshold, 1.0) ** r
+    # 1 - (1 - band_match) ** b, without losing digits when band_match is small.
+    recall = 1.0 if band_match == 1 else -math.expm1(b * math.log1p(-band_match))
+    return recall >= min_recall or math.isclose(recall, min_recall, rel_tol=1e-15)
+
+
+def _optimal_param_for_recall(threshold, num_perm, min_recall):
+    """Compute the `MinHashLSH` parameter that minimizes the false positive
+    probability among those that return a set at the threshold with a
+    probability of at least `min_recall`.
+    """
+    min_error = float("inf")
+    opt = None
+    for r in range(1, num_perm // 2 + 1):
+        for b in range(2, num_perm // r + 1):
+            if _reaches_recall(threshold, b, r, min_recall):
+                # More bands of the same size only add false positives.
+                fp = _false_positive_probability(threshold, b, r)
+                if fp < min_error:
+                    min_error = fp
+                    opt = (b, r)
+                break
+    if opt is None:
+        raise ValueError(
+            f"min_recall {min_recall} cannot be reached at threshold {threshold} with num_perm {num_perm}. "
+            "Use a larger num_perm or a lower min_recall."
+        )
     return opt
 
 
@@ -86,6 +134,11 @@ class MinHashLSH:
         hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to
             compress the index keys to reduce the memory footprint. This could cause a higher
             false positive rate.
+        min_recall (Optional[float]): If given, the optimizer only considers parameters that
+            return a set whose Jaccard similarity equals `threshold` with at least this
+            probability, and picks the one with the smallest probability of false positive.
+            More similar sets are returned with a higher probability. Must be between 0.0 and
+            1.0, exclusive. `weights` will be ignored if this is given. Cannot be combined with `params`.
 
     Note:
         `weights` must sum to 1.0, and the format is
@@ -93,6 +146,10 @@ class MinHashLSH:
         For example, if minimizing false negative (or maintaining high recall) is more
         important, assign more weight toward false negative: weights=(0.4, 0.6).
         Try to live with a small difference between weights (i.e. < 0.5).
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Examples:
         Create an index with 128 permutation functions optimized for Jaccard
@@ -103,6 +160,17 @@ class MinHashLSH:
             lsh = MinHashLSH(threshold=0.9, num_perm=128)
             print(lsh.b, lsh.r)
             # 5 25
+
+        These parameters favor precision: a set with a Jaccard similarity of
+        exactly 0.9 is returned with a probability of only 0.31. Use
+        `min_recall` to return it with a probability of at least 0.95, at the
+        cost of more candidates below the threshold:
+
+        .. code-block:: python
+
+            lsh = MinHashLSH(threshold=0.9, num_perm=128, min_recall=0.95)
+            print(lsh.b, lsh.r)
+            # 10 12
 
         The built-in optimizer will try to minimize the weighted sum of
         probabilities of false positive and false negative. The algorithm is
@@ -158,8 +226,14 @@ class MinHashLSH:
         storage_config: Optional[dict] = None,
         prepickle: Optional[bool] = None,
         hashfunc: Optional[Callable[[bytes], bytes]] = None,
+        min_recall: Optional[float] = None,
     ) -> None:
         storage_config = storage_config if storage_config else {"type": "dict"}
+        if storage_config["type"] == "mongo" and "collection_name" in storage_config.get("mongo", {}):
+            raise ValueError(
+                "A fixed collection_name would mix the keys and all bands in one MongoDB collection. "
+                "Use collection_prefix instead."
+            )
         self._buffer_size = _DEFAULT_BUFFER_SIZE
         if threshold > 1.0 or threshold < 0.0:
             raise ValueError("threshold must be in [0.0, 1.0]")
@@ -169,6 +243,11 @@ class MinHashLSH:
             raise ValueError("Weight must be in [0.0, 1.0]")
         if sum(weights) != 1.0:
             raise ValueError("Weights must sum to 1.0")
+        if min_recall is not None:
+            if params is not None:
+                raise ValueError("min_recall and params cannot be used together")
+            if not 0.0 < min_recall < 1.0:
+                raise ValueError("min_recall must be in (0.0, 1.0)")
         self.h = num_perm
         if params is not None:
             self.b, self.r = params
@@ -180,6 +259,8 @@ class MinHashLSH:
                     f"{self.b} * {self.r} = {self.b * self.r} -- it must be less than num_perm {num_perm}. "
                     "Did you forget to specify num_perm?"
                 )
+        elif min_recall is not None:
+            self.b, self.r = _optimal_param_for_recall(threshold, num_perm, min_recall)
         else:
             false_positive_weight, false_negative_weight = weights
             self.b, self.r = _optimal_param(threshold, num_perm, false_positive_weight, false_negative_weight)
@@ -196,19 +277,42 @@ class MinHashLSH:
             self._H = self._byteswap
 
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
-        self.hashtables: List[UnorderedStorage] = [
-            unordered_storage(
-                storage_config,
-                name=b"".join([basename, _BUCKET_NAME_SUFFIX, struct.pack(">H", i)]),
-            )
-            for i in range(self.b)
-        ]
+        is_mongo = storage_config["type"] == "mongo"
+        self.hashtables: List[UnorderedStorage] = []
         self.hashranges = [(i * self.r, (i + 1) * self.r) for i in range(self.b)]
-        self.keys: OrderedStorage = ordered_storage(storage_config, name=b"".join([basename, _KEYS_NAME_SUFFIX]))
+        try:
+            for i in range(self.b):
+                suffix = str(i).encode("ascii") if is_mongo else struct.pack(">H", i)
+                name = b"".join([basename, _BUCKET_NAME_SUFFIX, suffix])
+                self.hashtables.append(unordered_storage(storage_config, name=name))
+            self.keys: OrderedStorage = ordered_storage(storage_config, name=b"".join([basename, _KEYS_NAME_SUFFIX]))
+        except BaseException:
+            _close_storages(self.hashtables)
+            raise
         # The permutation scheme of the indexed MinHash, learned from the
         # first insert. Note that an index attached to pre-existing external
         # storage (e.g. Redis) re-learns the scheme on its first insert.
         self._minhash_scheme: Optional[str] = None
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        in_memory = isinstance(self.keys, DictListStorage)
+        if "_require_bytes_keys" not in state:
+            # Pickled before version 1.8.0: apply the same rule as the constructor.
+            self._require_bytes_keys = not (in_memory or self.prepickle)
+        if "_minhash_scheme" not in state:
+            # Pickled before version 2.0.0, when every MinHash used the legacy scheme.
+            # External storage is not read here, it re-learns the scheme on its first insert.
+            self._minhash_scheme = _SCHEME_LEGACY if in_memory and self.keys.size() > 0 else None
+
+    def close(self) -> None:
+        """Write buffered operations and close the connections of an index with MongoDB storage.
+
+        The index cannot be used afterwards. Create an index with the same
+        ``basename`` to open the stored data again. This method has no effect
+        for the other storage types.
+        """
+        _close_storages([*self.hashtables, self.keys])
 
     @property
     def buffer_size(self) -> int:
@@ -216,6 +320,9 @@ class MinHashLSH:
 
     @buffer_size.setter
     def buffer_size(self, value: int) -> None:
+        if isinstance(value, bool) or not isinstance(value, Integral) or value < 1:
+            raise ValueError("buffer_size must be a positive integer")
+        value = int(value)
         self.keys.buffer_size = value
         for t in self.hashtables:
             t.buffer_size = value
@@ -352,7 +459,7 @@ class MinHashLSH:
                 "Either pass bytes keys or use prepickle=True for automatic serialization."
             )
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         if check_duplication and key in self.keys:
             raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
@@ -459,7 +566,7 @@ class MinHashLSH:
             for key in hashtable.get(H):
                 candidates.add(key)
         if self.prepickle:
-            return [pickle.loads(key) for key in candidates]
+            return [loads_key(key) for key in candidates]
         return list(candidates)
 
     def add_to_query_buffer(self, minhash: Union[MinHash, WeightedMinHash]) -> None:
@@ -511,7 +618,7 @@ class MinHashLSH:
 
         candidates = set.intersection(*per_query_result_sets)
         if self.prepickle:
-            return [pickle.loads(key) for key in candidates]
+            return [loads_key(key) for key in candidates]
         return list(candidates)
 
     def __contains__(self, key: Hashable) -> bool:
@@ -523,7 +630,7 @@ class MinHashLSH:
 
         """
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         return key in self.keys
 
     def remove(self, key: Hashable) -> None:
@@ -550,7 +657,7 @@ class MinHashLSH:
 
         """
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         if key not in self.keys:
             raise ValueError("The given key does not exist")
         # A merged key holds b hashes per merged entry, so hash i is in band i % b.
@@ -602,7 +709,7 @@ class MinHashLSH:
                 for key in hashtable[H]:
                     candidates.add(key)
         if self.prepickle:
-            return {pickle.loads(key) for key in candidates}
+            return {loads_key(key) for key in candidates}
         return candidates
 
     def count(self) -> int:
@@ -632,7 +739,7 @@ class MinHashLSH:
             list: a list of dictionaries.
 
         """
-        key_set = [pickle.dumps(key) for key in set(keys)] if self.prepickle else list(set(keys))
+        key_set = [dumps_key(key) for key in set(keys)] if self.prepickle else list(set(keys))
         hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
         Hss = self.keys.getmany(*key_set)
         for key, Hs in zip(key_set, Hss):

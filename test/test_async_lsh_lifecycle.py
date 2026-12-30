@@ -2,6 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+from datasketch import MinHash
 from datasketch.aio import AsyncMinHashLSH
 
 
@@ -49,6 +50,31 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
                 for handle in (first, second, keys):
                     handle.close.assert_awaited_once()
 
+    async def test_failed_insert_drains_other_writes(self):
+        lsh = AsyncMinHashLSH(num_perm=8, params=(2, 4))
+        started, release = asyncio.Event(), asyncio.Event()
+        written = []
+
+        async def failing_insert(H, key, buffer):
+            await started.wait()
+            raise OSError("bucket write failed")
+
+        async def paused_insert(H, key, buffer):
+            started.set()
+            await release.wait()
+            written.append(key)
+
+        lsh.hashtables = [Mock(insert=failing_insert), Mock(insert=paused_insert)]
+        lsh.keys = Mock(has_key=AsyncMock(return_value=False), insert=AsyncMock())
+        async with asyncio.timeout(5):
+            with self.assertRaisesRegex(OSError, "bucket write failed"):
+                await lsh.insert(b"key", MinHash(num_perm=8))
+        # The paused write must be over, so that it cannot follow a clear().
+        release.set()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        self.assertEqual(written, [])
+
     async def test_count_uses_key_storage_only(self):
         lsh = AsyncMinHashLSH(params=(2, 4))
         lsh.keys = Mock(size=AsyncMock(return_value=9))
@@ -85,6 +111,53 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(set(names)), 300)
         # Existing indexes use one-byte suffixes, so these names must not change.
         self.assertEqual(names[:256], [b"many_bands_bucket_" + bytes([i]) for i in range(256)])
+
+    async def test_sessions_reject_invalid_batch_size(self):
+        lsh = AsyncMinHashLSH(params=(2, 4))
+        storages = [Mock(batch_size=7) for _ in range(3)]
+        *lsh.hashtables, lsh.keys = storages
+        default = lsh.batch_size
+        for session in (lsh.insertion_session, lsh.delete_session):
+            for size in (0, -1, 1.5, float("nan")):
+                with self.subTest(session=session.__name__, size=size):
+                    with self.assertRaisesRegex(ValueError, "batch_size must be a positive integer"):
+                        session(batch_size=size)
+                    self.assertEqual(lsh.batch_size, default)
+                    self.assertEqual([storage.batch_size for storage in storages], [7, 7, 7])
+            session(batch_size=1)
+            self.assertEqual([storage.batch_size for storage in storages], [1, 1, 1])
+            lsh.batch_size = default
+            for storage in storages:
+                storage.batch_size = 7
+
+    async def test_failed_setup_closes_opened_storages(self):
+        lsh = AsyncMinHashLSH(
+            num_perm=3,
+            params=(3, 1),
+            storage_config={"type": "aioredis", "basename": b"test_setup"},
+        )
+        opened = []
+
+        async def fake_open(config, name=None):
+            opened.append(_FakeAsyncStorage(name))
+            return opened[-1]
+
+        def fail_on_last_band(config, name=None):
+            # Raise while the coroutines are created, before any of them runs.
+            if name.endswith(b"_bucket_\x02"):
+                raise ValueError("last band failed")
+            return fake_open(config, name)
+
+        with (
+            patch("datasketch.aio.lsh.async_unordered_storage", new=fail_on_last_band),
+            patch("datasketch.aio.lsh.async_ordered_storage", side_effect=fake_open),
+            self.assertRaisesRegex(ValueError, "last band failed"),
+        ):
+            await lsh
+        # Nothing may open after the failure either.
+        await asyncio.sleep(0)
+        self.assertTrue(all(storage.closed for storage in opened))
+        self.assertIsNone(lsh.keys)
 
     async def test_reenter_after_close_creates_fresh_handles_for_same_index(self):
         created_unordered = []
