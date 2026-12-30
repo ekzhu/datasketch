@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import itertools
 import math
-import pickle
 import struct
 from collections.abc import Hashable
 from contextlib import ExitStack
@@ -25,6 +24,8 @@ from datasketch.storage import (
     unordered_storage,
 )
 from datasketch.weighted_minhash import WeightedMinHash
+
+from .key_serialization import dumps_key, loads_key
 
 
 def _false_positive_probability(threshold, b, r):
@@ -145,6 +146,10 @@ class MinHashLSH:
         For example, if minimizing false negative (or maintaining high recall) is more
         important, assign more weight toward false negative: weights=(0.4, 0.6).
         Try to live with a small difference between weights (i.e. < 0.5).
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Examples:
         Create an index with 128 permutation functions optimized for Jaccard
@@ -454,7 +459,7 @@ class MinHashLSH:
                 "Either pass bytes keys or use prepickle=True for automatic serialization."
             )
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         if check_duplication and key in self.keys:
             raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
@@ -561,7 +566,7 @@ class MinHashLSH:
             for key in hashtable.get(H):
                 candidates.add(key)
         if self.prepickle:
-            return [pickle.loads(key) for key in candidates]
+            return [loads_key(key) for key in candidates]
         return list(candidates)
 
     def add_to_query_buffer(self, minhash: Union[MinHash, WeightedMinHash]) -> None:
@@ -613,7 +618,7 @@ class MinHashLSH:
 
         candidates = set.intersection(*per_query_result_sets)
         if self.prepickle:
-            return [pickle.loads(key) for key in candidates]
+            return [loads_key(key) for key in candidates]
         return list(candidates)
 
     def __contains__(self, key: Hashable) -> bool:
@@ -625,7 +630,7 @@ class MinHashLSH:
 
         """
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         return key in self.keys
 
     def remove(self, key: Hashable) -> None:
@@ -652,7 +657,7 @@ class MinHashLSH:
 
         """
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         if key not in self.keys:
             raise ValueError("The given key does not exist")
         # A merged key holds b hashes per merged entry, so hash i is in band i % b.
@@ -704,7 +709,7 @@ class MinHashLSH:
                 for key in hashtable[H]:
                     candidates.add(key)
         if self.prepickle:
-            return {pickle.loads(key) for key in candidates}
+            return {loads_key(key) for key in candidates}
         return candidates
 
     def count(self) -> int:
@@ -734,7 +739,7 @@ class MinHashLSH:
             list: a list of dictionaries.
 
         """
-        key_set = [pickle.dumps(key) for key in set(keys)] if self.prepickle else list(set(keys))
+        key_set = [dumps_key(key) for key in set(keys)] if self.prepickle else list(set(keys))
         hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
         Hss = self.keys.getmany(*key_set)
         for key, Hs in zip(key_set, Hss):
