@@ -14,7 +14,7 @@ from datasketch.aio.storage import (
     async_ordered_storage,
     async_unordered_storage,
 )
-from datasketch.lsh import _optimal_param
+from datasketch.lsh import _optimal_param, _resolve_prepickle
 from datasketch.minhash import _check_scheme_consistency
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
@@ -70,17 +70,19 @@ async def _open_storages(coros):
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
+    Redis currently defaults to ``prepickle=True`` with a ``FutureWarning``.
+    MongoDB defaults to ``False``.
+
     :param float threshold: see :class:`datasketch.MinHashLSH`.
     :param int num_perm: see :class:`datasketch.MinHashLSH`.
     :param weights: see :class:`datasketch.MinHashLSH`.
     :type weights: tuple(float, float)
     :param tuple params: see :class:`datasketch.MinHashLSH`.
-    :param dict storage_config: New type of storage service - aiomongo - to use for storing
-                                hashtables and keys are implemented.
-                                If storage_config is None aiomongo storage will be used.
-    :param prepickle (bool, optional): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+    :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
+        connection settings. Defaults to MongoDB on localhost.
+    :param bool prepickle: Set to False to use raw byte keys. Enable pickling
+        only when you trust all writers to the backend.
+
     For example usage see :ref:`minhash_lsh_async`.
 
     .. note::
@@ -118,7 +120,7 @@ class AsyncMinHashLSH:
         self._num_perm = num_perm
         self._weights = weights
         self._params = params
-        self.prepickle = storage_config["type"] == "aioredis" if prepickle is None else prepickle
+        self.prepickle = _resolve_prepickle(prepickle, storage_config["type"])
         self._require_bytes_keys = not self.prepickle
 
         if self._threshold > 1.0 or self._threshold < 0.0:
