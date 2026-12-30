@@ -509,6 +509,31 @@ def test_minhash_lsh_mongo_layout_and_workflows(monkeypatch):
 
 
 @pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
+def test_mongo_restricted_keys_and_mixed_bucket(monkeypatch):
+    server = _FakeMongoServer()
+    monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
+    config = {"type": "mongo", "mongo": {"host": "localhost", "port": 27017}}
+    index = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config, prepickle=True)
+    sketch = MinHash(8)
+    sketch.update(b"apple")
+    legacy = uuid.uuid4()
+    try:
+        with pytest.raises(TypeError, match="UUID"):
+            index.insert(legacy, sketch)
+        assert index.is_empty()
+        index.insert(str(legacy), sketch)
+        assert index.query(sketch) == [str(legacy)]
+        band = index.keys.get(pickle.dumps(str(legacy)))[0]
+        index.hashtables[0].insert(band, pickle.dumps(legacy))
+        with pytest.raises(pickle.UnpicklingError):
+            index.query(sketch)
+        with pytest.raises(TypeError, match="UUID"):
+            index.remove(legacy)
+    finally:
+        index.close()
+
+
+@pytest.mark.skipif(storage_module.pymongo is None, reason="pymongo is unavailable")
 def test_minhash_lsh_mongo_pickle_after_config_change(monkeypatch):
     server = _FakeMongoServer()
     monkeypatch.setattr(storage_module.pymongo, "MongoClient", server.make_client)
