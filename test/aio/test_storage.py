@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import pickle
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,11 +35,8 @@ def _patch_redis(monkeypatch):
     events = []
     clients = []
 
-    def make_sync_client(**kwargs):
-        client = MagicMock()
-        client.connection_pool = object()
-        client.response_callbacks = {}
-        return client
+    def fail_sync_redis(*args, **kwargs):
+        raise AssertionError("AsyncRedisStorage must not construct a synchronous Redis client or buffer")
 
     def make_async_client(**kwargs):
         index = len(clients)
@@ -66,11 +64,80 @@ def _patch_redis(monkeypatch):
         buf.execute = AsyncMock(side_effect=execute)
         return buf
 
-    monkeypatch.setattr(sync_storage.redis, "Redis", make_sync_client)
-    monkeypatch.setattr(sync_storage, "RedisBuffer", lambda *args, **kwargs: MagicMock())
+    monkeypatch.setattr(sync_storage.redis, "Redis", fail_sync_redis)
+    monkeypatch.setattr(sync_storage, "RedisBuffer", fail_sync_redis)
     monkeypatch.setattr(aio_storage.redis, "Redis", make_async_client)
     monkeypatch.setattr(aio_storage, "AsyncRedisBuffer", make_buffer)
     return events, clients
+
+
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
+)
+async def test_async_redis_init_avoids_sync_client_and_uses_async_pool(monkeypatch, storage_cls_name):
+    """AsyncRedisStorage must not construct a sync Redis client and must accept an async ConnectionPool."""
+
+    def fail_sync_redis(*args, **kwargs):
+        raise AssertionError("AsyncRedisStorage must not construct a synchronous Redis client or buffer")
+
+    monkeypatch.setattr(sync_storage.redis, "Redis", fail_sync_redis)
+    monkeypatch.setattr(sync_storage, "RedisBuffer", fail_sync_redis)
+
+    storage_cls = getattr(aio_storage, storage_cls_name)
+    pool = aio_storage.redis.ConnectionPool(host="localhost", port=6379)
+    storage = storage_cls({"type": "aioredis", "redis": {"connection_pool": pool}}, name=b"async_pool")
+    default_named = storage_cls(STORAGE_CONFIG_REDIS)
+    try:
+        assert isinstance(storage._redis, aio_storage.redis.Redis)
+        assert storage._redis.connection_pool is pool
+        assert isinstance(storage._buffer, aio_storage.AsyncRedisBuffer)
+        assert storage._buffer.connection_pool is pool
+        assert storage._name == b"async_pool"
+        assert storage.initialized is True
+        assert isinstance(default_named._name, bytes)
+        assert len(default_named._name) == sync_storage._RANDOM_NAME_LENGTH
+    finally:
+        await storage.close()
+        await default_named.close()
+        await pool.aclose()
+
+
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
+)
+async def test_async_redis_buffer_size_propagates_and_survives_pickle(monkeypatch, storage_cls_name):
+    """Setting buffer_size or unpickling AsyncRedisStorage must update the underlying AsyncRedisBuffer."""
+    _events, _clients = _patch_redis(monkeypatch)
+    storage_cls = getattr(aio_storage, storage_cls_name)
+    storage = storage_cls(STORAGE_CONFIG_REDIS, name=b"test_storage")
+
+    storage.buffer_size = 17
+    assert storage.buffer_size == 17
+    assert storage.batch_size == 17
+    assert storage._buffer.buffer_size == 17
+
+    restored = pickle.loads(pickle.dumps(storage))
+    assert restored._name == b"test_storage"
+    assert restored.buffer_size == 17
+    assert restored.batch_size == 17
+    assert restored._buffer.buffer_size == 17
+
+    storage.batch_size = 23
+    assert storage.buffer_size == 23
+    assert storage._buffer.buffer_size == 23
+    await storage.empty_buffer()
+    assert storage.buffer_size == 23
+    assert storage.batch_size == 23
+    assert storage._buffer.buffer_size == 23
+
+    restored_after_batch = pickle.loads(pickle.dumps(storage))
+    assert restored_after_batch.buffer_size == 23
+    assert restored_after_batch.batch_size == 23
+    assert restored_after_batch._buffer.buffer_size == 23
 
 
 @_requires_redis
