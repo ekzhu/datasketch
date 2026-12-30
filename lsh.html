@@ -56,6 +56,7 @@
 <li class="toctree-l2"><a class="reference internal" href="#minhash-lsh-at-scale">MinHash LSH at scale</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#synchronous-mongodb-storage">Synchronous MongoDB Storage</a></li>
 <li class="toctree-l3"><a class="reference internal" href="#connecting-to-existing-minhash-lsh">Connecting to Existing MinHash LSH</a></li>
+<li class="toctree-l3"><a class="reference internal" href="#compatibility-of-pickled-keys">Compatibility of pickled keys</a></li>
 </ul>
 </li>
 <li class="toctree-l2"><a class="reference internal" href="#asynchronous-minhash-lsh-at-scale">Asynchronous MinHash LSH at scale</a></li>
@@ -418,6 +419,12 @@ merely to open an existing index after upgrading.</p>
 share it across multiple processes. There are two ways to do it:</p>
 <p>The recommended way is to use “pickling”. The MinHash LSH object is serializable
 so you can call <cite>pickle</cite>:</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Only unpickle a serialized MinHash LSH object from a trusted source.
+This is separate from the restricted decoding applied to keys returned by
+an external storage backend.</p>
+</div>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">pickle</span>
 
 <span class="c1"># Create your LSH object</span>
@@ -476,6 +483,73 @@ same cleared storage. If you switch MinHash permutation schemes after
 clearing, recreate any other handles that used the previous scheme.
 When choosing basenames for independent Redis indexes, ensure that their
 physical key prefixes do not overlap.</p>
+</section>
+<section id="compatibility-of-pickled-keys">
+<span id="lsh-key-compatibility"></span><h3>Compatibility of pickled keys<a class="headerlink" href="#compatibility-of-pickled-keys" title="Link to this heading"></a></h3>
+<p>With <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code>, MinHashLSH, AsyncMinHashLSH and MinHashLSHEnsemble
+decode stored keys with a restricted unpickler. Each value must contain
+one complete key. The loader rejects trailing data, object construction
+and unsupported types with <code class="docutils literal notranslate"><span class="pre">pickle.UnpicklingError</span></code>. This restriction
+does not authenticate the data or limit its size. Use byte keys with
+<code class="docutils literal notranslate"><span class="pre">prepickle=False</span></code> if other parties can write to the backend.</p>
+<table class="docutils align-default" id="id4">
+<caption><span class="caption-text">Backend key compatibility</span><a class="headerlink" href="#id4" title="Link to this table"></a></caption>
+<thead>
+<tr class="row-odd"><th class="head"><p>Key type</p></th>
+<th class="head"><p>Protocols 0–2</p></th>
+<th class="head"><p>Protocol 3</p></th>
+<th class="head"><p>Protocols 4–5</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">None</span></code>, <code class="docutils literal notranslate"><span class="pre">bool</span></code>, <code class="docutils literal notranslate"><span class="pre">int</span></code>, <code class="docutils literal notranslate"><span class="pre">float</span></code>, <code class="docutils literal notranslate"><span class="pre">str</span></code></p></td>
+<td><p>Supported</p></td>
+<td><p>Supported</p></td>
+<td><p>Supported</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bytes</span></code></p></td>
+<td><p>Requires migration</p></td>
+<td><p>Supported</p></td>
+<td><p>Supported</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">frozenset</span></code></p></td>
+<td><p>Requires migration</p></td>
+<td><p>Requires migration</p></td>
+<td><p>Supported</p></td>
+</tr>
+<tr class="row-odd"><td><p>Custom classes, UUIDs, dates, decimals, enums, named tuples and NumPy scalars</p></td>
+<td><p>Rejected</p></td>
+<td><p>Rejected</p></td>
+<td><p>Rejected</p></td>
+</tr>
+</tbody>
+</table>
+<p>Every member of a tuple or frozenset must also be supported by the
+stored protocol. Older encodings of bytes and frozensets require global
+construction opcodes that the loader rejects.</p>
+<p>Convert unsupported keys to stable built-in values before indexing. For
+example, use <code class="docutils literal notranslate"><span class="pre">int(key)</span></code> for <code class="docutils literal notranslate"><span class="pre">np.int64</span></code>, <code class="docutils literal notranslate"><span class="pre">str(key)</span></code> for <code class="docutils literal notranslate"><span class="pre">uuid.UUID</span></code> or
+<code class="docutils literal notranslate"><span class="pre">decimal.Decimal</span></code>, and <code class="docutils literal notranslate"><span class="pre">key.isoformat()</span></code> for <code class="docutils literal notranslate"><span class="pre">datetime.date</span></code>. For enums,
+use a stable name. Convert named tuples to plain tuples and check each
+member, including nested values such as <code class="docutils literal notranslate"><span class="pre">(&quot;doc&quot;,</span> <span class="pre">np.int64(3))</span></code>. Make
+sure distinct keys still have distinct identifiers after conversion.</p>
+<p><strong>Rebuild affected indexes before upgrading.</strong> One unsupported stored key
+makes every query that reaches its bucket raise <code class="docutils literal notranslate"><span class="pre">pickle.UnpicklingError</span></code>,
+even when the other matches are readable. You cannot use <code class="docutils literal notranslate"><span class="pre">remove()</span></code> with
+the original unsupported value because the key must pass validation first.</p>
+<p>New inserts use Python’s default pickle protocol. Lookups and deletions
+use the serialized bytes, so a readable key written with a different
+protocol can still fail a lookup. Check membership and removal as well
+as queries when upgrading.</p>
+<p>To migrate, create an index with a fresh backend <code class="docutils literal notranslate"><span class="pre">basename</span></code> and
+<code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code>, then insert supported keys and their MinHashes again from
+trusted source data. Recompute sketches from the original records when they
+are not retained separately. Convert custom object keys to stable built-in
+identifiers before insertion. Verify the rebuilt index before switching
+applications to its namespace. Retain the old index until verification
+is complete. Opening the old index leaves its stored keys unchanged.
+Never use unrestricted <code class="docutils literal notranslate"><span class="pre">pickle.loads</span></code> on backend payloads to bypass a
+decoding failure.</p>
 </section>
 </section>
 <section id="asynchronous-minhash-lsh-at-scale">

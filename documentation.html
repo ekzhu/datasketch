@@ -1282,6 +1282,11 @@ For example, if minimizing false negative (or maintaining high recall) is more
 important, assign more weight toward false negative: weights=(0.4, 0.6).
 Try to live with a small difference between weights (i.e. &lt; 0.5).</p>
 </div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code>, use supported built-in keys. For older
+indexes, see <a class="reference internal" href="lsh.html#lsh-key-compatibility"><span class="std std-ref">Compatibility of pickled keys</span></a> before upgrading.</p>
+</div>
 <p class="rubric">Examples</p>
 <p>Create an index with 128 permutation functions optimized for Jaccard
 threshold 0.9:</p>
@@ -1683,6 +1688,11 @@ insertion. If None, a default value is chosen based on the
 </dd>
 </dl>
 <p>For example usage see <a class="reference internal" href="lsh.html#minhash-lsh-async"><span class="std std-ref">Asynchronous MinHash LSH at scale</span></a>.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code>, use supported built-in keys. For older
+indexes, see <a class="reference internal" href="lsh.html#lsh-key-compatibility"><span class="std std-ref">Compatibility of pickled keys</span></a> before upgrading.</p>
+</div>
 <p>Example of supported storage configuration:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">MONGO</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"aiomongo"</span><span class="p">,</span> <span class="s2">"basename"</span><span class="p">:</span> <span class="s2">"base_name_1"</span><span class="p">,</span> <span class="s2">"mongo"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"host"</span><span class="p">:</span> <span class="s2">"localhost"</span><span class="p">,</span> <span class="s2">"port"</span><span class="p">:</span> <span class="mi">27017</span><span class="p">}}</span>
 </pre></div>
@@ -2259,6 +2269,11 @@ due to parallelism.</p>
 </div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code>, use supported built-in keys. For older
+indexes, see <a class="reference internal" href="lsh.html#lsh-key-compatibility"><span class="std std-ref">Compatibility of pickled keys</span></a> before upgrading.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
 <p>More information about the parameter <cite>m</cite> can be found in the
 <a class="reference external" href="https://github.com/ekzhu/lshensemble">Go implementation</a>
 of LSH Ensemble, in which <cite>m</cite> is named <cite>MaxK</cite>.</p>
@@ -2287,8 +2302,8 @@ and <code class="docutils literal notranslate"><span class="pre">size</span></co
     a set size is not positive, a MinHash has the wrong length,
     MinHashes have mixed permutation schemes, or a key appears
     more than once.</p></li>
-<li><p><strong>TypeError</strong> – If non-dict storage is configured with
-    <code class="docutils literal notranslate"><span class="pre">prepickle=False</span></code> and a key is not <code class="docutils literal notranslate"><span class="pre">bytes</span></code>.</p></li>
+<li><p><strong>TypeError</strong> – If a key is unsupported with <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code>, or
+    non-dict storage requires byte keys and a key is not <code class="docutils literal notranslate"><span class="pre">bytes</span></code>.</p></li>
 </ul>
 </dd>
 </dl>
