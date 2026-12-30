@@ -436,6 +436,27 @@ class TestMinHashLSH(unittest.TestCase):
         result = lsh2.query(m2)
         self.assertTrue("b" in result)
 
+    def test_redis_explicit_false_returns_raw_keys(self):
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSH(
+                num_perm=16,
+                params=(4, 4),
+                prepickle=False,
+                storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
+            )
+            signature = MinHash(16)
+            key = pickle.dumps("ordinary legacy key")
+            with self.assertRaisesRegex(TypeError, "bytes keys"):
+                lsh.insert("string key", signature)
+            lsh.insert(key, signature)
+
+            with patch("pickle.loads") as loads:
+                self.assertEqual(lsh.query(signature), [key])
+                lsh.add_to_query_buffer(signature)
+                self.assertEqual(lsh.collect_query_buffer(), [key])
+                self.assertEqual(lsh._query_b(signature, lsh.b), {key})
+                loads.assert_not_called()
+
     @staticmethod
     def _repickle_as_old(lsh):
         # Unpickling restores __dict__ without __init__, so an index pickled
@@ -497,7 +518,7 @@ class TestMinHashLSH(unittest.TestCase):
         m = MinHash(16)
         m.update(b"a")
         with patch("redis.Redis", fake_redis):
-            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config))
+            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config, prepickle=True))
             old.insert("a", m)
             self.assertEqual(old.query(m), ["a"])
             # Without pickled keys, only bytes keys are accepted, as in a new index.
@@ -511,6 +532,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             m1 = MinHash(16)
@@ -539,6 +561,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             m1 = MinHash(16)
@@ -560,6 +583,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             m1 = MinHash(16)
@@ -692,17 +716,18 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 num_perm=16,
                 params=(2, 8),
+                prepickle=False,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             self.assertEqual(lsh.count(), 0)
 
             m = MinHash(16)
             m.update(b"apple")
-            lsh.insert("a", m)
-            lsh.insert("b", m)
+            lsh.insert(b"a", m)
+            lsh.insert(b"b", m)
             self.assertEqual(lsh.count(), 2)
 
-            lsh.remove("a")
+            lsh.remove(b"a")
             self.assertEqual(lsh.count(), 1)
 
             lsh.clear()
@@ -840,11 +865,13 @@ class TestMinHashLSH(unittest.TestCase):
             lsh1 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             lsh2 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
 
@@ -885,6 +912,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh3 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             lsh3.insert("a", m5)
@@ -896,6 +924,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh4 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             lsh4.insert("a", m6)
@@ -907,6 +936,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
 

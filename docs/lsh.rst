@@ -225,11 +225,30 @@ environment. The Redis storage option can be configured using:
     from datasketch import MinHashLSH
 
     lsh = MinHashLSH(
-        threshold=0.5, num_perm=128, storage_config={
+        threshold=0.5, num_perm=128, prepickle=False, storage_config={
             'type': 'redis',
             'redis': {'host': 'localhost', 'port': 6379},
         }
     )
+
+If you omit ``prepickle`` for Redis, ``MinHashLSH``, ``AsyncMinHashLSH`` and
+``MinHashLSHEnsemble`` still use ``True`` and emit a ``FutureWarning``.
+A later release will default to ``False``. Set the option explicitly now
+on every client. For an existing trusted index with pickled keys, use
+``prepickle=True`` to keep receiving the original keys. Switching that
+index to ``False`` returns serialized bytes and can break lookups and
+deletions. Loading a pickled index object preserves its setting.
+
+.. warning::
+    With ``prepickle=True``, queries deserialize keys supplied by the backend.
+    Only enable it when you trust every writer. Keep ``prepickle=False``
+    for shared storage where other parties can modify the data.
+
+To migrate, rebuild from the original records with byte keys under a new
+``basename``. Verify queries, membership and deletion before switching all
+readers and writers together. Use ``prepickle=True`` only with trusted storage
+and supported key types. Keep the same setting across clients sharing an
+index.
 
 To insert a large number of MinHashes in sequence, it is advisable to use
 an insertion session. This reduces the number of network calls during
@@ -237,7 +256,7 @@ bulk insertion.
 
 .. code:: python
 
-      data_list = [("m1", m1), ("m2", m2), ("m3", m3)]
+      data_list = [(b"m1", m1), (b"m2", m2), (b"m3", m3)]
 
       with lsh.insertion_session() as session:
          for key, minhash in data_list:
@@ -406,7 +425,7 @@ first creating the LSH. For example:
     
     # For Redis.
     lsh = MinHashLSH(
-        threshold=0.5, num_perm=128, storage_config={
+        threshold=0.5, num_perm=128, prepickle=False, storage_config={
             'type': 'redis',
             'basename': b'unique_name_6ac4fg',
             'redis': {'host': 'localhost', 'port': 6379},
@@ -692,9 +711,12 @@ This backend requires redis-py 5.0.1 or newer.
 
 .. code:: python
 
-    _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': '6379'}}
+    from datasketch.aio import AsyncMinHashLSH
 
-The `redis` key in `_storage` is passed to `redis.Redis` directly, which
+    _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': 6379}}
+    lsh = AsyncMinHashLSH(storage_config=_storage, prepickle=False)
+
+The `redis` key in `_storage` is passed to `redis.asyncio.Redis` directly, which
 means you can pass custom Redis arguments yourself.
 
 Common Issues with MinHash LSH
