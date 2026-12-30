@@ -95,7 +95,7 @@
     <span class="n">async_ordered_storage</span><span class="p">,</span>
     <span class="n">async_unordered_storage</span><span class="p">,</span>
 <span class="p">)</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.lsh</span><span class="w"> </span><span class="kn">import</span> <span class="n">_optimal_param</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.lsh</span><span class="w"> </span><span class="kn">import</span> <span class="n">_optimal_param</span><span class="p">,</span> <span class="n">_resolve_prepickle</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">_check_scheme_consistency</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.storage</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_BUCKET_NAME_SUFFIX</span><span class="p">,</span>
@@ -153,17 +153,19 @@
 <span class="k">class</span><span class="w"> </span><span class="nc">AsyncMinHashLSH</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Asynchronous MinHashLSH index.</span>
 
+<span class="sd">    Redis currently defaults to ``prepickle=True`` with a ``FutureWarning``.</span>
+<span class="sd">    MongoDB defaults to ``False``.</span>
+
 <span class="sd">    :param float threshold: see :class:`datasketch.MinHashLSH`.</span>
 <span class="sd">    :param int num_perm: see :class:`datasketch.MinHashLSH`.</span>
 <span class="sd">    :param weights: see :class:`datasketch.MinHashLSH`.</span>
 <span class="sd">    :type weights: tuple(float, float)</span>
 <span class="sd">    :param tuple params: see :class:`datasketch.MinHashLSH`.</span>
-<span class="sd">    :param dict storage_config: New type of storage service - aiomongo - to use for storing</span>
-<span class="sd">                                hashtables and keys are implemented.</span>
-<span class="sd">                                If storage_config is None aiomongo storage will be used.</span>
-<span class="sd">    :param prepickle (bool, optional): If True, all keys are pickled to bytes before</span>
-<span class="sd">            insertion. If None, a default value is chosen based on the</span>
-<span class="sd">            `storage_config`.</span>
+<span class="sd">    :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)</span>
+<span class="sd">        connection settings. Defaults to MongoDB on localhost.</span>
+<span class="sd">    :param bool prepickle: Set to False to use raw byte keys. Enable pickling</span>
+<span class="sd">        only when you trust all writers to the backend.</span>
+
 <span class="sd">    For example usage see :ref:`minhash_lsh_async`.</span>
 
 <span class="sd">    .. note::</span>
@@ -203,7 +205,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">_num_perm</span> <span class="o">=</span> <span class="n">num_perm</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_weights</span> <span class="o">=</span> <span class="n">weights</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_params</span> <span class="o">=</span> <span class="n">params</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">prepickle</span> <span class="o">=</span> <span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"aioredis"</span> <span class="k">if</span> <span class="n">prepickle</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">prepickle</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">prepickle</span> <span class="o">=</span> <span class="n">_resolve_prepickle</span><span class="p">(</span><span class="n">prepickle</span><span class="p">,</span> <span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">])</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_require_bytes_keys</span> <span class="o">=</span> <span class="ow">not</span> <span class="bp">self</span><span class="o">.</span><span class="n">prepickle</span>
 
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_threshold</span> <span class="o">&gt;</span> <span class="mf">1.0</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">_threshold</span> <span class="o">&lt;</span> <span class="mf">0.0</span><span class="p">:</span>

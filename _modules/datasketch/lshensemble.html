@@ -88,7 +88,7 @@
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.lsh</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHashLSH</span><span class="p">,</span> <span class="n">integrate</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.lsh</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHashLSH</span><span class="p">,</span> <span class="n">_resolve_prepickle</span><span class="p">,</span> <span class="n">integrate</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.lshensemble_partition</span><span class="w"> </span><span class="kn">import</span> <span class="n">optimal_partitions</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHash</span><span class="p">,</span> <span class="n">_check_scheme_consistency</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.storage</span><span class="w"> </span><span class="kn">import</span> <span class="n">_RANDOM_NAME_LENGTH</span><span class="p">,</span> <span class="n">_random_name</span>
@@ -174,9 +174,9 @@
 <span class="sd">            Cassandra limits table names to 48 characters. With Cassandra storage, the table</span>
 <span class="sd">            names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the</span>
 <span class="sd">            partition and `r`, so a `basename` can have any length.</span>
-<span class="sd">        prepickle (Optional[bool]): If True, all keys are pickled to bytes before</span>
-<span class="sd">            insertion. If None, a default value is chosen based on the</span>
-<span class="sd">            `storage_config`.</span>
+<span class="sd">        prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle</span>
+<span class="sd">            them on query. Only use with trusted storage. Redis currently defaults</span>
+<span class="sd">            to True with a FutureWarning. Other backends default to False.</span>
 
 <span class="sd">    Note:</span>
 <span class="sd">        Using more partitions (`num_part`) leads to better accuracy, at the</span>
@@ -230,6 +230,7 @@
         <span class="bp">self</span><span class="o">.</span><span class="n">h</span> <span class="o">=</span> <span class="n">num_perm</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">m</span> <span class="o">=</span> <span class="n">m</span>
         <span class="n">rs</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_init_optimal_params</span><span class="p">(</span><span class="n">weights</span><span class="p">)</span>
+        <span class="n">prepickle</span> <span class="o">=</span> <span class="n">_resolve_prepickle</span><span class="p">(</span><span class="n">prepickle</span><span class="p">,</span> <span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">])</span>
         <span class="c1"># Initialize multiple LSH indexes for each partition</span>
         <span class="n">basename</span> <span class="o">=</span> <span class="n">storage_config</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"basename"</span><span class="p">,</span> <span class="n">_random_name</span><span class="p">(</span><span class="n">_RANDOM_NAME_LENGTH</span><span class="p">))</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">indexes</span> <span class="o">=</span> <span class="p">[</span>

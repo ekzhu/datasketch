@@ -291,17 +291,35 @@ environment. The Redis storage option can be configured using:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">datasketch</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHashLSH</span>
 
 <span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span>
-    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
+    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">prepickle</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
         <span class="s1">'type'</span><span class="p">:</span> <span class="s1">'redis'</span><span class="p">,</span>
         <span class="s1">'redis'</span><span class="p">:</span> <span class="p">{</span><span class="s1">'host'</span><span class="p">:</span> <span class="s1">'localhost'</span><span class="p">,</span> <span class="s1">'port'</span><span class="p">:</span> <span class="mi">6379</span><span class="p">},</span>
     <span class="p">}</span>
 <span class="p">)</span>
 </pre></div>
 </div>
+<p>If you omit <code class="docutils literal notranslate"><span class="pre">prepickle</span></code> for Redis, <code class="docutils literal notranslate"><span class="pre">MinHashLSH</span></code>, <code class="docutils literal notranslate"><span class="pre">AsyncMinHashLSH</span></code> and
+<code class="docutils literal notranslate"><span class="pre">MinHashLSHEnsemble</span></code> still use <code class="docutils literal notranslate"><span class="pre">True</span></code> and emit a <code class="docutils literal notranslate"><span class="pre">FutureWarning</span></code>.
+A later release will default to <code class="docutils literal notranslate"><span class="pre">False</span></code>. Set the option explicitly now
+on every client. For an existing trusted index with pickled keys, use
+<code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code> to keep receiving the original keys. Switching that
+index to <code class="docutils literal notranslate"><span class="pre">False</span></code> returns serialized bytes and can break lookups and
+deletions. Loading a pickled index object preserves its setting.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code>, queries deserialize keys supplied by the backend.
+Only enable it when you trust every writer. Keep <code class="docutils literal notranslate"><span class="pre">prepickle=False</span></code>
+for shared storage where other parties can modify the data.</p>
+</div>
+<p>To migrate, rebuild from the original records with byte keys under a new
+<code class="docutils literal notranslate"><span class="pre">basename</span></code>. Verify queries, membership and deletion before switching all
+readers and writers together. Use <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code> only with trusted storage
+and supported key types. Keep the same setting across clients sharing an
+index.</p>
 <p>To insert a large number of MinHashes in sequence, it is advisable to use
 an insertion session. This reduces the number of network calls during
 bulk insertion.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">data_list</span> <span class="o">=</span> <span class="p">[(</span><span class="s2">"m1"</span><span class="p">,</span> <span class="n">m1</span><span class="p">),</span> <span class="p">(</span><span class="s2">"m2"</span><span class="p">,</span> <span class="n">m2</span><span class="p">),</span> <span class="p">(</span><span class="s2">"m3"</span><span class="p">,</span> <span class="n">m3</span><span class="p">)]</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">data_list</span> <span class="o">=</span> <span class="p">[(</span><span class="sa">b</span><span class="s2">"m1"</span><span class="p">,</span> <span class="n">m1</span><span class="p">),</span> <span class="p">(</span><span class="sa">b</span><span class="s2">"m2"</span><span class="p">,</span> <span class="n">m2</span><span class="p">),</span> <span class="p">(</span><span class="sa">b</span><span class="s2">"m3"</span><span class="p">,</span> <span class="n">m3</span><span class="p">)]</span>
 
 <span class="k">with</span> <span class="n">lsh</span><span class="o">.</span><span class="n">insertion_session</span><span class="p">()</span> <span class="k">as</span> <span class="n">session</span><span class="p">:</span>
    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">minhash</span> <span class="ow">in</span> <span class="n">data_list</span><span class="p">:</span>
@@ -444,7 +462,7 @@ such as various parameter settings in a single location.</p>
 first creating the LSH. For example:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># For Redis.</span>
 <span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span>
-    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
+    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span> <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">prepickle</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
         <span class="s1">'type'</span><span class="p">:</span> <span class="s1">'redis'</span><span class="p">,</span>
         <span class="s1">'basename'</span><span class="p">:</span> <span class="sa">b</span><span class="s1">'unique_name_6ac4fg'</span><span class="p">,</span>
         <span class="s1">'redis'</span><span class="p">:</span> <span class="p">{</span><span class="s1">'host'</span><span class="p">:</span> <span class="s1">'localhost'</span><span class="p">,</span> <span class="s1">'port'</span><span class="p">:</span> <span class="mi">6379</span><span class="p">},</span>
@@ -704,10 +722,13 @@ insertion session:</p>
 </div>
 <p>For <cite>AsyncMinHashLSH</cite> with redis, put your redis configurations in the storage config under the key <cite>redis</cite>.
 This backend requires redis-py 5.0.1 or newer.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">_storage</span> <span class="o">=</span> <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="s1">'aioredis'</span><span class="p">,</span> <span class="s1">'redis'</span><span class="p">:</span> <span class="p">{</span><span class="s1">'host'</span><span class="p">:</span> <span class="s1">'127.0.0.1'</span><span class="p">,</span> <span class="s1">'port'</span><span class="p">:</span> <span class="s1">'6379'</span><span class="p">}}</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.aio</span><span class="w"> </span><span class="kn">import</span> <span class="n">AsyncMinHashLSH</span>
+
+<span class="n">_storage</span> <span class="o">=</span> <span class="p">{</span><span class="s1">'type'</span><span class="p">:</span> <span class="s1">'aioredis'</span><span class="p">,</span> <span class="s1">'redis'</span><span class="p">:</span> <span class="p">{</span><span class="s1">'host'</span><span class="p">:</span> <span class="s1">'127.0.0.1'</span><span class="p">,</span> <span class="s1">'port'</span><span class="p">:</span> <span class="mi">6379</span><span class="p">}}</span>
+<span class="n">lsh</span> <span class="o">=</span> <span class="n">AsyncMinHashLSH</span><span class="p">(</span><span class="n">storage_config</span><span class="o">=</span><span class="n">_storage</span><span class="p">,</span> <span class="n">prepickle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>The <cite>redis</cite> key in <cite>_storage</cite> is passed to <cite>redis.Redis</cite> directly, which
+<p>The <cite>redis</cite> key in <cite>_storage</cite> is passed to <cite>redis.asyncio.Redis</cite> directly, which
 means you can pass custom Redis arguments yourself.</p>
 </section>
 <section id="common-issues-with-minhash-lsh">

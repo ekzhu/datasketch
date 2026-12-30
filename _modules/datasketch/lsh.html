@@ -84,6 +84,7 @@
 <span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">struct</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">collections.abc</span><span class="w"> </span><span class="kn">import</span> <span class="n">Hashable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">contextlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">ExitStack</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">numbers</span><span class="w"> </span><span class="kn">import</span> <span class="n">Integral</span>
@@ -107,6 +108,21 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">datasketch.weighted_minhash</span><span class="w"> </span><span class="kn">import</span> <span class="n">WeightedMinHash</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">.key_serialization</span><span class="w"> </span><span class="kn">import</span> <span class="n">dumps_key</span><span class="p">,</span> <span class="n">loads_key</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_resolve_prepickle</span><span class="p">(</span><span class="n">prepickle</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">bool</span><span class="p">],</span> <span class="n">storage_type</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">prepickle</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">prepickle</span>
+    <span class="k">if</span> <span class="n">storage_type</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">(</span><span class="s2">"redis"</span><span class="p">,</span> <span class="s2">"aioredis"</span><span class="p">):</span>
+        <span class="k">return</span> <span class="kc">False</span>
+    <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
+        <span class="s2">"prepickle defaults to True for Redis storage and will default to False in a later release. "</span>
+        <span class="s2">"Set prepickle=True to keep using pickled keys only if you trust all writers, "</span>
+        <span class="s2">"or prepickle=False to use byte keys."</span><span class="p">,</span>
+        <span class="ne">FutureWarning</span><span class="p">,</span>
+        <span class="n">stacklevel</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">return</span> <span class="kc">True</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">_false_positive_probability</span><span class="p">(</span><span class="n">threshold</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">r</span><span class="p">):</span>
@@ -211,9 +227,9 @@
 <span class="sd">            `basename` is an optional property whose value will be used as the prefix to</span>
 <span class="sd">            stored keys. If this is not set, a random string will be generated instead. If you</span>
 <span class="sd">            set this, you will be responsible for ensuring there are no key collisions.</span>
-<span class="sd">        prepickle (Optional[bool]): If True, all keys are pickled to bytes before</span>
-<span class="sd">            insertion. If not specified, a default value is chosen based on the</span>
-<span class="sd">            `storage_config`.</span>
+<span class="sd">        prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle</span>
+<span class="sd">            them on query. Only use with trusted storage. Redis currently defaults</span>
+<span class="sd">            to True with a FutureWarning. Other backends default to False.</span>
 <span class="sd">        hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to</span>
 <span class="sd">            compress the index keys to reduce the memory footprint. This could cause a higher</span>
 <span class="sd">            false positive rate.</span>
@@ -284,6 +300,7 @@
 <span class="sd">            lsh = MinHashLSH(</span>
 <span class="sd">                threshold=0.9,</span>
 <span class="sd">                num_perm=128,</span>
+<span class="sd">                prepickle=False,</span>
 <span class="sd">                storage_config={</span>
 <span class="sd">                    "type": "redis",</span>
 <span class="sd">                    "basename": b"mylsh",  # optional, defaults to a random string.</span>
@@ -352,7 +369,7 @@
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">b</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
             <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s2">"The number of bands are too small (b &lt; 2)"</span><span class="p">)</span>
 
-        <span class="bp">self</span><span class="o">.</span><span class="n">prepickle</span> <span class="o">=</span> <span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"redis"</span> <span class="k">if</span> <span class="n">prepickle</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">prepickle</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">prepickle</span> <span class="o">=</span> <span class="n">_resolve_prepickle</span><span class="p">(</span><span class="n">prepickle</span><span class="p">,</span> <span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">])</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">_require_bytes_keys</span> <span class="o">=</span> <span class="ow">not</span> <span class="p">(</span><span class="n">storage_config</span><span class="p">[</span><span class="s2">"type"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"dict"</span> <span class="ow">or</span> <span class="bp">self</span><span class="o">.</span><span class="n">prepickle</span><span class="p">)</span>
 
         <span class="bp">self</span><span class="o">.</span><span class="n">hashfunc</span> <span class="o">=</span> <span class="n">hashfunc</span>
@@ -471,36 +488,25 @@
 <span class="w">        </span><span class="sd">"""Create a context manager for fast insertion into this index.</span>
 
 <span class="sd">        Args:</span>
-<span class="sd">        e         buffer_size (int): The buffer size for insert_session mode (default=50000).</span>
+<span class="sd">            buffer_size (int): The buffer size for inserts (default 50000).</span>
 
 <span class="sd">        Returns:</span>
-<span class="sd">                 MinHashLSHInsertionSession: The context manager.</span>
+<span class="sd">            MinHashLSHInsertionSession: The context manager.</span>
 
 <span class="sd">        Example:</span>
-<span class="sd">                 Insert 100 MinHashes into an Redis-backed index using a session:</span>
+<span class="sd">            Insert two sketches with byte keys into a Redis-backed index.</span>
 
-<span class="sd">                 .. code-block:: python</span>
+<span class="sd">            .. code-block:: python</span>
 
-<span class="sd">                     from datasketch import MinHash, MinHashLSH</span>
-<span class="sd">                     import numpy as np</span>
+<span class="sd">                from datasketch import MinHash, MinHashLSH</span>
 
-<span class="sd">                     minhashes = []</span>
-<span class="sd">                     for i in range(100):</span>
-<span class="sd">                         m = MinHash(num_perm=128)</span>
-<span class="sd">                         m.update_batch(np.random.randint(low=0, high=30, size=10))</span>
-<span class="sd">                         minhashes.append(m)</span>
-
-<span class="sd">                     lsh = MinHashLSH(</span>
-<span class="sd">                         threshold=0.5,</span>
-<span class="sd">                         num_perm=128,</span>
-<span class="sd">                         storage_config={</span>
-<span class="sd">                             "type": "redis",</span>
-<span class="sd">                             "redis": {"host": "localhost", "port": 6379},</span>
-<span class="sd">                         },</span>
-<span class="sd">                     )</span>
-<span class="sd">                     with lsh.insertion_session() as session:</span>
-<span class="sd">                         for i, m in enumerate(minhashes):</span>
-<span class="sd">                             session.insert(i, m)</span>
+<span class="sd">                config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}</span>
+<span class="sd">                lsh = MinHashLSH(num_perm=128, storage_config=config, prepickle=False)</span>
+<span class="sd">                with lsh.insertion_session() as session:</span>
+<span class="sd">                    for key, text in [(b"doc-1", b"red apple"), (b"doc-2", b"green apple")]:</span>
+<span class="sd">                        sketch = MinHash(num_perm=128)</span>
+<span class="sd">                        sketch.update_batch(text.split())</span>
+<span class="sd">                        session.insert(key, sketch)</span>
 
 <span class="sd">        """</span>
         <span class="k">return</span> <span class="n">MinHashLSHInsertionSession</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">buffer_size</span><span class="o">=</span><span class="n">buffer_size</span><span class="p">)</span></div>
@@ -512,33 +518,19 @@
 <span class="w">        </span><span class="sd">"""Create a context manager for fast deletion from this index.</span>
 
 <span class="sd">        Args:</span>
-<span class="sd">                buffer_size (int): The buffer size for deletion operations (default=50000).</span>
+<span class="sd">            buffer_size (int): The buffer size for deletions (default 50000).</span>
 
 <span class="sd">        Returns:</span>
-<span class="sd">                MinHashLSHDeletionSession: The context manager.</span>
+<span class="sd">            MinHashLSHDeletionSession: The context manager.</span>
 
-<span class="sd">        r    Example:</span>
-<span class="sd">                Delete keys from a Redis-backed index using a session:</span>
+<span class="sd">        Example:</span>
+<span class="sd">            Remove the byte keys inserted in the :meth:`insertion_session` example.</span>
 
-<span class="sd">                .. code-block:: python</span>
+<span class="sd">            .. code-block:: python</span>
 
-<span class="sd">                    from datasketch import MinHashLSH</span>
-
-<span class="sd">                    lsh = MinHashLSH(</span>
-<span class="sd">                        threshold=0.5,</span>
-<span class="sd">                        num_perm=128,</span>
-<span class="sd">                        storage_config={</span>
-<span class="sd">                            "type": "redis",</span>
-<span class="sd">                            "redis": {"host": "localhost", "port": 6379},</span>
-<span class="sd">                        },</span>
-<span class="sd">                    )</span>
-
-<span class="sd">                    # ... insert some data ...</span>
-
-<span class="sd">                    keys_to_delete = ["key1", "key2", "key3"]</span>
-<span class="sd">                    with lsh.deletion_session() as session:</span>
-<span class="sd">                        for key in keys_to_delete:</span>
-<span class="sd">                            session.remove(key)</span>
+<span class="sd">                with lsh.deletion_session() as session:</span>
+<span class="sd">                    for key in [b"doc-1", b"doc-2"]:</span>
+<span class="sd">                        session.remove(key)</span>
 
 <span class="sd">        """</span>
         <span class="k">return</span> <span class="n">MinHashLSHDeletionSession</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">buffer_size</span><span class="o">=</span><span class="n">buffer_size</span><span class="p">)</span></div>

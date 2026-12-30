@@ -1260,9 +1260,9 @@ hashtables and keys.
 <cite>basename</cite> is an optional property whose value will be used as the prefix to
 stored keys. If this is not set, a random string will be generated instead. If you
 set this, you will be responsible for ensuring there are no key collisions.</p></li>
-<li><p><strong>prepickle</strong> (<em>Optional</em><em>[</em><em>bool</em><em>]</em>) – If True, all keys are pickled to bytes before
-insertion. If not specified, a default value is chosen based on the
-<cite>storage_config</cite>.</p></li>
+<li><p><strong>prepickle</strong> (<em>Optional</em><em>[</em><em>bool</em><em>]</em>) – If True, pickle keys on insertion and unpickle
+them on query. Only use with trusted storage. Redis currently defaults
+to True with a FutureWarning. Other backends default to False.</p></li>
 <li><p><strong>hashfunc</strong> (<em>Optional</em><em>[</em><em>Callable</em><em>[</em><em>[</em><em>bytes</em><em>]</em><em>, </em><em>bytes</em><em>]</em><em>]</em>) – If a hash function is provided it will be used to
 compress the index keys to reduce the memory footprint. This could cause a higher
 false positive rate.</p></li>
@@ -1326,6 +1326,7 @@ optimization step:</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span>
     <span class="n">threshold</span><span class="o">=</span><span class="mf">0.9</span><span class="p">,</span>
     <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
+    <span class="n">prepickle</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span>
     <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
         <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"redis"</span><span class="p">,</span>
         <span class="s2">"basename"</span><span class="p">:</span> <span class="sa">b</span><span class="s2">"mylsh"</span><span class="p">,</span>  <span class="c1"># optional, defaults to a random string.</span>
@@ -1404,38 +1405,28 @@ effective index parameters are equivalent.</p>
 <dt class="sig sig-object py" id="datasketch.MinHashLSH.insertion_session">
 <span class="sig-name descname"><span class="pre">insertion_session</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">buffer_size</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">50000</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">MinHashLSHInsertionSession</span></span></span><a class="reference internal" href="_modules/datasketch/lsh.html#MinHashLSH.insertion_session"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.MinHashLSH.insertion_session" title="Link to this definition"></a></dt>
 <dd><p>Create a context manager for fast insertion into this index.</p>
-<p>Args:
-e         buffer_size (int): The buffer size for insert_session mode (default=50000).</p>
 <dl class="field-list simple">
-<dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>The context manager.</p>
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>buffer_size</strong> (<em>int</em>) – The buffer size for inserts (default 50000).</p>
 </dd>
-<dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p>MinHashLSHInsertionSession</p>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>The context manager.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>MinHashLSHInsertionSession</p>
 </dd>
 </dl>
 <p class="rubric">Example</p>
-<p>Insert 100 MinHashes into an Redis-backed index using a session:</p>
+<p>Insert two sketches with byte keys into a Redis-backed index.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">datasketch</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHash</span><span class="p">,</span> <span class="n">MinHashLSH</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
 
-<span class="n">minhashes</span> <span class="o">=</span> <span class="p">[]</span>
-<span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">100</span><span class="p">):</span>
-    <span class="n">m</span> <span class="o">=</span> <span class="n">MinHash</span><span class="p">(</span><span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">)</span>
-    <span class="n">m</span><span class="o">.</span><span class="n">update_batch</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">randint</span><span class="p">(</span><span class="n">low</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">high</span><span class="o">=</span><span class="mi">30</span><span class="p">,</span> <span class="n">size</span><span class="o">=</span><span class="mi">10</span><span class="p">))</span>
-    <span class="n">minhashes</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">m</span><span class="p">)</span>
-
-<span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span>
-    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
-    <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
-    <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
-        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"redis"</span><span class="p">,</span>
-        <span class="s2">"redis"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"host"</span><span class="p">:</span> <span class="s2">"localhost"</span><span class="p">,</span> <span class="s2">"port"</span><span class="p">:</span> <span class="mi">6379</span><span class="p">},</span>
-    <span class="p">},</span>
-<span class="p">)</span>
+<span class="n">config</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"type"</span><span class="p">:</span> <span class="s2">"redis"</span><span class="p">,</span> <span class="s2">"redis"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"host"</span><span class="p">:</span> <span class="s2">"localhost"</span><span class="p">,</span> <span class="s2">"port"</span><span class="p">:</span> <span class="mi">6379</span><span class="p">}}</span>
+<span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span><span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span> <span class="n">storage_config</span><span class="o">=</span><span class="n">config</span><span class="p">,</span> <span class="n">prepickle</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
 <span class="k">with</span> <span class="n">lsh</span><span class="o">.</span><span class="n">insertion_session</span><span class="p">()</span> <span class="k">as</span> <span class="n">session</span><span class="p">:</span>
-    <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">m</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">minhashes</span><span class="p">):</span>
-        <span class="n">session</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="n">m</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">key</span><span class="p">,</span> <span class="n">text</span> <span class="ow">in</span> <span class="p">[(</span><span class="sa">b</span><span class="s2">"doc-1"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"red apple"</span><span class="p">),</span> <span class="p">(</span><span class="sa">b</span><span class="s2">"doc-2"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"green apple"</span><span class="p">)]:</span>
+        <span class="n">sketch</span> <span class="o">=</span> <span class="n">MinHash</span><span class="p">(</span><span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">)</span>
+        <span class="n">sketch</span><span class="o">.</span><span class="n">update_batch</span><span class="p">(</span><span class="n">text</span><span class="o">.</span><span class="n">split</span><span class="p">())</span>
+        <span class="n">session</span><span class="o">.</span><span class="n">insert</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">sketch</span><span class="p">)</span>
 </pre></div>
 </div>
 </dd></dl>
@@ -1446,7 +1437,7 @@ e         buffer_size (int): The buffer size for insert_session mode (default=50
 <dd><p>Create a context manager for fast deletion from this index.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>buffer_size</strong> (<em>int</em>) – The buffer size for deletion operations (default=50000).</p>
+<dd class="field-odd"><p><strong>buffer_size</strong> (<em>int</em>) – The buffer size for deletions (default 50000).</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>The context manager.</p>
@@ -1455,29 +1446,13 @@ e         buffer_size (int): The buffer size for insert_session mode (default=50
 <dd class="field-odd"><p>MinHashLSHDeletionSession</p>
 </dd>
 </dl>
-<dl>
-<dt>r    Example:</dt><dd><p>Delete keys from a Redis-backed index using a session:</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">datasketch</span><span class="w"> </span><span class="kn">import</span> <span class="n">MinHashLSH</span>
-
-<span class="n">lsh</span> <span class="o">=</span> <span class="n">MinHashLSH</span><span class="p">(</span>
-    <span class="n">threshold</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
-    <span class="n">num_perm</span><span class="o">=</span><span class="mi">128</span><span class="p">,</span>
-    <span class="n">storage_config</span><span class="o">=</span><span class="p">{</span>
-        <span class="s2">"type"</span><span class="p">:</span> <span class="s2">"redis"</span><span class="p">,</span>
-        <span class="s2">"redis"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"host"</span><span class="p">:</span> <span class="s2">"localhost"</span><span class="p">,</span> <span class="s2">"port"</span><span class="p">:</span> <span class="mi">6379</span><span class="p">},</span>
-    <span class="p">},</span>
-<span class="p">)</span>
-
-<span class="c1"># ... insert some data ...</span>
-
-<span class="n">keys_to_delete</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"key1"</span><span class="p">,</span> <span class="s2">"key2"</span><span class="p">,</span> <span class="s2">"key3"</span><span class="p">]</span>
-<span class="k">with</span> <span class="n">lsh</span><span class="o">.</span><span class="n">deletion_session</span><span class="p">()</span> <span class="k">as</span> <span class="n">session</span><span class="p">:</span>
-    <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="n">keys_to_delete</span><span class="p">:</span>
+<p class="rubric">Example</p>
+<p>Remove the byte keys inserted in the <a class="reference internal" href="#datasketch.MinHashLSH.insertion_session" title="datasketch.MinHashLSH.insertion_session"><code class="xref py py-meth docutils literal notranslate"><span class="pre">insertion_session()</span></code></a> example.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="k">with</span> <span class="n">lsh</span><span class="o">.</span><span class="n">deletion_session</span><span class="p">()</span> <span class="k">as</span> <span class="n">session</span><span class="p">:</span>
+    <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">[</span><span class="sa">b</span><span class="s2">"doc-1"</span><span class="p">,</span> <span class="sa">b</span><span class="s2">"doc-2"</span><span class="p">]:</span>
         <span class="n">session</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
 </pre></div>
 </div>
-</dd>
-</dl>
 </dd></dl>
 
 <dl class="py method">
@@ -1671,6 +1646,8 @@ counts.</p>
 <dt class="sig sig-object py" id="datasketch.aio.AsyncMinHashLSH">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-prename descclassname"><span class="pre">datasketch.aio.</span></span><span class="sig-name descname"><span class="pre">AsyncMinHashLSH</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">threshold</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">float</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">0.9</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">num_perm</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">int</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">128</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">weights</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">float</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">float</span><span class="p"><span class="pre">]</span></span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">(0.5,</span> <span class="pre">0.5)</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">params</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">int</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="pre">int</span><span class="p"><span class="pre">]</span></span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">storage_config</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">dict</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prepickle</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">bool</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="reference internal" href="_modules/datasketch/aio/lsh.html#AsyncMinHashLSH"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#datasketch.aio.AsyncMinHashLSH" title="Link to this definition"></a></dt>
 <dd><p>Asynchronous MinHashLSH index.</p>
+<p>Redis currently defaults to <code class="docutils literal notranslate"><span class="pre">prepickle=True</span></code> with a <code class="docutils literal notranslate"><span class="pre">FutureWarning</span></code>.
+MongoDB defaults to <code class="docutils literal notranslate"><span class="pre">False</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1678,12 +1655,10 @@ counts.</p>
 <li><p><strong>num_perm</strong> (<em>int</em>) – see <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch.MinHashLSH"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHashLSH</span></code></a>.</p></li>
 <li><p><strong>weights</strong> (<em>tuple</em><em>(</em><em>float</em><em>, </em><em>float</em><em>)</em>) – see <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch.MinHashLSH"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHashLSH</span></code></a>.</p></li>
 <li><p><strong>params</strong> (<em>tuple</em>) – see <a class="reference internal" href="#datasketch.MinHashLSH" title="datasketch.MinHashLSH"><code class="xref py py-class docutils literal notranslate"><span class="pre">datasketch.MinHashLSH</span></code></a>.</p></li>
-<li><p><strong>storage_config</strong> (<em>dict</em>) – New type of storage service - aiomongo - to use for storing
-hashtables and keys are implemented.
-If storage_config is None aiomongo storage will be used.</p></li>
-<li><p><strong>optional</strong><strong>)</strong> (<em>prepickle</em><em> (</em><em>bool</em><em>,</em>) – If True, all keys are pickled to bytes before
-insertion. If None, a default value is chosen based on the
-<cite>storage_config</cite>.</p></li>
+<li><p><strong>storage_config</strong> (<em>dict</em>) – MongoDB (<code class="docutils literal notranslate"><span class="pre">aiomongo</span></code>) or Redis (<code class="docutils literal notranslate"><span class="pre">aioredis</span></code>)
+connection settings. Defaults to MongoDB on localhost.</p></li>
+<li><p><strong>prepickle</strong> (<em>bool</em>) – Set to False to use raw byte keys. Enable pickling
+only when you trust all writers to the backend.</p></li>
 </ul>
 </dd>
 </dl>
@@ -2253,9 +2228,9 @@ MongoDB storage is not supported.
 Cassandra limits table names to 48 characters. With Cassandra storage, the table
 names contain 32 hexadecimal digits of a SHA-256 digest of the <cite>basename</cite>, the
 partition and <cite>r</cite>, so a <cite>basename</cite> can have any length.</p></li>
-<li><p><strong>prepickle</strong> (<em>Optional</em><em>[</em><em>bool</em><em>]</em>) – If True, all keys are pickled to bytes before
-insertion. If None, a default value is chosen based on the
-<cite>storage_config</cite>.</p></li>
+<li><p><strong>prepickle</strong> (<em>Optional</em><em>[</em><em>bool</em><em>]</em>) – If True, pickle keys on insertion and unpickle
+them on query. Only use with trusted storage. Redis currently defaults
+to True with a FutureWarning. Other backends default to False.</p></li>
 </ul>
 </dd>
 </dl>
