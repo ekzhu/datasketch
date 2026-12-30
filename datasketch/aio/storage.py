@@ -391,7 +391,6 @@ if redis is not None and RedisStorage is not None:
 
     class AsyncRedisStorage(RedisStorage):
         def __init__(self, config, name=None):
-            super(AsyncRedisStorage, self).__init__(config, name)
             self.config = config
             self._buffer_size = _DEFAULT_BUFFER_SIZE
             redis_param = self._parse_config(self.config["redis"])
@@ -403,6 +402,9 @@ if redis is not None and RedisStorage is not None:
                 transaction=redis_buffer_param.get("transaction", True),
                 buffer_size=self._buffer_size,
             )
+            if name is None:
+                name = _random_name(_RANDOM_NAME_LENGTH)
+            self._name = name
             self._initialized = True
 
         async def close(self):
@@ -422,7 +424,7 @@ if redis is not None and RedisStorage is not None:
         def initialized(self):
             return self._initialized
 
-    class AsyncRedisListStorage(OrderedStorage, AsyncRedisStorage):
+    class AsyncRedisListStorage(AsyncRedisStorage, OrderedStorage):  # AsyncRedisStorage overrides defaults of Storage
         async def keys(self):
             return await self._redis.hkeys(self._name)  # type: ignore
 
