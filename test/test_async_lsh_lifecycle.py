@@ -93,24 +93,29 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(lsh.keys)
         self.assertFalse(lsh._initialized)
 
-    async def test_redis_index_with_more_than_256_bands(self):
+    async def test_redis_index_with_many_bands(self):
         async def fake_storage(config, name=None):
             return _FakeAsyncStorage(name)
 
-        lsh = AsyncMinHashLSH(
-            num_perm=300,
-            params=(300, 1),
-            storage_config={"type": "aioredis", "basename": b"many_bands"},
-        )
-        with (
-            patch("datasketch.aio.lsh.async_unordered_storage", side_effect=fake_storage),
-            patch("datasketch.aio.lsh.async_ordered_storage", side_effect=fake_storage),
-        ):
-            async with lsh:
-                names = [table.name for table in lsh.hashtables]
-        self.assertEqual(len(set(names)), 300)
-        # Existing indexes use one-byte suffixes, so these names must not change.
-        self.assertEqual(names[:256], [b"many_bands_bucket_" + bytes([i]) for i in range(256)])
+        # The debug mode of the test loop makes 65537 tasks slow.
+        asyncio.get_running_loop().set_debug(False)
+        # The last band of each index is the first that needs one more byte.
+        for num_bands in (257, 65537):
+            lsh = AsyncMinHashLSH(
+                num_perm=num_bands,
+                params=(num_bands, 1),
+                storage_config={"type": "aioredis", "basename": b"many_bands"},
+            )
+            with (
+                self.subTest(num_bands=num_bands),
+                patch("datasketch.aio.lsh.async_unordered_storage", new=fake_storage),
+                patch("datasketch.aio.lsh.async_ordered_storage", new=fake_storage),
+            ):
+                async with lsh:
+                    names = [table.name for table in lsh.hashtables]
+                self.assertEqual(len(set(names)), num_bands)
+                # Existing indexes use one-byte suffixes, so these names must not change.
+                self.assertEqual(names[:256], [b"many_bands_bucket_" + bytes([i]) for i in range(256)])
 
     async def test_sessions_reject_invalid_batch_size(self):
         lsh = AsyncMinHashLSH(params=(2, 4))

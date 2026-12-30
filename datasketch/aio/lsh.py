@@ -209,11 +209,13 @@ class AsyncMinHashLSH:
         if self._storage_config["type"] == "aioredis":
             name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
             # The first 256 bands keep their one-byte suffix so that existing
-            # indexes stay readable. Later bands need two bytes.
+            # indexes stay readable. Later bands use as many bytes as they need.
             fs = (
                 async_unordered_storage(
                     config=self._storage_config,
-                    name=b"".join([self._basename, _BUCKET_NAME_SUFFIX, i.to_bytes(1 if i < 256 else 2, "big")]),
+                    name=b"".join(
+                        [self._basename, _BUCKET_NAME_SUFFIX, i.to_bytes(max(1, (i.bit_length() + 7) // 8), "big")]
+                    ),
                 )
                 for i in range(self.b)
             )
