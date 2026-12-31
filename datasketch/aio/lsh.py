@@ -6,7 +6,7 @@ like MongoDB (via PyMongo Async) and Redis (via redis.asyncio).
 
 import asyncio
 from contextlib import AsyncExitStack
-from itertools import chain, islice
+from itertools import chain, cycle, islice
 from numbers import Integral
 from typing import Optional
 
@@ -402,7 +402,10 @@ class AsyncMinHashLSH:
         if not await self.keys.has_key(key):
             raise ValueError("The given key does not exist")
 
-        for H, hashtable in zip(await self.keys.get(key), self.hashtables):
+        # Unchecked inserts append another group of band hashes for the key.
+        hashes = await self.keys.get(key)
+        for i, H in dict.fromkeys((i % self.b, H) for i, H in enumerate(hashes)):
+            hashtable = self.hashtables[i]
             await hashtable.remove_val(H, key, buffer=buffer)
             if not await hashtable.get(H):
                 await hashtable.remove(H, buffer=buffer)
@@ -466,7 +469,7 @@ class AsyncMinHashLSH:
         hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
         Hss = await self.keys.getmany(*key_set)
         for key, Hs in zip(key_set, Hss):
-            for H, hashtable in zip(Hs, hashtables):
+            for H, hashtable in zip(Hs, cycle(hashtables)):
                 hashtable.insert(H, key)
         return [hashtable.itemcounts() for hashtable in hashtables]
 
