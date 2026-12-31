@@ -404,7 +404,7 @@ class AsyncMinHashLSH:
 
         # Unchecked inserts append another group of band hashes for the key.
         hashes = await self.keys.get(key)
-        for i, H in dict.fromkeys((i % self.b, H) for i, H in enumerate(hashes)):
+        for i, H in dict.fromkeys(zip(cycle(range(self.b)), hashes)):
             hashtable = self.hashtables[i]
             await hashtable.remove_val(H, key, buffer=buffer)
             if not await hashtable.get(H):
