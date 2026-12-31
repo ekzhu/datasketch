@@ -358,7 +358,8 @@ if pymongo is not None:
             if buffer:
                 await self._buffer.delete_many_by_val(val=val)
             else:
-                await self._collection.find_one_and_delete({"key": key, "vals": val})
+                # A set member can span multiple documents after unchecked inserts.
+                await self._collection.delete_many({"key": key, "vals": val})
 
 
 # Redis-based async storage classes are only defined when both redis package
