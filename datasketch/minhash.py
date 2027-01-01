@@ -136,6 +136,42 @@ def _check_scheme_consistency(known: Optional[str], minhash) -> Optional[str]:
     return known
 
 
+def _hashfunc_key(minhash):
+    """Return only comparable facts about the input hash, never the callable."""
+    hashfunc = getattr(minhash, "hashfunc", None)
+    if hashfunc is None:  # LeanMinHash has no input hash metadata.
+        return None
+    if hashfunc is sha1_hash32:
+        return ("sha1_hash32", None)
+    if hashfunc is sha1_hash64:
+        return ("sha1_hash64", None)
+    return ("custom", getattr(minhash, "hashfunc_id", None))
+
+
+def _check_hashfunc(known, candidate):
+    """Reject a known mismatch and retain the most specific identifier."""
+    if known is None:
+        return candidate
+    if candidate is None or known == candidate:
+        return known
+    if known == ("custom", None) and candidate[0] == "custom":
+        return candidate
+    if candidate == ("custom", None) and known[0] == "custom":
+        return known
+    raise ValueError("MinHash hash functions do not match")
+
+
+def _check_index_compatibility(index, minhash, *, learn=False):
+    """Only inserts learn metadata. Older indexes may know just the scheme."""
+    if getattr(minhash, "scheme", None) is None:  # WeightedMinHash
+        return
+    scheme = _check_scheme_consistency(getattr(index, "_minhash_scheme", None), minhash)
+    key = _check_hashfunc(getattr(index, "_minhash_hashfunc", None), _hashfunc_key(minhash))
+    if learn:
+        index._minhash_scheme = scheme
+        index._minhash_hashfunc = key
+
+
 def _generate_permutations(seed, num_perm: int, scheme: str) -> np.ndarray:
     gen = np.random.RandomState(seed)
     if scheme == _SCHEME_LEGACY:
@@ -214,6 +250,11 @@ class MinHash:
             or :func:`datasketch.hashfunc.sha1_hash64`).
             Users can use `farmhash` for better performance.
             See the example in :meth:`update`.
+        hashfunc_id (Optional[str]): Stable identifier for a custom input
+            hash function. Two custom functions are checked only when both
+            have identifiers. Use the same identifier only when they produce
+            the same outputs. Built-in SHA1 functions are identified by width
+            and ignore this argument.
         hashobj (**deprecated**): This argument is deprecated since version
             1.4.0. It is a no-op and has been replaced by `hashfunc`.
         hashvalues (Optional[Iterable]): The hash values is
@@ -296,6 +337,7 @@ class MinHash:
         hashvalues: Optional[ArrayLike] = None,
         permutations: Optional[Union[tuple[ArrayLike, ArrayLike], ArrayLike]] = None,
         scheme: Optional[Literal["affine32", "affine64", "legacy"]] = None,
+        hashfunc_id: Optional[str] = None,
     ) -> None:
         if scheme is None:
             # Hash values and permutation parameters carry no trace of the
@@ -333,6 +375,9 @@ class MinHash:
         if not callable(hashfunc):
             raise ValueError("The hashfunc must be a callable.")
         self.hashfunc = hashfunc
+        if hashfunc_id is not None and not isinstance(hashfunc_id, str):
+            raise ValueError("hashfunc_id must be a string or None")
+        self.hashfunc_id = hashfunc_id
         # Check for use of hashobj and issue warning.
         if hashobj is not None:
             warnings.warn("hashobj is deprecated, use hashfunc instead.", DeprecationWarning, stacklevel=2)
@@ -592,7 +637,7 @@ class MinHash:
         Raises:
             ValueError: If the two MinHashes have different numbers of
                 permutation functions, different seeds, or different
-                permutation schemes.
+                permutation schemes, or incompatible input hash functions.
 
         """
         if getattr(other, "scheme", None) != self.scheme:
@@ -607,6 +652,7 @@ class MinHash:
             raise ValueError(
                 "Cannot compute Jaccard given MinHash with different numbers of permutation functions"
             )
+        _check_hashfunc(_hashfunc_key(self), _hashfunc_key(other))
         return float(np.count_nonzero(self.hashvalues == other.hashvalues)) / float(len(self))
 
     def count(self) -> float:
@@ -630,7 +676,7 @@ class MinHash:
         Raises:
             ValueError: If the two MinHashes have different numbers of
                 permutation functions, different seeds, or different
-                permutation schemes.
+                permutation schemes, or incompatible input hash functions.
 
         """
         if getattr(other, "scheme", None) != self.scheme:
@@ -645,6 +691,7 @@ class MinHash:
             raise ValueError(
                 "Cannot merge MinHash with different numbers of permutation functions"
             )
+        _check_hashfunc(_hashfunc_key(self), _hashfunc_key(other))
         self.hashvalues = np.minimum(other.hashvalues, self.hashvalues)
 
     def digest(self) -> np.ndarray:
@@ -680,6 +727,7 @@ class MinHash:
             permutations=self.permutations,
             gpu_mode=self._gpu_mode,
             scheme=self.scheme,
+            hashfunc_id=getattr(self, "hashfunc_id", None),
         )
 
     def __len__(self) -> int:
@@ -726,7 +774,7 @@ class MinHash:
             ValueError: If the number of MinHash objects passed as arguments is less than 2,
                 or if the MinHash objects passed as arguments have different seeds,
                 different numbers of permutation functions, or different
-                permutation schemes.
+                permutation schemes, or incompatible input hash functions.
 
         Example:
 
@@ -754,6 +802,9 @@ class MinHash:
             raise ValueError(
                 "The unioning MinHash must have the same seed, number of permutation functions and scheme"
             )
+        key = _hashfunc_key(mhs[0])
+        for minhash in mhs[1:]:
+            key = _check_hashfunc(key, _hashfunc_key(minhash))
         hashvalues = cls._union_hashvalues(mhs)
         permutations = mhs[0].permutations
         return cls(
@@ -764,6 +815,7 @@ class MinHash:
             permutations=permutations,
             gpu_mode=mhs[0]._gpu_mode,
             scheme=scheme,
+            hashfunc_id=getattr(mhs[0], "hashfunc_id", None),
         )
 
     @classmethod
@@ -842,6 +894,7 @@ class MinHash:
         # MinHash pickled before version 2.0.0 predates permutation schemes
         # and always used the legacy scheme.
         state.setdefault("scheme", _SCHEME_LEGACY)
+        state.setdefault("hashfunc_id", None)
         # MinHash pickled before version 1.8.0 predates gpu_mode.
         state.setdefault("_gpu_mode", "disable")
         self.__dict__.update(state)

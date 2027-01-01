@@ -9,7 +9,7 @@ import numpy as np
 
 from datasketch.lsh import MinHashLSH, _resolve_prepickle, integrate
 from datasketch.lshensemble_partition import optimal_partitions
-from datasketch.minhash import MinHash, _check_scheme_consistency
+from datasketch.minhash import MinHash, _check_hashfunc, _check_scheme_consistency, _hashfunc_key
 from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
 
 from .key_serialization import dumps_key
@@ -220,7 +220,7 @@ class MinHashLSHEnsemble:
         Raises:
             ValueError: If the index is not empty, ``entries`` is empty,
                 a set size is not positive, a MinHash has the wrong length,
-                MinHashes have mixed permutation schemes, or a key appears
+                MinHashes have incompatible schemes or hash functions, or a key appears
                 more than once.
             TypeError: If a key is unsupported with ``prepickle=True``, or
                 non-dict storage requires byte keys and a key is not ``bytes``.
@@ -246,11 +246,13 @@ class MinHashLSHEnsemble:
         require_bytes_keys = getattr(first_index, "_require_bytes_keys", False)
         keys = set()
         scheme = None
+        hashfunc = None
         prepickle = getattr(first_index, "prepickle", False)
         for key, minhash, _ in entries:
             if len(minhash) != self.h:
                 raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
             scheme = _check_scheme_consistency(scheme, minhash)
+            hashfunc = _check_hashfunc(hashfunc, _hashfunc_key(minhash))
             if prepickle:
                 dumps_key(key)
             if require_bytes_keys and not isinstance(key, bytes):
@@ -300,9 +302,8 @@ class MinHashLSHEnsemble:
             if u is None:
                 continue
             b, r = self._get_optimal_param(u, size)
-            # The permutation-scheme guard lives in the inner MinHashLSH
-            # (_query_b calls _check_scheme_consistency), so it is checked
-            # lazily as this generator is iterated and only for partitions
+            # The inner MinHashLSH checks compatibility as this generator
+            # is iterated. The check applies only to partitions
             # that have had an insert. A query reaching only empty partitions
             # returns nothing regardless, so it cannot yield wrong results.
             for key in index[r]._query_b(minhash, b):

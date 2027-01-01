@@ -67,6 +67,41 @@ class TestMinHash(unittest.TestCase):
         self.assertEqual(u._gpu_mode, "detect")
         u.update(13)
 
+    def test_operations_reject_known_hash_mismatches(self):
+        builtin = minhash.MinHash(4)
+        custom = minhash.MinHash(4, hashfunc=fake_hash_func)
+        first = minhash.MinHash(4, hashfunc=fake_hash_func, hashfunc_id="v1")
+        second = minhash.MinHash(4, hashfunc=fake_hash_func, hashfunc_id="v2")
+        wide = minhash.MinHash(4, hashfunc=minhash.sha1_hash64)
+        for left, right in [(builtin, custom), (builtin, wide), (first, second)]:
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                left.jaccard(right)
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                right.merge(left)
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                minhash.MinHash.union(left, right)
+        # An unidentified first argument must not hide a later conflict.
+        with self.assertRaisesRegex(ValueError, "hash function"):
+            minhash.MinHash.union(custom, first, second)
+
+    def test_custom_hash_identifier(self):
+        with self.assertRaisesRegex(ValueError, "hashfunc_id"):
+            minhash.MinHash(4, hashfunc=fake_hash_func, hashfunc_id=1)
+        first = minhash.MinHash(4, hashfunc=fake_hash_func, hashfunc_id="v1")
+        second = minhash.MinHash(4, hashfunc=lambda value: value, hashfunc_id="v1")
+        first.update(2)
+        second.update(2)
+        self.assertEqual(first.jaccard(second), 1.0)
+        self.assertEqual(first.copy().hashfunc_id, "v1")
+        self.assertEqual(minhash.MinHash.union(first, second).hashfunc_id, "v1")
+        self.assertEqual(pickle.loads(pickle.dumps(first)).hashfunc_id, "v1")
+
+    def test_custom_id_cannot_mask_builtin_mismatch(self):
+        first = minhash.MinHash(4, hashfunc_id="same")
+        for other in (minhash.sha1_hash64, fake_hash_func):
+            with self.assertRaisesRegex(ValueError, "hash function"):
+                first.jaccard(minhash.MinHash(4, hashfunc=other, hashfunc_id="same"))
+
     def test_pickle(self):
         m = minhash.MinHash(4, 1, hashfunc=fake_hash_func)
         m.update(123)
