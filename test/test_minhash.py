@@ -137,6 +137,25 @@ class TestMinHash(unittest.TestCase):
         self.assertTrue(np.array_equal(m1.hashvalues, m3.hashvalues))
 
 
+@pytest.mark.parametrize("scheme", ["affine32", "affine64", "legacy"])
+def test_changing_permutations_does_not_affect_other_minhashes(scheme):
+    first = minhash.MinHash(num_perm=16, seed=7, scheme=scheme)
+    expected = first.permutations.copy()
+    first.permutations[:] = 1
+
+    second = minhash.MinHash(num_perm=16, seed=7, scheme=scheme)
+    np.testing.assert_array_equal(second.permutations, expected)
+    # Not taken from an entry for another seed, size or scheme
+    assert not np.array_equal(minhash.MinHash(num_perm=16, seed=8, scheme=scheme).permutations, expected)
+    assert minhash.MinHash(num_perm=8, seed=7, scheme=scheme).permutations.shape == (2, 8)
+
+
+def test_seed_none_gives_different_permutations():
+    first = minhash.MinHash(num_perm=16, seed=None)
+    second = minhash.MinHash(num_perm=16, seed=None)
+    assert not np.array_equal(first.permutations, second.permutations)
+
+
 def test_update_batch_limits_cpu_blocks(monkeypatch):
     m = minhash.MinHash(num_perm=16)
     block_bytes = 2 * m.hashvalues.nbytes
@@ -205,6 +224,34 @@ def test_bbit_jaccard_equal_length_controls(scheme, num_perm):
     first, second = bBitMinHash(sketch), bBitMinHash(sketch.copy())
     assert first.jaccard(second) == 1.0
     assert second.jaccard(first) == 1.0
+
+
+@pytest.mark.parametrize("b", [1, 4, 32])
+@pytest.mark.parametrize("r", [5e-324, 1e-310, 1000 / 2**64, 2e-16, 1e-12])
+def test_bbit_jaccard_with_small_r_matches_limit(b, r):
+    first, second = minhash.MinHash(), minhash.MinHash()
+    first.update_batch([b"%d" % i for i in range(1000)])
+    second.update_batch([b"%d" % i for i in range(500, 1500)])
+    # r = 0 is defined as the limit for r -> 0.
+    expected = bBitMinHash(first, b).jaccard(bBitMinHash(second, b))
+    estimate = bBitMinHash(first, b, r).jaccard(bBitMinHash(second, b, r))
+    assert estimate == pytest.approx(expected, abs=1e-2 if b == 32 else 1e-9)
+
+
+@pytest.mark.parametrize("r1, r2", [(1e-310, 1e-310), (1e-310, 3e-310), (5e-324, 0.0), (1e-310, 0.5)])
+def test_bbit_self_jaccard_with_subnormal_r(r1, r2):
+    sketch = minhash.MinHash()
+    sketch.update_batch([b"%d" % i for i in range(100)])
+    first, second = bBitMinHash(sketch, r=r1), bBitMinHash(sketch, r=r2)
+    assert first.jaccard(first) == 1.0
+    assert np.isfinite(first.jaccard(second))
+    assert first.jaccard(second) == second.jaccard(first)
+
+
+@pytest.mark.parametrize("r", [-0.5, 1.5, float("nan")])
+def test_bbit_rejects_r_outside_unit_interval(r):
+    with pytest.raises(ValueError, match="r must be a float"):
+        bBitMinHash(minhash.MinHash(), r=r)
 
 
 class TestbBitMinHash(unittest.TestCase):

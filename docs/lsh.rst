@@ -185,6 +185,24 @@ below-threshold candidates. Penalizing false positives (``(0.9, 0.1)`` ->
 neighbours are dropped. Use the former when you post-filter results
 anyway, the latter when every returned candidate is expensive to verify.
 
+**min_recall.** ``weights`` balances errors over the whole similarity range,
+so it does not say how often a set right at the threshold is returned: with
+the default weights and ``num_perm=128``, that probability is 0.55 at
+threshold 0.5 and 0.31 at threshold 0.9. Pass ``min_recall`` to set a lower
+bound for :math:`P(s)` at the threshold instead. The optimizer then picks
+the ``(b, r)`` with the smallest false-positive area below the threshold
+that satisfies the bound:
+
+.. code-block:: python
+
+    lsh = MinHashLSH(threshold=0.9, num_perm=128, min_recall=0.95)
+    print(lsh.b, lsh.r)  # 10 12, instead of 5 25
+
+Sets above the threshold are returned with a higher probability, so the
+recall you measure depends on the similarities in your data. A higher
+``min_recall`` returns more candidates below the threshold. The
+constructor raises a ``ValueError`` if ``num_perm`` is too small to reach it.
+
 Two further notes. You can bypass the optimizer entirely with
 ``params=(b, r)`` to pin the curve yourself (``threshold`` and
 ``weights`` are then ignored). And because ``query`` returns *candidates*
@@ -207,11 +225,30 @@ environment. The Redis storage option can be configured using:
     from datasketch import MinHashLSH
 
     lsh = MinHashLSH(
-        threshold=0.5, num_perm=128, storage_config={
+        threshold=0.5, num_perm=128, prepickle=False, storage_config={
             'type': 'redis',
             'redis': {'host': 'localhost', 'port': 6379},
         }
     )
+
+If you omit ``prepickle`` for Redis, ``MinHashLSH``, ``AsyncMinHashLSH`` and
+``MinHashLSHEnsemble`` still use ``True`` and emit a ``FutureWarning``.
+A later release will default to ``False``. Set the option explicitly now
+on every client. For an existing trusted index with pickled keys, use
+``prepickle=True`` to keep receiving the original keys. Switching that
+index to ``False`` returns serialized bytes and can break lookups and
+deletions. Loading a pickled index object preserves its setting.
+
+.. warning::
+    With ``prepickle=True``, queries deserialize keys supplied by the backend.
+    Only enable it when you trust every writer. Keep ``prepickle=False``
+    for shared storage where other parties can modify the data.
+
+To migrate, rebuild from the original records with byte keys under a new
+``basename``. Verify queries, membership and deletion before switching all
+readers and writers together. Use ``prepickle=True`` only with trusted storage
+and supported key types. Keep the same setting across clients sharing an
+index.
 
 To insert a large number of MinHashes in sequence, it is advisable to use
 an insertion session. This reduces the number of network calls during
@@ -219,7 +256,7 @@ bulk insertion.
 
 .. code:: python
 
-      data_list = [("m1", m1), ("m2", m2), ("m3", m3)]
+      data_list = [(b"m1", m1), (b"m2", m2), (b"m3", m3)]
 
       with lsh.insertion_session() as session:
          for key, minhash in data_list:
@@ -320,6 +357,35 @@ not retained separately. Do not enable ``drop_tables`` or ``drop_keyspace``
 merely to open an existing index after upgrading.
 
 
+Synchronous MongoDB Storage
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+MinHash LSH also supports synchronous MongoDB storage via ``pymongo``. This backend suits environments that do not run an ``asyncio`` event loop. It uses the same collection naming and document layout as the ``aiomongo`` backend, so indexes written by either backend can be reopened by the other.
+
+Install ``pymongo`` and pass ``'type': 'mongo'`` with connection settings under ``'mongo'``. Each band and the keys collection require separate MongoDB collections. Use ``collection_prefix`` to customize collection names. A fixed ``collection_name`` is rejected by ``MinHashLSH``. ``MinHashLSHEnsemble`` does not support this backend.
+
+Each collection has its own MongoDB client. Call ``close()`` when you no longer need the index, to write buffered operations and close the clients.
+
+.. code:: python
+
+    from datasketch import MinHashLSH
+
+    lsh = MinHashLSH(
+        threshold=0.5, num_perm=128, storage_config={
+            'type': 'mongo',
+            'basename': b'unique_name',
+            'mongo': {
+                'host': 'localhost',
+                'port': 27017,
+                'db': 'lsh_test',
+            },
+        }
+    )
+    try:
+        ...
+    finally:
+        lsh.close()
+
 Connecting to Existing MinHash LSH
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -328,6 +394,12 @@ share it across multiple processes. There are two ways to do it:
 
 The recommended way is to use "pickling". The MinHash LSH object is serializable
 so you can call `pickle`:
+
+.. warning::
+
+    Only unpickle a serialized MinHash LSH object from a trusted source.
+    This is separate from the restricted decoding applied to keys returned by
+    an external storage backend.
 
 .. code:: python
 
@@ -353,7 +425,7 @@ first creating the LSH. For example:
     
     # For Redis.
     lsh = MinHashLSH(
-        threshold=0.5, num_perm=128, storage_config={
+        threshold=0.5, num_perm=128, prepickle=False, storage_config={
             'type': 'redis',
             'basename': b'unique_name_6ac4fg',
             'redis': {'host': 'localhost', 'port': 6379},
@@ -394,6 +466,74 @@ clearing, recreate any other handles that used the previous scheme.
 When choosing basenames for independent Redis indexes, ensure that their
 physical key prefixes do not overlap.
 
+.. _lsh_key_compatibility:
+
+Compatibility of pickled keys
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+With ``prepickle=True``, MinHashLSH, AsyncMinHashLSH and MinHashLSHEnsemble
+decode stored keys with a restricted unpickler. Each value must contain
+one complete key. The loader rejects trailing data, object construction
+and unsupported types with ``pickle.UnpicklingError``. This restriction
+does not authenticate the data or limit its size. Use byte keys with
+``prepickle=False`` if other parties can write to the backend.
+
+.. list-table:: Backend key compatibility
+    :header-rows: 1
+
+    * - Key type
+      - Protocols 0–2
+      - Protocol 3
+      - Protocols 4–5
+    * - ``None``, ``bool``, ``int``, ``float``, ``str``
+      - Supported
+      - Supported
+      - Supported
+    * - ``bytes``
+      - Requires migration
+      - Supported
+      - Supported
+    * - ``frozenset``
+      - Requires migration
+      - Requires migration
+      - Supported
+    * - Custom classes, UUIDs, dates, decimals, enums, named tuples and NumPy scalars
+      - Rejected
+      - Rejected
+      - Rejected
+
+Every member of a tuple or frozenset must also be supported by the
+stored protocol. Older encodings of bytes and frozensets require global
+construction opcodes that the loader rejects.
+
+Convert unsupported keys to stable built-in values before indexing. For
+example, use ``int(key)`` for ``np.int64``, ``str(key)`` for ``uuid.UUID`` or
+``decimal.Decimal``, and ``key.isoformat()`` for ``datetime.date``. For enums,
+use a stable name. Convert named tuples to plain tuples and check each
+member, including nested values such as ``("doc", np.int64(3))``. Make
+sure distinct keys still have distinct identifiers after conversion.
+
+**Rebuild affected indexes before upgrading.** One unsupported stored key
+makes every query that reaches its bucket raise ``pickle.UnpicklingError``,
+even when the other matches are readable. You cannot use ``remove()`` with
+the original unsupported value because the key must pass validation first.
+
+New inserts use Python's default pickle protocol. Lookups and deletions
+use the serialized bytes, so a readable key written with a different
+protocol can still fail a lookup. Check membership and removal as well
+as queries when upgrading.
+
+To migrate, create an index with a fresh backend ``basename`` and
+``prepickle=True``, then insert supported keys and their MinHashes again from
+trusted source data. Recompute sketches from the original records when they
+are not retained separately. Convert custom object keys to stable built-in
+identifiers before insertion. Verify the rebuilt index before switching
+applications to its namespace. Retain the old index until verification
+is complete. Opening the old index leaves its stored keys unchanged.
+Never use unrestricted ``pickle.loads`` on backend payloads to bypass a
+decoding failure.
+
+
 .. _minhash_lsh_async:
 
 Asynchronous MinHash LSH at scale
@@ -404,7 +544,7 @@ in streaming/batch mode using asynchronous RESTful API (for example, aiohttp)
 for clustering tasks,
 and maximize the throughput of your service.
 
-We currently provide asynchronous MongoDB storage (*python motor package*) and Redis storage.
+We currently provide asynchronous MongoDB storage (*PyMongo Async*, pymongo 4.13 or newer) and Redis storage.
 
 Use ``await lsh.query_many(sketches, batch_size=10)`` to retrieve one candidate
 list per sketch in input order. This limits concurrent queries to ten.
@@ -416,8 +556,19 @@ processes see :ref:`minhash_lsh_at_scale`.
 Use ``await lsh.clear()`` to empty a named index before rebuilding it.
 Finish all sessions and stop other clients using the same basename first.
 Clearing is not atomic. Retry an interrupted clear before resuming use.
-Use dedicated MongoDB collections for each table. A fixed ``collection_name``
-cannot isolate indexes and is rejected by this operation.
+
+Each band and the keys need a MongoDB collection of their own. Set
+``collection_prefix`` to choose how their names start. A fixed ``collection_name``
+is rejected, because it would mix all records in one collection.
+An index that was written with ``collection_name`` cannot be converted. Insert the
+original sketches into a new index with ``collection_prefix``, then drop the old collection.
+
+The ``aiomongo`` backend uses PyMongo Async (``pymongo`` 4.13 or newer) instead of
+Motor. Existing indexes written with Motor keep the same database, collection names,
+and document layout and can be reopened directly. When migrating from Motor, remove
+the Motor-specific ``io_loop`` option from ``mongo["args"]`` if set: PyMongo Async
+uses the running event loop automatically and raises
+``pymongo.errors.ConfigurationError`` for ``io_loop``.
 
 The Asynchronous MongoDB storage option can be configured using:
 
@@ -556,12 +707,16 @@ To bulk-remove keys with an asynchronous delete session:
                 await asyncio.gather(*fs)
 
 For `AsyncMinHashLSH` with redis, put your redis configurations in the storage config under the key `redis`.
+This backend requires redis-py 5.0.1 or newer.
 
 .. code:: python
 
-    _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': '6379'}}
+    from datasketch.aio import AsyncMinHashLSH
 
-The `redis` key in `_storage` is passed to `redis.Redis` directly, which
+    _storage = {'type': 'aioredis', 'redis': {'host': '127.0.0.1', 'port': 6379}}
+    lsh = AsyncMinHashLSH(storage_config=_storage, prepickle=False)
+
+The `redis` key in `_storage` is passed to `redis.asyncio.Redis` directly, which
 means you can pass custom Redis arguments yourself.
 
 Common Issues with MinHash LSH

@@ -1,7 +1,7 @@
 """Async storage backends for MinHash LSH.
 
 This module provides async storage implementations for use with AsyncMinHashLSH:
-- AsyncMongoListStorage / AsyncMongoSetStorage: MongoDB storage via motor
+- AsyncMongoListStorage / AsyncMongoSetStorage: MongoDB storage via PyMongo Async
 - AsyncRedisListStorage / AsyncRedisSetStorage: Redis storage via redis.asyncio
 """
 
@@ -12,9 +12,10 @@ from itertools import chain
 
 from datasketch.storage import (
     _DEFAULT_BUFFER_SIZE,
+    _MONGO_STATUS_FIELDS,
     _RANDOM_NAME_LENGTH,
+    _REDIS_STATUS_FIELDS,
     OrderedStorage,
-    Storage,
     UnorderedStorage,
     _random_name,
 )
@@ -28,19 +29,43 @@ except ImportError:
 
 ABC = ABCMeta("ABC", (object,), {})
 
+_MIN_PYMONGO_VERSION = (4, 13)
+
+
+def _supports_pymongo_async(pymongo_mod) -> bool:
+    if not hasattr(pymongo_mod, "AsyncMongoClient"):
+        return False
+    version_tuple = getattr(pymongo_mod, "version_tuple", None)
+    if not isinstance(version_tuple, tuple) or len(version_tuple) < 2:
+        return False
+    major, minor = version_tuple[0], version_tuple[1]
+    if type(major) is not int or type(minor) is not int:
+        return False
+    if (major, minor) != _MIN_PYMONGO_VERSION:
+        return (major, minor) > _MIN_PYMONGO_VERSION
+    # For 4.13.x, accept final/patch/post releases and reject 4.13.0 pre-releases.
+    patch = version_tuple[2] if len(version_tuple) > 2 else 0
+    rest = version_tuple[3] if len(version_tuple) > 3 else ""
+    if type(patch) is not int:
+        return False
+    return patch > 0 or not rest or (isinstance(rest, str) and rest.lstrip(".").startswith("post"))
+
+
 try:
-    import motor.motor_asyncio
-    from pymongo import ReturnDocument
+    import pymongo
+
+    # AsyncMongoClient became generally available in PyMongo 4.13.
+    if not _supports_pymongo_async(pymongo):
+        pymongo = None
 except ImportError:
-    motor = None
-    ReturnDocument = None
+    pymongo = None
 
 try:
-    import redis
-
-    if redis.__version__ < "4.2.0rc1":
-        raise ImportError("Can't use AsyncMinHashLSH module. Redis version should be >=4.2.0rc1")
     import redis.asyncio as redis
+
+    # Redis.aclose() was added in redis-py 5.0.1.
+    if not hasattr(redis.Redis, "aclose"):
+        redis = None
 except ImportError:
     redis = None
 
@@ -51,15 +76,25 @@ __all__ = [
 ]
 
 
+async def _create_key_index(storage):
+    """Wait for the index of a MongoDB storage. Close the storage on failure."""
+    try:
+        await storage._collection.create_index("key", background=True)
+    except BaseException:
+        await storage.close()
+        raise
+    return storage
+
+
 async def async_ordered_storage(config, name=None):
     tp = config["type"]
     if tp == "aiomongo":
-        if motor is None:
-            raise RuntimeError("motor is not installed")
-        return AsyncMongoListStorage(config, name=name)
+        if pymongo is None:
+            raise RuntimeError("The aiomongo storage requires pymongo 4.13 or newer")
+        return await _create_key_index(AsyncMongoListStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
-            raise RuntimeError("redis is not installed")
+            raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
         return AsyncRedisListStorage(config, name=name)
     raise ValueError('Unknown config ["type"]')
 
@@ -67,17 +102,17 @@ async def async_ordered_storage(config, name=None):
 async def async_unordered_storage(config, name=None):
     tp = config["type"]
     if tp == "aiomongo":
-        if motor is None:
-            raise RuntimeError("motor is not installed")
-        return AsyncMongoSetStorage(config, name=name)
+        if pymongo is None:
+            raise RuntimeError("The aiomongo storage requires pymongo 4.13 or newer")
+        return await _create_key_index(AsyncMongoSetStorage(config, name=name))
     if tp == "aioredis":
         if redis is None:
-            raise RuntimeError("redis is not installed")
+            raise RuntimeError("The aioredis storage requires redis-py 5.0.1 or newer")
         return AsyncRedisSetStorage(config, name=name)
     raise ValueError('Unknown config ["type"]')
 
 
-if motor is not None and ReturnDocument is not None:
+if pymongo is not None:
 
     class AsyncMongoBuffer:
         def __init__(self, aio_mongo_collection, batch_size):
@@ -133,6 +168,10 @@ if motor is not None and ReturnDocument is not None:
         async def delete_many_by_val(self, **kwargs):
             await self.execute_command(val=kwargs["val"], command="delete_by_val")
 
+    def _copy_settings(settings):
+        """Copy nested dicts. Other values, such as event listeners, are shared because some cannot be copied."""
+        return {key: _copy_settings(value) if isinstance(value, dict) else value for key, value in settings.items()}
+
     class AsyncMongoStorage:
         """Base class for asynchronous MongoDB-based storage containers.
 
@@ -152,16 +191,25 @@ if motor is not None and ReturnDocument is not None:
                     }
                 }
 
-        :param bytes name: see :class:`datasketch.storage.RedisStorage` (default = None).
+        :param bytes or str name: see :class:`datasketch.storage.RedisStorage` (default = None).
         """
+
+        DEFAULT_BATCH_SIZE = 1000
 
         def __init__(self, config, name=None):
             if config["type"] != "aiomongo":
                 raise ValueError("Storage type <{}> not supported".format(config["type"]))
-            self._config = config
+            # Pickling and status() read these settings, so later caller mutations must not reach them.
+            self._config = _copy_settings(config)
             self._mongo_param = self._parse_config(self._config["mongo"])
 
-            self._name = name if name else _random_name(_RANDOM_NAME_LENGTH).decode("utf-8")
+            if not name:
+                self._name = _random_name(_RANDOM_NAME_LENGTH).decode("utf-8")
+            elif isinstance(name, bytes):
+                self._name = name.decode("utf-8")
+            else:
+                self._name = name
+
             if "collection_name" in self.mongo_param:
                 self._collection_name = self.mongo_param["collection_name"]
             elif "collection_prefix" in self.mongo_param:
@@ -181,10 +229,9 @@ if motor is not None and ReturnDocument is not None:
 
             additional_args = self.mongo_param.get("args", {})
 
-            self._batch_size = 1000
-            self._mongo_client = motor.motor_asyncio.AsyncIOMotorClient(dsn, **additional_args)
+            self._batch_size = self.DEFAULT_BATCH_SIZE
+            self._mongo_client = pymongo.AsyncMongoClient(dsn, **additional_args)
             self._collection = self._mongo_client.get_default_database(db_lsh).get_collection(self._collection_name)
-            self._collection.create_index("key", background=True)
 
             self._initialized = True
             self._buffer = AsyncMongoBuffer(self._collection, self._batch_size)
@@ -197,7 +244,7 @@ if motor is not None and ReturnDocument is not None:
                     if isinstance(result, BaseException):
                         raise result
             finally:
-                self._mongo_client.close()
+                await self._mongo_client.close()
 
         @property
         def batch_size(self):
@@ -227,15 +274,17 @@ if motor is not None and ReturnDocument is not None:
 
         def __getstate__(self):
             state = self.__dict__.copy()
-            state.pop("_mongo_client")
-            state.pop("_collection")
-            state.pop("_buffer")
+            state.pop("_mongo_client", None)
+            state.pop("_collection", None)
+            state.pop("_buffer", None)
             state["_initialized"] = False
             return state
 
         def __setstate__(self, state):
             self.__dict__ = state
+            batch_size = state.get("_batch_size", self.DEFAULT_BATCH_SIZE)
             self.__init__(self._config, name=self._name)
+            self.batch_size = batch_size
 
     class AsyncMongoListStorage(OrderedStorage, AsyncMongoStorage):
         async def _clear(self):
@@ -283,10 +332,10 @@ if motor is not None and ReturnDocument is not None:
             return await self._collection.count_documents({})
 
         async def itemcounts(self):
-            return {
-                doc["_id"]: doc["count"]
-                async for doc in self._collection.aggregate([{"$group": {"_id": "$key", "count": {"$sum": 1}}}])
-            }
+            async with await self._collection.aggregate(
+                [{"$group": {"_id": "$key", "count": {"$sum": 1}}}]
+            ) as cursor:
+                return {doc["_id"]: doc["count"] async for doc in cursor}
 
         async def has_key(self, key):
             return bool(await self._collection.find_one({"key": key}))
@@ -295,7 +344,9 @@ if motor is not None and ReturnDocument is not None:
             return await asyncio.gather(*(self.get(key) for key in keys))
 
         async def status(self):
-            status = self._parse_config(self.config["mongo"])
+            status = self._parse_config(
+                {key: value for key, value in self._config["mongo"].items() if key in _MONGO_STATUS_FIELDS}
+            )
             status.update({"keyspace_size": await self.size()})
             return status
 
@@ -322,7 +373,8 @@ if motor is not None and ReturnDocument is not None:
             if buffer:
                 await self._buffer.delete_many_by_val(val=val)
             else:
-                await self._collection.find_one_and_delete({"key": key, "vals": val})
+                # A set member can span multiple documents after unchecked inserts.
+                await self._collection.delete_many({"key": key, "vals": val})
 
 
 # Redis-based async storage classes are only defined when both redis package
@@ -355,7 +407,6 @@ if redis is not None and RedisStorage is not None:
 
     class AsyncRedisStorage(RedisStorage):
         def __init__(self, config, name=None):
-            super(AsyncRedisStorage, self).__init__(config, name)
             self.config = config
             self._buffer_size = _DEFAULT_BUFFER_SIZE
             redis_param = self._parse_config(self.config["redis"])
@@ -367,6 +418,9 @@ if redis is not None and RedisStorage is not None:
                 transaction=redis_buffer_param.get("transaction", True),
                 buffer_size=self._buffer_size,
             )
+            if name is None:
+                name = _random_name(_RANDOM_NAME_LENGTH)
+            self._name = name
             self._initialized = True
 
         async def close(self):
@@ -386,7 +440,7 @@ if redis is not None and RedisStorage is not None:
         def initialized(self):
             return self._initialized
 
-    class AsyncRedisListStorage(OrderedStorage, AsyncRedisStorage):
+    class AsyncRedisListStorage(AsyncRedisStorage, OrderedStorage):  # AsyncRedisStorage overrides defaults of Storage
         async def keys(self):
             return await self._redis.hkeys(self._name)  # type: ignore
 
@@ -406,9 +460,11 @@ if redis is not None and RedisStorage is not None:
         async def redis_keys(self):
             return await self._redis.hvals(self._name)  # type: ignore
 
-        def status(self):
-            status = self._parse_config(self.config["redis"])
-            status.update(Storage.status(self))
+        async def status(self):
+            status = self._parse_config(
+                {key: value for key, value in self.config["redis"].items() if key in _REDIS_STATUS_FIELDS}
+            )
+            status.update({"keyspace_size": await self.size()})
             return status
 
         async def get(self, key):

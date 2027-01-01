@@ -62,6 +62,15 @@ picklable, for example a module-level function rather than a lambda.
 ``serialize`` and ``deserialize`` store only the registers: a
 deserialized sketch uses the default hash function.
 
+Custom hash functions must return unsigned integers. If your function
+uses ``int.from_bytes``, pass ``signed=False``. For example, convert a
+four-byte digest with ``int.from_bytes(digest, "big", signed=False)`` for
+HyperLogLog, or use an eight-byte digest for HyperLogLog++.
+
+If you built sketches with a signed hash function, rebuild them from
+the original inputs with the unsigned function before merging them
+with new sketches. Stored registers do not contain the original hashes.
+
 .. _hyperloglog_plusplus:
 
 HyperLogLog++

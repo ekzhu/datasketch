@@ -63,6 +63,26 @@ class TestMinHashLSHForest(unittest.TestCase):
             results = forest.query(data[key], 10)
             self.assertIn(key, results)
 
+    def test_expanding_prefix_reads_each_bucket_once(self):
+        forest = MinHashLSHForest(num_perm=4, l=1)
+        visits = []
+
+        class Bucket(list):
+            def __iter__(self):
+                visits.append(self[0])
+                return super().__iter__()
+
+        query = MinHash(hashvalues=np.array([1, 2, 3, 4]), scheme="affine32")
+        forest.add("exact", query)
+        forest.add("before", MinHash(hashvalues=np.array([1, 2, 3, 0]), scheme="affine32"))
+        forest.add("after", MinHash(hashvalues=np.array([1, 2, 3, 9]), scheme="affine32"))
+        forest.index()
+        for band, keys in forest.hashtables[0].items():
+            forest.hashtables[0][band] = Bucket(keys)
+
+        self.assertEqual(set(forest.query(query, 4)), {"exact", "before", "after"})
+        self.assertEqual(visits, ["exact", "before", "after"])
+
     def test_query_ranked(self):
         for scheme in ("affine32", "affine64", "legacy"):
             forest = MinHashLSHForest(num_perm=7, l=2)

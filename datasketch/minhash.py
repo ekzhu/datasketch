@@ -34,6 +34,8 @@ _hash_range = 1 << 32
 
 # Target size of one CPU permutation matrix, excluding NumPy temporaries.
 _CPU_BLOCK_BYTES = 4 * 1024 * 1024
+# The same for a GPU, where larger blocks save transfers.
+_GPU_BLOCK_BYTES = 256 * 1024 * 1024
 
 # Permutation schemes.
 #
@@ -132,6 +134,41 @@ def _check_scheme_consistency(known: Optional[str], minhash) -> Optional[str]:
             "MinHash scheme %r does not match scheme %r of the MinHash previously given to this index" % (scheme, known)
         )
     return known
+
+
+def _generate_permutations(seed, num_perm: int, scheme: str) -> np.ndarray:
+    gen = np.random.RandomState(seed)
+    if scheme == _SCHEME_LEGACY:
+        # Create parameters for a random bijective permutation function
+        # that maps a 32-bit hash value to another 32-bit hash value.
+        # http://en.wikipedia.org/wiki/Universal_hashing
+        return np.array(
+            [
+                (
+                    gen.randint(1, _mersenne_prime, dtype=np.uint64),
+                    gen.randint(0, _mersenne_prime, dtype=np.uint64),
+                )
+                for _ in range(num_perm)
+            ],
+            dtype=np.uint64,
+        ).T
+    # Affine permutations h -> a * h + b mod 2^width. An odd `a` makes the
+    # map bijective: a collision requires 2^width to divide a * (h1 - h2),
+    # and an odd `a` contributes no factors of two. (An even `a` would
+    # collapse the value range instead.)
+    width = _SCHEME_WIDTHS[scheme]
+    dtype = _SCHEME_DTYPES[scheme]
+    a = gen.randint(0, 1 << (width - 1), num_perm, dtype=dtype) * dtype(2) + dtype(1)
+    b = gen.randint(0, 1 << width, num_perm, dtype=dtype)
+    return np.array([a, b])
+
+
+# Seeding a generator takes longer than hashing a short document, and most programs
+# create all their MinHashes with the same seed and number of permutations.
+# A dict and not `lru_cache`, which cloudpickle cannot send by value.
+_MAX_CACHED_NUM_PERM = 4096
+_MAX_CACHED_PERMUTATIONS = 16
+_permutations_cache: dict[tuple[int, int, str], np.ndarray] = {}
 
 
 _GPU_OK_CACHE: Optional[bool] = None
@@ -331,30 +368,18 @@ class MinHash:
         return np.full(num_perm, _SCHEME_MAX_HASHES[self.scheme], dtype=_SCHEME_DTYPES[self.scheme])
 
     def _init_permutations(self, num_perm: int) -> np.ndarray:
-        gen = np.random.RandomState(self.seed)
-        if self.scheme == _SCHEME_LEGACY:
-            # Create parameters for a random bijective permutation function
-            # that maps a 32-bit hash value to another 32-bit hash value.
-            # http://en.wikipedia.org/wiki/Universal_hashing
-            return np.array(
-                [
-                    (
-                        gen.randint(1, _mersenne_prime, dtype=np.uint64),
-                        gen.randint(0, _mersenne_prime, dtype=np.uint64),
-                    )
-                    for _ in range(num_perm)
-                ],
-                dtype=np.uint64,
-            ).T
-        # Affine permutations h -> a * h + b mod 2^width. An odd `a` makes the
-        # map bijective: a collision requires 2^width to divide a * (h1 - h2),
-        # and an odd `a` contributes no factors of two. (An even `a` would
-        # collapse the value range instead.)
-        width = _SCHEME_WIDTHS[self.scheme]
-        dtype = _SCHEME_DTYPES[self.scheme]
-        a = gen.randint(0, 1 << (width - 1), num_perm, dtype=dtype) * dtype(2) + dtype(1)
-        b = gen.randint(0, 1 << width, num_perm, dtype=dtype)
-        return np.array([a, b])
+        # Only plain integers: a seed of None must give different permutations every time.
+        if type(self.seed) is not int or type(num_perm) is not int or num_perm > _MAX_CACHED_NUM_PERM:
+            return _generate_permutations(self.seed, num_perm, self.scheme)
+        key = (self.seed, num_perm, self.scheme)
+        permutations = _permutations_cache.get(key)
+        if permutations is None:
+            permutations = _generate_permutations(*key)
+            if len(_permutations_cache) >= _MAX_CACHED_PERMUTATIONS:
+                _permutations_cache.clear()
+            _permutations_cache[key] = permutations
+        # Copy, so that changing the permutations of one MinHash does not change another.
+        return permutations.copy(order="K")
 
     def _to_scheme_array(self, values, what: str) -> np.ndarray:
         """Convert values to an array of the scheme's dtype without loss.
@@ -470,7 +495,7 @@ class MinHash:
 
         Notes:
             - Hashing of input values always runs on CPU.
-            - CPU permutations are reduced in blocks to limit temporary memory.
+            - Permutations are reduced in blocks to limit temporary memory.
             - Permutation application + min-reduction may run on GPU
             depending on `gpu_mode`:
                 'disable' : CPU
@@ -510,25 +535,29 @@ class MinHash:
             b = chain((first,), values)
 
         if self._gpu_mode == "always" or (self._gpu_mode == "detect" and _gpu_available()):
-            hv_list = [self.hashfunc(value) for value in b]
-            if not hv_list:
-                return
-            if self._gpu_mode == "always" and not _gpu_available():
-                raise RuntimeError("GPU mode 'always' requested but CuPy/CUDA device is unavailable.")
-            self._ensure_gpu_caches()
-            if self.scheme == _SCHEME_LEGACY:
-                hv_gpu = cp.asarray(hv_list, dtype=cp.uint64).reshape(-1, 1)
-                phv_gpu = (hv_gpu * self._a_gpu + self._b_gpu) % cp.uint64(_mersenne_prime)
-                phv_gpu = cp.bitwise_and(phv_gpu, cp.uint64(_max_hash))
-            else:
-                # Validate and convert on CPU, then transfer to device.
-                hv_gpu = cp.asarray(self._hash_input_array(hv_list)).reshape(-1, 1)
-                hv_gpu = _fmix(hv_gpu, _SCHEME_WIDTHS[self.scheme])
-                phv_gpu = hv_gpu * self._a_gpu + self._b_gpu
-            base_gpu = cp.asarray(self.hashvalues)
-            # column-wise min without extra vstack
-            col_min = cp.minimum(base_gpu, cp.min(phv_gpu, axis=0))
-            self.hashvalues = cp.asnumpy(col_min).astype(_SCHEME_DTYPES[self.scheme], copy=False)
+            block_size = max(1, min(1_048_576, _GPU_BLOCK_BYTES // self.hashvalues.nbytes))
+            values = iter(b)
+            minima_gpu = None
+            while hv_list := [self.hashfunc(value) for value in islice(values, block_size)]:
+                if minima_gpu is None:
+                    if self._gpu_mode == "always" and not _gpu_available():
+                        raise RuntimeError("GPU mode 'always' requested but CuPy/CUDA device is unavailable.")
+                    self._ensure_gpu_caches()
+                    minima_gpu = cp.asarray(self.hashvalues)
+                if self.scheme == _SCHEME_LEGACY:
+                    hv_gpu = cp.asarray(hv_list, dtype=cp.uint64).reshape(-1, 1)
+                    phv_gpu = (hv_gpu * self._a_gpu + self._b_gpu) % cp.uint64(_mersenne_prime)
+                    phv_gpu = cp.bitwise_and(phv_gpu, cp.uint64(_max_hash))
+                else:
+                    # Validate and convert on CPU, then transfer to device.
+                    hv_gpu = cp.asarray(self._hash_input_array(hv_list)).reshape(-1, 1)
+                    hv_gpu = _fmix(hv_gpu, _SCHEME_WIDTHS[self.scheme])
+                    phv_gpu = hv_gpu * self._a_gpu + self._b_gpu
+                minima_gpu = cp.minimum(minima_gpu, cp.min(phv_gpu, axis=0))
+                del phv_gpu
+            # Keep the sketch unchanged if a later block fails.
+            if minima_gpu is not None:
+                self.hashvalues = cp.asnumpy(minima_gpu).astype(_SCHEME_DTYPES[self.scheme], copy=False)
             return
 
         # Bound both the permutation matrix and the list of Python hashes for narrow sketches.
@@ -672,6 +701,16 @@ class MinHash:
             and np.array_equal(self.hashvalues, other.hashvalues)
         )
 
+    @staticmethod
+    def _union_hashvalues(sketches: Iterable[MinHash]) -> np.ndarray:
+        # Reducing a list of arrays would first stack every sketch into
+        # a dense matrix. Keep just one independent row of running minima.
+        inputs = iter(sketches)
+        values = next(inputs).hashvalues.copy()
+        for sketch in inputs:
+            np.minimum(values, sketch.hashvalues, out=values)
+        return values
+
     @classmethod
     def union(cls, *mhs: MinHash) -> MinHash:
         """Create a MinHash which is the union of the MinHash objects passed as arguments.
@@ -715,7 +754,7 @@ class MinHash:
             raise ValueError(
                 "The unioning MinHash must have the same seed, number of permutation functions and scheme"
             )
-        hashvalues = np.minimum.reduce([m.hashvalues for m in mhs])
+        hashvalues = cls._union_hashvalues(mhs)
         permutations = mhs[0].permutations
         return cls(
             num_perm=num_perm,
@@ -803,6 +842,8 @@ class MinHash:
         # MinHash pickled before version 2.0.0 predates permutation schemes
         # and always used the legacy scheme.
         state.setdefault("scheme", _SCHEME_LEGACY)
+        # MinHash pickled before version 1.8.0 predates gpu_mode.
+        state.setdefault("_gpu_mode", "disable")
         self.__dict__.update(state)
         if self.scheme not in _VALID_SCHEMES:
             raise ValueError("scheme must be one of %s, got %r" % (", ".join(_VALID_SCHEMES), self.scheme))
