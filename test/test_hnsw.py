@@ -28,6 +28,39 @@ def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
 
 
+@pytest.mark.parametrize("cleared", [False, True])
+@pytest.mark.parametrize("hard", [False, True])
+def test_key_added_back_after_remove_is_newest(hard, cleared):
+    index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1)
+    if cleared:
+        index.insert("z", np.zeros(2))
+        index.clear()
+    for i, key in enumerate("abc"):
+        index.insert(key, np.full(2, float(i)))
+
+    index.insert("b", np.ones(2))
+    assert list(index) == ["a", "b", "c"]
+
+    index.remove("a", hard=hard)
+    index.insert("a", np.full(2, 3.0))
+
+    assert list(index) == ["b", "c", "a"]
+    assert index.copy().popitem()[0] == "a"
+    assert index.popitem(last=False)[0] == "b"
+
+
+def test_failed_insert_of_removed_key_keeps_order():
+    index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1)
+    for i, key in enumerate("abc"):
+        index.insert(key, np.full(2, float(i)))
+    index.remove("a")
+
+    with pytest.raises(ValueError):
+        index.insert("a", np.zeros(3))
+
+    assert list(index._nodes) == ["a", "b", "c"]
+
+
 @pytest.mark.parametrize("k", [50, 100])
 def test_query_returns_k_neighbors_above_ef_construction(k):
     points = np.random.RandomState(0).rand(100, 2)
@@ -37,6 +70,105 @@ def test_query_returns_k_neighbors_above_ef_construction(k):
     query = np.zeros(2)
     expected = np.argsort(np.linalg.norm(points - query, axis=1))[:k].tolist()
     assert [key for key, _ in index.query(query, k=k)] == expected
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_moved_points_stay_reachable(reversed_edges):
+    random = np.random.RandomState(0)
+    index = HNSW(l2_distance, m=6, ef_construction=40, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(random.rand(200, 4))))
+    points = random.rand(200, 4)
+    index.update(dict(enumerate(points)))
+
+    found = 0
+    for query in random.rand(50, 4):
+        expected = np.argsort(np.linalg.norm(points - query, axis=1))[:10].tolist()
+        found += len(set(expected) & {key for key, _ in index.query(query, k=10)})
+    assert found / 500 > 0.95
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+def test_update_refreshes_incoming_edge_distances(reversed_edges):
+    index = HNSW(l2_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(np.random.RandomState(0).rand(5, 2))))
+
+    index.insert(1, np.array([3.0, 3.0]))
+
+    # Node 2 points to node 1, but is neither an old nor a new neighbor of it.
+    assert 1 in index._graphs[0][2]
+    assert 2 not in index._graphs[0][1]
+    for layer in index._graphs:
+        for key in layer:
+            for neighbor, distance in layer[key].items():
+                assert distance == pytest.approx(l2_distance(index[key], index[neighbor]))
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("key", [1, 3])
+def test_update_failing_at_any_distance_call_leaves_index_unchanged(key, reversed_edges):
+    calls_left = [None]
+
+    def flaky_distance(x, y):
+        if calls_left[0] is not None:
+            if calls_left[0] == 0:
+                raise RuntimeError("distance failure mid-update")
+            calls_left[0] -= 1
+        return l2_distance(x, y)
+
+    index = HNSW(flaky_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    index.update(dict(enumerate(np.random.RandomState(0).rand(12, 2))))
+    before = index.copy()
+
+    failures = 0
+    while True:
+        calls_left[0] = failures
+        try:
+            index.insert(key, np.array([2.0, 2.0]))
+        except RuntimeError:
+            calls_left[0] = None
+            assert index == before
+            failures += 1
+        else:
+            break
+    assert failures > 0
+    assert index != before
+
+
+@pytest.mark.parametrize("reversed_edges", [False, True])
+@pytest.mark.parametrize("key, soft_deleted", [(0, False), (1, False), (1, True)])
+def test_failed_hard_remove_preserves_index(key, soft_deleted, reversed_edges):
+    fail_at = None
+    calls = 0
+
+    def flaky_distance(x, y):
+        nonlocal calls
+        if calls == fail_at:
+            raise RuntimeError("distance failure during removal")
+        calls += 1
+        return l2_distance(x, y)
+
+    index = HNSW(flaky_distance, m=2, ef_construction=5, seed=0, reversed_edges=reversed_edges)
+    for i, level in enumerate([2, 1, 0, 0]):
+        index.insert(i, np.array([float(i)]), level=level)
+    if soft_deleted:
+        index.remove(key)
+    before = index.copy()
+    expected = before.copy()
+    calls = 0
+    expected.remove(key, hard=True)
+    assert calls > 0
+
+    # Fail at each distance call, including after some neighbors have already been repaired.
+    for step in range(calls):
+        fail_at = step
+        calls = 0
+        with pytest.raises(RuntimeError, match="distance failure during removal"):
+            index.remove(key, hard=True)
+        assert index == before
+
+    fail_at = None
+    index.remove(key, hard=True)
+    assert index == expected
 
 
 @pytest.mark.parametrize("reversed_edges", [False, True])
