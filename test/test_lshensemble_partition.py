@@ -5,7 +5,10 @@ import pytest
 
 from datasketch.lshensemble_partition import (
     _compute_best_partitions,
+    _compute_nfp_real,
+    _compute_nfp_uniform,
     _compute_nfps_real,
+    _compute_nfps_uniform,
     optimal_partitions,
 )
 
@@ -77,3 +80,85 @@ def test_rounding_in_multistage_tie():
     counts = np.array([2, 5, 5, 5, 3, 3, 5, 7])
     baseline, _, _ = _compute_best_partitions(5, sizes, _compute_nfps_real(counts, sizes))
     assert optimal_partitions(sizes, counts, 5) == baseline
+
+
+def test_compute_nfps_matrices_match_scalar_definitions():
+    rng = np.random.RandomState(123)
+    sizes = np.array([1, 3, 7, 12, 25, 50, 100], dtype=np.int64)
+    counts = rng.randint(0, 50, size=len(sizes), dtype=np.int64)
+    cum_counts = np.cumsum(counts)
+
+    nfps_u = _compute_nfps_uniform(cum_counts, sizes)
+    nfps_r = _compute_nfps_real(counts, sizes)
+    n = len(sizes)
+    for l in range(n):
+        assert nfps_u[l, :l].tolist() == [0.0] * l
+        assert nfps_r[l, :l].tolist() == [0.0] * l
+        for u in range(l, n):
+            assert nfps_u[l, u] == pytest.approx(_compute_nfp_uniform(l, u, cum_counts, sizes))
+            assert nfps_r[l, u] == pytest.approx(_compute_nfp_real(l, u, counts, sizes))
+
+    # Empty inputs and single-element inputs.
+    assert _compute_nfps_uniform(np.array([]), np.array([])).shape == (0, 0)
+    assert _compute_nfps_real(np.array([]), np.array([])).shape == (0, 0)
+    assert _compute_nfps_uniform(np.array([5]), np.array([10])).tolist() == [[0.0]]
+    assert _compute_nfps_real(np.array([5]), np.array([10])).tolist() == [[0.0]]
+
+    # Overflowing products (> int64 max) still match the scalar formula.
+    big_counts = np.array([10**15, 2 * 10**15, 3 * 10**15], dtype=np.int64)
+    big_sizes = np.array([10**6, 2 * 10**6, 3 * 10**6], dtype=np.int64)
+    big_cum = np.cumsum(big_counts)
+    big_r = _compute_nfps_real(big_counts, big_sizes)
+    big_u = _compute_nfps_uniform(big_cum, big_sizes)
+    for l in range(3):
+        for u in range(l, 3):
+            assert big_r[l, u] == pytest.approx(_compute_nfp_real(l, u, big_counts, big_sizes))
+            assert big_u[l, u] == pytest.approx(_compute_nfp_uniform(l, u, big_cum, big_sizes))
+
+    # Multi-block inputs (> _NFP_BLOCK_SIZE=64) match scalar formulas across block boundaries.
+    m_sizes = np.arange(1, 145, dtype=np.int64)
+    m_counts = np.random.RandomState(7).randint(1, 50, size=len(m_sizes), dtype=np.int64)
+    m_cum = np.cumsum(m_counts)
+    m_r = _compute_nfps_real(m_counts, m_sizes)
+    m_u = _compute_nfps_uniform(m_cum, m_sizes)
+    for l in (0, 1, 63, 64, 65, 127, 128, 143):
+        assert m_r[l, :l].tolist() == [0.0] * l
+        assert m_u[l, :l].tolist() == [0.0] * l
+        for u in (l, 63, 64, 65, 128, 143):
+            if u >= l:
+                assert m_r[l, u] == pytest.approx(_compute_nfp_real(l, u, m_counts, m_sizes))
+                assert m_u[l, u] == pytest.approx(_compute_nfp_uniform(l, u, m_cum, m_sizes))
+
+    # Blocked path in _compute_nfps_uniform (> _UNIFORM_DENSE_LIMIT=512) matches dense formula.
+    large_n = 530
+    l_sizes = np.arange(1, large_n + 1, dtype=np.int64)
+    l_cum = np.cumsum(np.arange(1, large_n + 1, dtype=np.int64))
+    l_u = _compute_nfps_uniform(l_cum, l_sizes)
+    cc_prev = np.concatenate(([0], l_cum[:-1]))
+    expected_u = np.triu(
+        (l_cum[None, :] - cc_prev[:, None])
+        * (l_sizes[None, :] - l_sizes[:, None])
+        / (2.0 * l_sizes[None, :])
+    )
+    assert np.allclose(l_u, expected_u, rtol=1e-13, atol=1e-12)
+    assert np.array_equal(np.tril(l_u, -1), np.zeros((large_n, large_n)))
+
+
+def test_optimal_partitions_multi_block_and_large_domain_match_dense_planner():
+    rng = np.random.RandomState(99)
+    # 160 sizes spans multiple _DP_BLOCK_SIZE=64 blocks.
+    sizes = np.arange(1, 161, dtype=np.int64)
+    counts = rng.randint(1, 200, size=len(sizes), dtype=np.int64)
+    nfps = _compute_nfps_real(counts, sizes)
+    assert optimal_partitions(sizes, counts, 1) == [(sizes[0], sizes[-1])]
+    for num_part in (2, 3, 8, 16):
+        actual = optimal_partitions(sizes, counts, num_part)
+        baseline, _, _ = _compute_best_partitions(num_part, sizes, nfps)
+        assert actual == baseline
+
+    # Sizes <= 2**53 whose product with total count exceeds int64 max (object dtype path).
+    med_sizes = np.array([1, 10, 100, 10**6, 10**7, 10**8], dtype=np.int64)
+    med_counts = np.array([10**8, 10**8, 10**8, 10**8, 10**8, 10**8], dtype=np.int64)
+    med_nfps = _compute_nfps_real(med_counts, med_sizes)
+    assert optimal_partitions(med_sizes, med_counts, 3) == _compute_best_partitions(3, med_sizes, med_nfps)[0]
+
