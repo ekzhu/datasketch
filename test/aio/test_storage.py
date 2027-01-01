@@ -571,3 +571,238 @@ async def test_redis_status_live(open_storage, name, values):
     finally:
         await storage._clear()
         await storage.close()
+
+
+if aio_storage.pymongo is not None:
+    import pymongo
+
+    class _InMemoryAsyncCursor:
+        def __init__(self, docs):
+            self._docs = list(docs)
+
+        def __aiter__(self):
+            async def _gen():
+                for doc in self._docs:
+                    yield dict(doc)
+
+            return _gen()
+
+    class _InMemoryAsyncMongoCollection:
+        def __init__(self):
+            self.docs = []
+            self.find_filters = []
+            self.delete_many_filters = []
+            self.bulk_ops = []
+            self.op_log = []
+
+        def _matches(self, doc, flt):
+            for k, v in flt.items():
+                doc_val = doc.get(k)
+                if isinstance(v, dict) and "$in" in v:
+                    if isinstance(doc_val, list):
+                        if not any(item in v["$in"] for item in doc_val):
+                            return False
+                    elif doc_val not in v["$in"]:
+                        return False
+                elif isinstance(doc_val, list):
+                    if v not in doc_val:
+                        return False
+                elif doc_val != v:
+                    return False
+            return True
+
+        async def insert_one(self, document):
+            doc = dict(document)
+            doc["_id"] = len(self.docs) + 1
+            self.docs.append(doc)
+
+        async def insert_many(self, documents, ordered=True):
+            self.op_log.append("insert_many")
+            for document in documents:
+                doc = dict(document)
+                doc["_id"] = len(self.docs) + 1
+                self.docs.append(doc)
+
+        async def delete_one(self, flt):
+            for idx, doc in enumerate(self.docs):
+                if self._matches(doc, flt):
+                    self.docs.pop(idx)
+                    return
+            self.delete_many_filters.append(dict(flt))
+
+        async def delete_many(self, flt):
+            self.op_log.append(("delete_many", dict(flt)))
+            self.delete_many_filters.append(dict(flt))
+            self.docs = [doc for doc in self.docs if not self._matches(doc, flt)]
+
+        async def find_one(self, flt):
+            for doc in self.docs:
+                if self._matches(doc, flt):
+                    return dict(doc)
+            return None
+
+        async def update_one(self, flt, update):
+            self.op_log.append("update_one")
+            for doc in self.docs:
+                if self._matches(doc, flt):
+                    if "$set" in update:
+                        doc.update(update["$set"])
+                    return
+
+        def find(self, filter=None, projection=None):
+            flt = {} if filter is None else filter
+            self.find_filters.append(dict(flt))
+            matched = [doc for doc in self.docs if self._matches(doc, flt)]
+            return _InMemoryAsyncCursor(matched)
+
+        async def bulk_write(self, requests, ordered=True):
+            self.op_log.append("bulk_write")
+            for req in requests:
+                self.bulk_ops.append(req)
+                if isinstance(req, pymongo.DeleteOne):
+                    await self.delete_one(req._filter)
+                elif isinstance(req, pymongo.DeleteMany):
+                    await self.delete_many(req._filter)
+                elif isinstance(req, pymongo.UpdateOne):
+                    doc = await self.find_one(req._filter)
+                    if doc is None and req._upsert:
+                        new_doc = dict(req._filter)
+                        if "$setOnInsert" in req._doc:
+                            new_doc.update(req._doc["$setOnInsert"])
+                        await self.insert_one(new_doc)
+
+    def _make_async_mongo_storage(monkeypatch, storage_cls, batch_size=10):
+        coll = _InMemoryAsyncMongoCollection()
+        client = MagicMock()
+        client.close = AsyncMock()
+        client.get_default_database.return_value.get_collection.return_value = coll
+        monkeypatch.setattr(aio_storage.pymongo, "AsyncMongoClient", MagicMock(return_value=client))
+        storage = storage_cls(STORAGE_CONFIG_MONGO, name=b"async_mongo_ops")
+        storage.batch_size = batch_size
+        return storage, coll, client
+
+
+@_requires_mongo
+async def test_async_mongo_set_buffered_remove_val_is_scoped_by_key(monkeypatch):
+    """Buffered AsyncMongoSetStorage.remove_val() must only delete (key, val) and not affect other keys."""
+    storage, coll, _client = _make_async_mongo_storage(monkeypatch, aio_storage.AsyncMongoSetStorage)
+    try:
+        await storage.insert(b"k1", b"shared", b"keep")
+        await storage.insert(b"k2", b"shared")
+        # Empty insert must be a no-op instead of raising IndexError.
+        await storage.insert(b"k3")
+
+        await storage.remove_val(b"k1", b"shared", buffer=True)
+        await storage.empty_buffer()
+
+        assert await storage.get(b"k1") == {b"keep"}
+        assert await storage.get(b"k2") == {b"shared"}
+        assert await storage.get(b"k3") == frozenset()
+        assert all("key" in flt for flt in coll.delete_many_filters)
+
+        # AsyncMongoSetStorage.remove() must actually delete keys (immediate and buffered).
+        await storage.remove(b"k2")
+        assert await storage.get(b"k2") == frozenset()
+        await storage.remove(b"k1", buffer=True)
+        await storage.empty_buffer()
+        assert await storage.get(b"k1") == frozenset()
+    finally:
+        await storage.close()
+
+
+@_requires_mongo
+async def test_async_mongo_list_remove_val_removes_single_occurrence_and_drops_empty_doc(monkeypatch):
+    """AsyncMongoListStorage.remove_val() must remove one occurrence and drop empty docs (immediate and buffered)."""
+    storage, coll, _client = _make_async_mongo_storage(monkeypatch, aio_storage.AsyncMongoListStorage)
+    try:
+        await storage.insert(b"k1", b"a", b"b", b"a")
+        await storage.insert(b"k2", b"a")
+
+        # Immediate remove_val removes one occurrence.
+        await storage.remove_val(b"k1", b"a", buffer=False)
+        assert await storage.get(b"k1") == [b"b", b"a"]
+        assert await storage.get(b"k2") == [b"a"]
+
+        # Buffered remove_val removes the remaining occurrences and drops empty docs.
+        await storage.remove_val(b"k1", b"b", buffer=True)
+        await storage.remove_val(b"k1", b"a", buffer=True)
+        await storage.remove_val(b"missing", b"z", buffer=True)
+        await storage.empty_buffer()
+
+        assert await storage.get(b"k1") == []
+        assert not await storage.has_key(b"k1")
+        assert await storage.get(b"k2") == [b"a"]
+        assert [doc["key"] for doc in coll.docs] == [b"k2"]
+    finally:
+        await storage.close()
+
+
+@_requires_mongo
+async def test_async_mongo_buffer_preserves_causal_order_across_mixed_ops(monkeypatch):
+    """Interleaved buffered inserts and deletes must flush in FIFO causal order so deleted entries do not resurrect."""
+    # Ordered storage: insert(k1) then remove(k1) in the same buffer.
+    list_storage, list_coll, _ = _make_async_mongo_storage(
+        monkeypatch, aio_storage.AsyncMongoListStorage, batch_size=10
+    )
+    try:
+        await list_storage.insert(b"k1", b"h1", b"h2", buffer=True)
+        await list_storage.remove(b"k1", buffer=True)
+        await list_storage.empty_buffer()
+        assert await list_storage.get(b"k1") == []
+        assert list_coll.docs == []
+        assert [op if isinstance(op, str) else op[0] for op in list_coll.op_log] == ["insert_many", "delete_many"]
+    finally:
+        await list_storage.close()
+
+    # Unordered storage: insert then remove_val in the same buffer.
+    set_storage, set_coll, _ = _make_async_mongo_storage(
+        monkeypatch, aio_storage.AsyncMongoSetStorage, batch_size=10
+    )
+    try:
+        await set_storage.insert(b"k1", b"v1", buffer=True)
+        await set_storage.insert(b"k2", b"v2", buffer=True)
+        await set_storage.remove_val(b"k1", b"v1", buffer=True)
+        await set_storage.remove_val(b"k2", b"v2", buffer=True)
+        await set_storage.empty_buffer()
+        assert await set_storage.get(b"k1") == frozenset()
+        assert await set_storage.get(b"k2") == frozenset()
+        assert set_coll.docs == []
+        assert [op if isinstance(op, str) else op[0] for op in set_coll.op_log] == [
+            "insert_many",
+            "bulk_write",
+            "delete_many",
+            "delete_many",
+        ]
+    finally:
+        await set_storage.close()
+
+
+@_requires_mongo
+async def test_async_mongo_getmany_batches_query_and_preserves_order(monkeypatch):
+    """AsyncMongoListStorage and AsyncMongoSetStorage getmany() must use a single $in query and preserve key order."""
+    list_storage, list_coll, _ = _make_async_mongo_storage(monkeypatch, aio_storage.AsyncMongoListStorage)
+    try:
+        await list_storage.insert(b"k1", b"h1", b"h2")
+        await list_storage.insert(b"k2", b"h3")
+        assert await list_storage.getmany() == []
+        list_coll.find_filters.clear()
+
+        result = await list_storage.getmany(b"k2", b"missing", b"k1")
+        assert result == [[b"h3"], [], [b"h1", b"h2"]]
+        assert list_coll.find_filters == [{"key": {"$in": [b"k2", b"missing", b"k1"]}}]
+    finally:
+        await list_storage.close()
+
+    set_storage, set_coll, _ = _make_async_mongo_storage(monkeypatch, aio_storage.AsyncMongoSetStorage)
+    try:
+        await set_storage.insert(b"b1", b"k1", b"k2")
+        await set_storage.insert(b"b2", b"k3")
+        assert await set_storage.getmany() == []
+        set_coll.find_filters.clear()
+
+        result = await set_storage.getmany(b"b2", b"missing", b"b1")
+        assert result == [{b"k3"}, set(), {b"k1", b"k2"}]
+        assert set_coll.find_filters == [{"key": {"$in": [b"b2", b"missing", b"b1"]}}]
+    finally:
+        await set_storage.close()
+

@@ -8,6 +8,7 @@ This module provides async storage implementations for use with AsyncMinHashLSH:
 import asyncio
 import os
 from abc import ABCMeta
+from collections import defaultdict
 from itertools import chain
 
 from datasketch.storage import (
@@ -114,12 +115,26 @@ async def async_unordered_storage(config, name=None):
 
 if pymongo is not None:
 
+    async def _remove_list_val_async(collection, key, val):
+        """Remove one occurrence of ``val`` from ``key`` and drop empty docs."""
+        doc = await collection.find_one({"key": key, "vals": val})
+        if doc is None:
+            return
+        vals = list(doc["vals"])
+        vals.remove(val)
+        if vals:
+            await collection.update_one({"_id": doc["_id"]}, {"$set": {"vals": vals}})
+        else:
+            await collection.delete_one({"_id": doc["_id"]})
+
     class AsyncMongoBuffer:
+        """FIFO batching buffer for asynchronous MongoDB storage operations."""
+
         def __init__(self, aio_mongo_collection, batch_size):
             self._batch_size = batch_size
-            self._insert_documents_stack = []
-            self._delete_by_key_documents_stack = []
-            self._delete_by_val_documents_stack = []
+            self._pending_op = None
+            self._stack = []
+            self._lock = asyncio.Lock()
             self._mongo_coll = aio_mongo_collection
 
         @property
@@ -130,34 +145,45 @@ if pymongo is not None:
         def batch_size(self, value):
             self._batch_size = value
 
+        async def queue(self, op, item):
+            async with self._lock:
+                if self._pending_op is not None and (self._pending_op != op or len(self._stack) >= self._batch_size):
+                    await self.execute(self._pending_op)
+                self._pending_op = op
+                self._stack.append(item)
+
+        async def flush(self):
+            async with self._lock:
+                await self.execute(self._pending_op)
+
         async def execute_command(self, **kwargs):
             command = kwargs.pop("command")
             if command == "insert":
-                if len(self._insert_documents_stack) >= self.batch_size:
-                    await self.execute(command)
-                self._insert_documents_stack.append(kwargs["obj"])
+                await self.queue("insert_list", kwargs["obj"])
             elif command == "delete_by_key":
-                if len(self._delete_by_key_documents_stack) >= self.batch_size:
-                    await self.execute(command)
-                self._delete_by_key_documents_stack.append(kwargs["key"])
+                await self.queue("delete_by_key", kwargs["key"])
             elif command == "delete_by_val":
-                if len(self._delete_by_val_documents_stack) >= self.batch_size:
-                    await self.execute(command)
-                self._delete_by_val_documents_stack.append(kwargs["val"])
+                await self.queue("delete_set_val", (kwargs["key"], kwargs["val"]))
 
-        async def execute(self, command):
-            if command == "insert" and self._insert_documents_stack:
-                buffer = self._insert_documents_stack
-                self._insert_documents_stack = []
-                await self._mongo_coll.insert_many(buffer, ordered=False)
-            elif command == "delete_by_key" and self._delete_by_key_documents_stack:
-                buffer = self._delete_by_key_documents_stack
-                self._delete_by_key_documents_stack = []
-                await self._mongo_coll.delete_many({"key": {"$in": buffer}})
-            elif command == "delete_by_val" and self._delete_by_val_documents_stack:
-                buffer = self._delete_by_val_documents_stack
-                self._delete_by_val_documents_stack = []
-                await self._mongo_coll.delete_many({"vals": {"$in": buffer}})
+        async def execute(self, command=None):
+            if not self._stack:
+                return
+            batch = self._stack
+            op = self._pending_op if command is None else command
+            self._pending_op = None
+            self._stack = []
+            if op == "insert_list":
+                await self._mongo_coll.insert_many(batch, ordered=True)
+            elif op == "delete_by_key":
+                await self._mongo_coll.delete_many({"key": {"$in": batch}})
+            elif op == "delete_set_val":
+                await self._mongo_coll.bulk_write(
+                    [pymongo.DeleteMany({"key": key, "vals": val}) for key, val in batch],
+                    ordered=False,
+                )
+            elif op == "delete_list_val":
+                for key, val in batch:
+                    await _remove_list_val_async(self._mongo_coll, key, val)
 
         async def insert_one(self, **kwargs):
             await self.execute_command(obj=kwargs["document"], command="insert")
@@ -166,7 +192,10 @@ if pymongo is not None:
             await self.execute_command(key=kwargs["key"], command="delete_by_key")
 
         async def delete_many_by_val(self, **kwargs):
-            await self.execute_command(val=kwargs["val"], command="delete_by_val")
+            await self.execute_command(key=kwargs["key"], val=kwargs["val"], command="delete_by_val")
+
+        async def delete_list_val(self, **kwargs):
+            await self.queue("delete_list_val", (kwargs["key"], kwargs["val"]))
 
     def _copy_settings(settings):
         """Copy nested dicts. Other values, such as event listeners, are shared because some cannot be copied."""
@@ -237,12 +266,8 @@ if pymongo is not None:
             self._buffer = AsyncMongoBuffer(self._collection, self._batch_size)
 
         async def close(self):
-            fs = (self._buffer.execute(command) for command in ("insert", "delete_by_key", "delete_by_val"))
             try:
-                results = await asyncio.gather(*fs, return_exceptions=True)
-                for result in results:
-                    if isinstance(result, BaseException):
-                        raise result
+                await self._buffer.flush()
             finally:
                 await self._mongo_client.close()
 
@@ -315,18 +340,24 @@ if pymongo is not None:
                 await self._insert(self._collection, key, *vals)
 
         async def _insert(self, obj, key, *values):
-            await obj.insert_one(document={"key": key, "vals": values})
+            await obj.insert_one(document={"key": key, "vals": list(values)})
 
         async def remove(self, *keys, **kwargs):
+            if not keys:
+                return
             buffer = kwargs.pop("buffer", False)
             if buffer:
-                fs = (self._buffer.delete_many_by_key(key=key) for key in keys)
-                await asyncio.gather(*fs)
+                for key in keys:
+                    await self._buffer.delete_many_by_key(key=key)
             else:
-                await self._collection.delete_many({"key": {"$in": keys}})
+                await self._collection.delete_many({"key": {"$in": list(keys)}})
 
         async def remove_val(self, key, val, **kwargs):
-            pass
+            buffer = kwargs.pop("buffer", False)
+            if buffer:
+                await self._buffer.delete_list_val(key=key, val=val)
+            else:
+                await _remove_list_val_async(self._collection, key, val)
 
         async def size(self):
             return await self._collection.count_documents({})
@@ -341,7 +372,12 @@ if pymongo is not None:
             return bool(await self._collection.find_one({"key": key}))
 
         async def getmany(self, *keys):
-            return await asyncio.gather(*(self.get(key) for key in keys))
+            if not keys:
+                return []
+            grouped = defaultdict(list)
+            async for doc in self._collection.find(filter={"key": {"$in": list(keys)}}, projection={"_id": False}):
+                grouped[doc["key"]].extend(doc["vals"])
+            return [grouped.get(key, []) for key in keys]
 
         async def status(self):
             status = self._parse_config(
@@ -351,8 +387,7 @@ if pymongo is not None:
             return status
 
         async def empty_buffer(self):
-            fs = (self._buffer.execute(command) for command in ("insert", "delete_by_key", "delete_by_val"))
-            await asyncio.gather(*fs)
+            await self._buffer.flush()
 
     class AsyncMongoSetStorage(UnorderedStorage, AsyncMongoListStorage):
         async def get(self, key):
@@ -362,16 +397,33 @@ if pymongo is not None:
             ]
             return frozenset(keys)
 
+        async def getmany(self, *keys):
+            if not keys:
+                return []
+            grouped = defaultdict(set)
+            async for doc in self._collection.find(filter={"key": {"$in": list(keys)}}, projection={"_id": False}):
+                grouped[doc["key"]].add(doc["vals"])
+            return [set(grouped.get(key, ())) for key in keys]
+
+        async def insert(self, key, *vals, **kwargs):
+            if not vals:
+                return
+            buffer = kwargs.pop("buffer", False)
+            if buffer:
+                for val in vals:
+                    await self._buffer.insert_one(document={"key": key, "vals": val})
+            elif len(vals) == 1:
+                await self._insert(self._collection, key, vals[0])
+            else:
+                await self._collection.insert_many([{"key": key, "vals": val} for val in vals], ordered=False)
+
         async def _insert(self, obj, key, *values):
             await obj.insert_one(document={"key": key, "vals": values[0]})
-
-        async def remove(self, *keys, **kwargs):
-            pass
 
         async def remove_val(self, key, val, **kwargs):
             buffer = kwargs.pop("buffer", False)
             if buffer:
-                await self._buffer.delete_many_by_val(val=val)
+                await self._buffer.delete_many_by_val(key=key, val=val)
             else:
                 # A set member can span multiple documents after unchecked inserts.
                 await self._collection.delete_many({"key": key, "vals": val})
