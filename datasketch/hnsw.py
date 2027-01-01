@@ -501,6 +501,7 @@ class HNSW(MutableMapping):
         Args:
             key (Hashable): The key of the new point. If the key already exists in the
                 index, the point will be updated and the index will be repaired.
+                A key that was soft-removed moves to the end of the insertion order.
                 The key cannot be None, which the index uses to mark that it has
                 no entry point.
             new_point (np.ndarray): The new point to add to the index.
@@ -528,6 +529,10 @@ class HNSW(MutableMapping):
                 self._nodes[key].point = old_point
                 self._nodes[key].is_deleted = was_deleted
                 raise
+            if was_deleted:
+                # The key was added back, so it is now the newest one. Avoid
+                # move_to_end(), because clear() makes _nodes a plain dict.
+                self._nodes[key] = self._nodes.pop(key)
             return
         random_state = None
         # level is the level at which we insert the element.

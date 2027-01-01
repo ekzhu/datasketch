@@ -7,7 +7,7 @@ from typing import Optional
 
 import numpy as np
 
-from datasketch.lsh import MinHashLSH, integrate
+from datasketch.lsh import MinHashLSH, _resolve_prepickle, integrate
 from datasketch.lshensemble_partition import optimal_partitions
 from datasketch.minhash import MinHash, _check_hashfunc, _check_scheme_consistency, _hashfunc_key
 from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
@@ -91,9 +91,9 @@ class MinHashLSHEnsemble:
             Cassandra limits table names to 48 characters. With Cassandra storage, the table
             names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the
             partition and `r`, so a `basename` can have any length.
-        prepickle (Optional[bool]): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+        prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle
+            them on query. Only use with trusted storage. Redis currently defaults
+            to True with a FutureWarning. Other backends default to False.
 
     Note:
         Using more partitions (`num_part`) leads to better accuracy, at the
@@ -145,6 +145,7 @@ class MinHashLSHEnsemble:
         self.h = num_perm
         self.m = m
         rs = self._init_optimal_params(weights)
+        prepickle = _resolve_prepickle(prepickle, storage_config["type"])
         # Initialize multiple LSH indexes for each partition
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self.indexes = [

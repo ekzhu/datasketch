@@ -1,3 +1,4 @@
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Hashable
 from operator import index
@@ -87,21 +88,28 @@ class MinHashLSHForest:
             self.sorted_hashtables[i].sort()
         self._unindexed_keys = set()
 
-    def _query(self, hash_bands, prefix_size):
+    def _query(self, hash_bands, prefix_size, scanned):
         unindexed = getattr(self, "_unindexed_keys", ())
-        for ht, band, hashtable in zip(self.sorted_hashtables, hash_bands, self.hashtables):
-            hp = band[:prefix_size]
-            i = self._binary_search(len(ht), lambda x, ht=ht, hp=hp: ht[x][:prefix_size] >= hp)
-            if i < len(ht) and ht[i][:prefix_size] == hp:
-                j = i
-                while j < len(ht) and ht[j][:prefix_size] == hp:
-                    if unindexed:
-                        for key in hashtable[ht[j]]:
-                            if key not in unindexed:
-                                yield key
-                    else:
-                        yield from hashtable[ht[j]]
-                    j += 1
+        trees = zip(self.sorted_hashtables, hash_bands, self.hashtables)
+        for tree, (ht, band, hashtable) in enumerate(trees):
+            prefix = band[:prefix_size]
+            start = pos = bisect_left(ht, prefix)
+            # Shortening the prefix expands a contiguous range on both
+            # sides. Visit new buckets in order, skipping the previous range.
+            left, right = scanned[tree]
+            while pos < len(ht) and ht[pos].startswith(prefix):
+                if pos == left and left < right:
+                    pos = right
+                    continue
+                bucket = hashtable[ht[pos]]
+                if unindexed:
+                    for key in bucket:
+                        if key not in unindexed:
+                            yield key
+                else:
+                    yield from bucket
+                pos += 1
+            scanned[tree] = (start, pos)
 
     def query(self, minhash: MinHash, k: int) -> list[Hashable]:
         """Return the approximate top-k keys that have the
@@ -137,9 +145,10 @@ class MinHashLSHForest:
         hash_bands = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
         bytes_per_row = len(hash_bands[0]) // self.k
         results = set()
+        scanned = [(0, 0)] * self.l
         r = self.k
         while r > 0:
-            for key in self._query(hash_bands, r * bytes_per_row):
+            for key in self._query(hash_bands, r * bytes_per_row, scanned):
                 results.add(key)
                 if len(results) >= k:
                     return list(results)
@@ -227,17 +236,6 @@ class MinHashLSHForest:
         if pair_dtype is not None or bytes_per_value == 16:
             return hashvalues.reshape(-1, 2)
         return hashvalues
-
-    def _binary_search(self, n, func):
-        """https://golang.org/src/sort/search.go?s=2247:2287#L49."""
-        i, j = 0, n
-        while i < j:
-            h = int(i + (j - i) / 2)
-            if not func(h):
-                i = h + 1
-            else:
-                j = h
-        return i
 
     def is_empty(self) -> bool:
         """Check whether there is any searchable keys in the index.
