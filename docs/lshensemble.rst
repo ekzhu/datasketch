@@ -99,6 +99,12 @@ Just like MinHash LSH, LSH Ensemble also works directly with :ref:`minhash` data
         for key in lshensemble.query(m1, len(set1)):
             print(key)
 
+When using Redis with ``prepickle=False``, use nonempty byte keys.
+An empty key (``b""``) would share the Redis name used by the lookup
+table. The ensemble checks the whole batch before writing any partition,
+so you can correct the key and retry on the same index. A single zero
+byte (``b"\x00"``) is a valid key.
+
 Benchmarks
 ----------
 

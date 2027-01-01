@@ -260,7 +260,11 @@ class AsyncMinHashLSH:
                     cleanup.push_async_callback(table.close)
 
     async def insert(self, key, minhash, check_duplication=True):
-        """See :class:`datasketch.MinHashLSH`."""
+        """See :class:`datasketch.MinHashLSH`.
+
+        Redis keys must be nonempty bytes when ``prepickle=False``.
+        This also applies to insertion sessions.
+        """
         await self._insert(key, minhash, check_duplication=check_duplication, buffer=False)
 
     def insertion_session(self, batch_size=10000):
@@ -331,6 +335,14 @@ class AsyncMinHashLSH:
         return AsyncMinHashLSHDeleteSession(self, batch_size=batch_size)
 
     async def _insert(self, key, minhash, check_duplication=True, buffer=False):
+        if (
+            self._require_bytes_keys
+            and isinstance(key, bytes)
+            and not key
+            and self._storage_config["type"] == "aioredis"
+        ):
+            # An empty raw key makes the list and the lookup hash share a name.
+            raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
         self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)

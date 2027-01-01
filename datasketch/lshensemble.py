@@ -209,6 +209,8 @@ class MinHashLSHEnsemble:
     def index(self, entries: Iterable[tuple[Hashable, MinHash, int]]) -> None:
         """Index all sets given their keys, MinHashes, and sizes.
         It can be called only once after the index is created.
+        With Redis and ``prepickle=False``, an empty byte key raises
+        ``ValueError`` before any partition is written.
 
         Args:
             entries (Iterable[tuple[Hashable, MinHash, int]]): An iterable of
@@ -258,6 +260,8 @@ class MinHashLSHEnsemble:
                     f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
                     "Either pass bytes keys or use prepickle=True for automatic serialization."
                 )
+            if require_bytes_keys and not key:
+                first_index._check_redis_key(key)
             if key in keys:
                 raise ValueError("The given key already exists")
             keys.add(key)
