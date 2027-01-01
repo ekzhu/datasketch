@@ -7,7 +7,7 @@ from typing import Optional
 
 import numpy as np
 
-from datasketch.lsh import MinHashLSH, _resolve_prepickle, integrate
+from datasketch.lsh import _OPTIMAL_PARAM_CHUNK, MinHashLSH, _gl_unit_quadrature, _resolve_prepickle, integrate
 from datasketch.lshensemble_partition import optimal_partitions
 from datasketch.minhash import MinHash, _check_scheme_consistency
 from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
@@ -46,19 +46,64 @@ def _optimal_param(threshold, num_perm, max_r, xq, false_positive_weight, false_
     of probabilities of false positive and false negative.
     xq is the ratio of x/q.
     """
-    min_error = float("inf")
-    opt = (0, 0)
+    bs = []
+    rs = []
     for b in range(1, num_perm + 1):
-        for r in range(1, max_r + 1):
-            if b * r > num_perm:
-                continue
-            fp = _false_positive_probability(threshold, b, r, xq)
-            fn = _false_negative_probability(threshold, b, r, xq)
-            error = fp * false_positive_weight + fn * false_negative_weight
-            if error < min_error:
-                min_error = error
-                opt = (b, r)
-    return opt
+        r_lim = min(max_r, num_perm // b)
+        if r_lim >= 1:
+            bs.append(np.full(r_lim, b, dtype=np.float64))
+            rs.append(np.arange(1, r_lim + 1, dtype=np.float64))
+    if not bs:
+        return (0, 0)
+    b_arr = np.concatenate(bs)
+    r_arr = np.concatenate(rs)
+
+    u, w = _gl_unit_quadrature()
+    fp_upper = min(threshold, xq)
+    has_fp = fp_upper > 0.0
+    if has_fp:
+        s_fp = fp_upper * u
+        ratio_fp = s_fp / (1.0 + xq - s_fp)
+
+    fn_upper = 1.0 if xq >= 1.0 else (xq if xq > threshold else threshold)
+    fn_span = fn_upper - threshold
+    has_fn = fn_span > 0.0
+    if has_fn:
+        s_fn = threshold + fn_span * u
+        ratio_fn = s_fn / (1.0 + xq - s_fn)
+
+    n = len(b_arr)
+    errors = np.empty(n, dtype=np.float64)
+    for start in range(0, n, _OPTIMAL_PARAM_CHUNK):
+        end = min(start + _OPTIMAL_PARAM_CHUNK, n)
+        b_c = b_arr[start:end, None]
+        r_c = r_arr[start:end, None]
+        err_c = np.zeros(end - start, dtype=np.float64)
+        if has_fp:
+            with np.errstate(divide="ignore"):
+                fp_c = fp_upper * ((-np.expm1(b_c * np.log1p(-np.power(ratio_fp[None, :], r_c)))) @ w)
+            err_c += fp_c * false_positive_weight
+        if has_fn:
+            with np.errstate(divide="ignore"):
+                fn_c = fn_span * (np.exp(b_c * np.log1p(-np.power(ratio_fn[None, :], r_c))) @ w)
+            err_c += fn_c * false_negative_weight
+        errors[start:end] = err_c
+
+    best_idx = int(np.argmin(errors))
+    min_error = float(errors[best_idx])
+    tied = np.flatnonzero(errors <= min_error + 1e-12)
+    if num_perm > 512 or threshold < 1e-3 or threshold > 1.0 - 1e-3 or len(tied) > 1:
+        best_error = float("inf")
+        for idx in tied[:8]:
+            b_val = int(b_arr[idx])
+            r_val = int(r_arr[idx])
+            fp_val = _false_positive_probability(threshold, b_val, r_val, xq) if has_fp else 0.0
+            fn_val = _false_negative_probability(threshold, b_val, r_val, xq) if has_fn else 0.0
+            error = fp_val * false_positive_weight + fn_val * false_negative_weight
+            if error < best_error:
+                best_error = error
+                best_idx = int(idx)
+    return (int(b_arr[best_idx]), int(r_arr[best_idx]))
 
 
 class MinHashLSHEnsemble:

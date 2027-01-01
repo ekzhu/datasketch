@@ -333,3 +333,34 @@ def test_tied_partition_query_candidates():
     index.index(entries)
     assert list(index.uppers) == [3, 18]
     assert sorted(index.query(signature([0, 1]), 2)) == ["a0", "b0"]
+
+
+def test_optimal_param_matches_quadrature_reference():
+    from datasketch.lshensemble import (
+        _false_negative_probability,
+        _false_positive_probability,
+        _optimal_param,
+    )
+
+    def quad_reference(threshold, num_perm, max_r, xq, fp_weight, fn_weight):
+        best_error = float("inf")
+        best = (0, 0)
+        for b in range(1, num_perm + 1):
+            for r in range(1, max_r + 1):
+                if b * r > num_perm:
+                    continue
+                fp = _false_positive_probability(threshold, b, r, xq) if min(threshold, xq) > 0.0 else 0.0
+                fn_upper = 1.0 if xq >= 1.0 else (xq if xq > threshold else threshold)
+                fn = _false_negative_probability(threshold, b, r, xq) if fn_upper > threshold else 0.0
+                error = fp * fp_weight + fn * fn_weight
+                if error < best_error:
+                    best_error = error
+                    best = (b, r)
+        return best
+
+    xqs = np.exp(np.linspace(-5, 5, 10))
+    for threshold in (0.0, 0.1, 0.5, 0.95, 1.0):
+        for xq in xqs:
+            assert _optimal_param(threshold, 64, 8, float(xq), 0.5, 0.5) == quad_reference(
+                threshold, 64, 8, float(xq), 0.5, 0.5
+            )
