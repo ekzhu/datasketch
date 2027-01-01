@@ -250,3 +250,28 @@ def test_new_directory_with_brackets_gets_marker(tmp_path, monkeypatch):
     MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=str(new_dir))
     assert (new_dir / "format.json").exists()
     MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=str(new_dir))
+
+
+def test_failed_insert_does_not_poison_lshbloom_scheme():
+    from unittest.mock import Mock, patch
+
+    from datasketch.minhash import MinHash
+
+    m_affine = MinHash(num_perm=16, scheme="affine32")
+    m_affine.update(b"a")
+    m_legacy = MinHash(num_perm=16, scheme="legacy")
+    m_legacy.update(b"b")
+
+    failing_table = Mock(insert=Mock(side_effect=RuntimeError("disk full")))
+    with patch("datasketch.lsh_bloom.BloomTable", return_value=failing_table):
+        lsh = MinHashLSHBloom(num_perm=16, params=(2, 4), n=10, fp=0.01, save_dir=None)
+        with pytest.raises(RuntimeError, match="disk full"):
+            lsh.insert(m_affine)
+        assert lsh._minhash_scheme is None
+
+    ok_table = Mock(insert=Mock(), query=Mock(return_value=True))
+    with patch("datasketch.lsh_bloom.BloomTable", return_value=ok_table):
+        lsh2 = MinHashLSHBloom(num_perm=16, params=(2, 4), n=10, fp=0.01, save_dir=None)
+        lsh2.insert(m_legacy)
+        assert lsh2._minhash_scheme == "legacy"
+

@@ -444,7 +444,7 @@ class MinHashLSH:
     ):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
+        scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self._require_bytes_keys and not isinstance(key, bytes):
             raise TypeError(
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
@@ -456,6 +456,7 @@ class MinHashLSH:
             raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
         self.keys.insert(key, *Hs, buffer=buffer)
+        self._minhash_scheme = scheme
         for H, hashtable in zip(Hs, self.hashtables):
             hashtable.insert(H, key, buffer=buffer)
 
@@ -482,13 +483,26 @@ class MinHashLSH:
                     "Cannot merge MinHashLSH indexed with MinHash scheme %r into one indexed with scheme %r"
                     % (other_known, known)
                 )
+            if (
+                self is other
+                or self.keys is other.keys
+                or (
+                    len(self.hashtables) == len(other.hashtables)
+                    and all(a is b for a, b in zip(self.hashtables, other.hashtables))
+                )
+            ):
+                if check_overlap and not self.is_empty():
+                    raise ValueError("The keys are overlapping, duplicate key exists.")
+                return
             if check_overlap and set(self.keys).intersection(set(other.keys)):
                 raise ValueError("The keys are overlapping, duplicate key exists.")
-            if known is None:
-                self._minhash_scheme = other_known
+            adopted_scheme = False
             for key in other.keys:
                 Hs = other.keys.get(key)
                 self.keys.insert(key, *Hs, buffer=buffer)
+                if known is None and not adopted_scheme:
+                    self._minhash_scheme = other_known
+                    adopted_scheme = True
                 for H, hashtable in zip(Hs, itertools.cycle(self.hashtables)):
                     hashtable.insert(H, key, buffer=buffer)
         else:

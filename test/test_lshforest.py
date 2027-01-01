@@ -1,5 +1,6 @@
 import pickle
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -262,6 +263,25 @@ class TestWeightedMinHashLSHForest(unittest.TestCase):
         self.assertEqual(forest.l, forest2.l)
         self.assertEqual(forest.k, forest2.k)
         self.assertEqual(forest.hashranges, forest2.hashranges)
+
+    def test_failed_add_does_not_poison_scheme(self):
+        m_affine = MinHash(num_perm=16, scheme="affine32")
+        m_affine.update(b"a")
+        m_legacy = MinHash(num_perm=16, scheme="legacy")
+        m_legacy.update(b"b")
+
+        forest = MinHashLSHForest(num_perm=16, l=4)
+        with (
+            patch.object(forest, "_H", side_effect=ValueError("hash failed")),
+            self.assertRaisesRegex(ValueError, "hash failed"),
+        ):
+            forest.add("bad", m_affine)
+        self.assertIsNone(forest._minhash_scheme)
+        self.assertNotIn("bad", forest)
+        forest.add("ok", m_legacy)
+        self.assertEqual(forest._minhash_scheme, "legacy")
+        with self.assertRaises(ValueError):
+            forest.add("other", m_affine)
 
 
 if __name__ == "__main__":

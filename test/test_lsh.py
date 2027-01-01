@@ -931,6 +931,105 @@ class TestMinHashLSH(unittest.TestCase):
 
             lsh1.merge(lsh4, check_overlap=False)
 
+    def test_merge_self_is_noop_and_respects_check_overlap(self):
+        m = MinHash(16)
+        m.update(b"a")
+        lsh = MinHashLSH(num_perm=16, params=(4, 4))
+        lsh.merge(lsh)
+        lsh.merge(lsh, check_overlap=True)
+        self.assertIsNone(lsh._minhash_scheme)
+
+        lsh.insert("a", m)
+        lsh.insert("b", m)
+        lsh.merge(lsh)
+        self.assertEqual(len(lsh.keys["a"]), lsh.b)
+        self.assertEqual(len(lsh.keys["b"]), lsh.b)
+        self.assertEqual(sorted(lsh.query(m)), ["a", "b"])
+        self.assertEqual([sum(c.values()) for c in lsh.get_counts()], [2] * lsh.b)
+
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            lsh.merge(lsh, check_overlap=True)
+
+        alias = MinHashLSH(num_perm=16, params=(4, 4))
+        alias.keys = lsh.keys
+        alias.hashtables = lsh.hashtables
+        alias._minhash_scheme = lsh._minhash_scheme
+        lsh.merge(alias)
+        self.assertEqual(len(lsh.keys["a"]), lsh.b)
+
+    def test_merge_does_not_poison_scheme_when_empty_or_failed(self):
+        m_legacy = MinHash(16, scheme="legacy")
+        m_legacy.update(b"a")
+        m_affine = MinHash(16, scheme="affine32")
+        m_affine.update(b"b")
+
+        # Removing all keys leaves source empty; merging it must not lock dest to legacy.
+        source = MinHashLSH(num_perm=16, params=(2, 4))
+        source.insert("old", m_legacy)
+        source.remove("old")
+        self.assertTrue(source.is_empty())
+
+        dest = MinHashLSH(num_perm=16, params=(2, 4))
+        dest.merge(source)
+        self.assertIsNone(dest._minhash_scheme)
+        dest.insert("new", m_affine)
+        self.assertEqual(dest.query(m_affine), ["new"])
+
+        # A failure before writing any key must not lock dest to source's scheme.
+        nonempty = MinHashLSH(num_perm=16, params=(2, 4))
+        nonempty.insert("leg", m_legacy)
+        failing = MinHashLSH(num_perm=16, params=(2, 4))
+        with (
+            patch.object(failing.keys, "insert", side_effect=RuntimeError("write failed")),
+            self.assertRaisesRegex(RuntimeError, "write failed"),
+        ):
+            failing.merge(nonempty)
+        self.assertIsNone(failing._minhash_scheme)
+        failing.insert("aff", m_affine)
+        self.assertEqual(failing.query(m_affine), ["aff"])
+
+    def test_failed_insert_does_not_poison_scheme(self):
+        m_affine = MinHash(16, scheme="affine32")
+        m_affine.update(b"a")
+        m_legacy = MinHash(16, scheme="legacy")
+        m_legacy.update(b"b")
+
+        # Rejected prepickle key type must not lock an empty index to affine32.
+        lsh = MinHashLSH(num_perm=16, params=(2, 4), prepickle=True)
+        with self.assertRaises(TypeError):
+            lsh.insert(UnsafeKey(), m_affine)
+        self.assertIsNone(lsh._minhash_scheme)
+        lsh.insert("ok", m_legacy)
+        self.assertEqual(lsh.query(m_legacy), ["ok"])
+
+        # Rejected non-bytes key on Redis must not lock an empty index to affine32.
+        config = {"type": "redis", "basename": b"shared_scheme", "redis": {"host": "localhost", "port": 6379}}
+        with patch("redis.Redis", fake_redis):
+            redis_lsh = MinHashLSH(num_perm=16, params=(2, 4), storage_config=config, prepickle=False)
+            with self.assertRaises(TypeError):
+                redis_lsh.insert("str-key", m_affine)
+            self.assertIsNone(redis_lsh._minhash_scheme)
+            redis_lsh.insert(b"leg", m_legacy)
+            self.assertEqual(redis_lsh.query(m_legacy), [b"leg"])
+
+            # Duplicate key on an index whose scheme is not yet known must not lock scheme.
+            redis_lsh._minhash_scheme = None
+            with self.assertRaisesRegex(ValueError, "already exists"):
+                redis_lsh.insert(b"leg", m_affine)
+            self.assertIsNone(redis_lsh._minhash_scheme)
+            redis_lsh.insert(b"leg2", m_legacy)
+
+        # Storage write failure must not lock an empty index.
+        broken = MinHashLSH(num_perm=16, params=(2, 4))
+        with (
+            patch.object(broken.keys, "insert", side_effect=RuntimeError("storage down")),
+            self.assertRaisesRegex(RuntimeError, "storage down"),
+        ):
+            broken.insert("k", m_affine)
+        self.assertIsNone(broken._minhash_scheme)
+        broken.insert("k", m_legacy)
+        self.assertEqual(broken.query(m_legacy), ["k"])
+
     def test_redis_deletion_session(self):
         with patch("redis.Redis", fake_redis):
             lsh = MinHashLSH(

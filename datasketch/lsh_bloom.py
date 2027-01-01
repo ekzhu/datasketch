@@ -341,12 +341,13 @@ class MinHashLSHBloom:
     def _insert(self, minhash: MinHash):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
+        scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
 
         Hs = [minhash.hashvalues[start:end] for start, end in self.hashranges]
 
         for H, hashtable in zip(Hs, self.hashtables):
             hashtable.insert(H)
+        self._minhash_scheme = scheme
 
     def query(self, minhash) -> bool:
         """Given the MinHash of the query set, determine

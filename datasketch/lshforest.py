@@ -66,11 +66,12 @@ class MinHashLSHForest:
         """
         if len(minhash) < self.k * self.l:
             raise ValueError("The num_perm of MinHash out of range")
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
+        scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if key in self.keys:
             raise ValueError("The given key has already been added")
         hashvalues = minhash.hashvalues
         self.keys[key] = [self._H(hashvalues[start:end]) for start, end in self.hashranges]
+        self._minhash_scheme = scheme
         if hashvalues.shape[1:] == (2,) and hashvalues.dtype.kind == "i" and hashvalues.dtype.itemsize in (4, 8):
             # Keep int32 metadata in its original pickle field for older readers.
             field = "_int32_pair_dtypes" if hashvalues.dtype.itemsize == 4 else "_int64_pair_dtypes"
