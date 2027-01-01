@@ -295,10 +295,13 @@ class AsyncMinHashLSH:
         return AsyncMinHashLSHInsertionSession(self, batch_size=batch_size)
 
     def delete_session(self, batch_size=10000):
-        """Create a asynchronous context manager for fast removal of keys
-        from index.
+        """Create an asynchronous context manager for batch removal.
 
-        :param int batch_size: the size of chunks to use in delete_session mode (default=10000).
+        Redis delete sessions use ``EVAL`` to remove empty buckets when the
+        buffer flushes. Finish the session before querying the index.
+
+        :param int batch_size: Buffer limit per table. Redis counts pipeline
+            commands and MongoDB counts documents (default 10000).
 
         :return: datasketch.aio.lsh.AsyncMinHashLSHDeleteSession
 
@@ -406,13 +409,13 @@ class AsyncMinHashLSH:
         if not await self.keys.has_key(key):
             raise ValueError("The given key does not exist")
 
+        # Each backend removes empty buckets when it applies the deletion.
+        # A read here would see the old members of a buffered bucket.
         # Unchecked inserts append another group of band hashes for the key.
         hashes = await self.keys.get(key)
         for i, H in dict.fromkeys(zip(cycle(range(self.b)), hashes)):
             hashtable = self.hashtables[i]
             await hashtable.remove_val(H, key, buffer=buffer)
-            if not await hashtable.get(H):
-                await hashtable.remove(H, buffer=buffer)
 
         await self.keys.remove(key, buffer=buffer)
 
