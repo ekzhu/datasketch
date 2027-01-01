@@ -1,7 +1,7 @@
 import hashlib
 import logging
 import struct
-from collections import Counter, deque
+from collections import Counter
 from collections.abc import Generator, Hashable, Iterable
 from typing import Optional
 
@@ -228,16 +228,18 @@ class MinHashLSHEnsemble:
         """
         if not self.is_empty():
             raise ValueError("Cannot call index again on a non-empty index")
-        if not isinstance(entries, list):
-            queue = deque()
+        if isinstance(entries, list):
+            if any(size <= 0 for _, _, size in entries):
+                raise ValueError("Set size must be positive")
+            pending = list(entries)
+        else:
+            pending = []
             for key, minhash, size in entries:
                 if size <= 0:
                     raise ValueError("Set size must be positive")
-                queue.append((key, minhash, size))
-            entries = list(queue)
-        elif any(size <= 0 for _, _, size in entries):
-            raise ValueError("Set size must be positive")
-        if len(entries) == 0:
+                pending.append((key, minhash, size))
+        del entries
+        if not pending:
             raise ValueError("entries is empty")
         # Check keys, lengths, and permutation schemes across all entries
         # before writing partitions: sets of different sizes go to different
@@ -247,7 +249,7 @@ class MinHashLSHEnsemble:
         keys = set()
         scheme = None
         prepickle = getattr(first_index, "prepickle", False)
-        for key, minhash, _ in entries:
+        for key, minhash, _ in pending:
             if len(minhash) != self.h:
                 raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
             scheme = _check_scheme_consistency(scheme, minhash)
@@ -261,15 +263,19 @@ class MinHashLSHEnsemble:
             if key in keys:
                 raise ValueError("The given key already exists")
             keys.add(key)
+        del keys
         # Create optimal partitions.
-        sizes, counts = np.array(sorted(Counter(e[2] for e in entries).most_common())).T
+        sizes, counts = np.array(sorted(Counter(e[2] for e in pending).most_common())).T
         partitions = optimal_partitions(sizes, counts, len(self.indexes))
         for i, (lower, upper) in enumerate(partitions):
             self.lowers[i], self.uppers[i] = lower, upper
-        # Insert into partitions.
-        entries = sorted(entries, key=lambda e: e[2])
+        # Pop sketches as we index them so a generator's full input need not
+        # coexist with the finished index. Preserve order within equal sizes.
+        pending.sort(key=lambda e: e[2])
+        pending.reverse()
         curr_part = 0
-        for key, minhash, size in entries:
+        while pending:
+            key, minhash, size = pending.pop()
             u = self.uppers[curr_part]
             if size > u:
                 curr_part += 1
