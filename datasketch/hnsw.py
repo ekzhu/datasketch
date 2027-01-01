@@ -171,7 +171,7 @@ class HNSW(MutableMapping):
             integer if provided.
         seed (Optional[int]): The random seed to use for the random number
             generator.
-        reverse_edges (bool): Whether to maintain reverse edges in the graph.
+        reversed_edges (bool): Whether to maintain reverse edges in the graph.
             This speeds up hard remove (:meth:`remove`) but increases memory
             usage and slows down :meth:`insert`.
 

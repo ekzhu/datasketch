@@ -194,7 +194,7 @@ class MinHashLSHBloom:
 
             .. code-block:: python
 
-                    from datasketch import MinHash, MinHashLSH
+                    from datasketch import MinHash, MinHashLSHBloom
 
                     set1 = set(
                         [
@@ -375,8 +375,8 @@ class MinHashLSHBloom:
 
                         # Create LSHBloom index.
                         lsh = MinHashLSHBloom(threshold=0.5, num_perm=128, n=100, fp=0.0001, save_dir="./index/")
-                        for i, m in enumerate(minhashes):
-                            lsh.insert(i, m)
+                        for m in minhashes:
+                            lsh.insert(m)
 
                         # Get the duplication result from LSHBloom.
                         query = minhashes[0]

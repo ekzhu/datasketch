@@ -459,7 +459,7 @@ class MinHash:
 
             .. code-block:: python
 
-                minhash = Minhash()
+                minhash = MinHash()
                 minhash.update("new value".encode("utf-8"))
 
             We can also use a different hash function, for example, `pyfarmhash`:

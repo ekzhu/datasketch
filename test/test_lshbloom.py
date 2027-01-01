@@ -1,5 +1,7 @@
+import inspect
 import os
 import tempfile
+import textwrap
 import unittest
 from glob import glob
 
@@ -250,3 +252,15 @@ def test_new_directory_with_brackets_gets_marker(tmp_path, monkeypatch):
     MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=str(new_dir))
     assert (new_dir / "format.json").exists()
     MinHashLSHBloom(threshold=0.5, num_perm=16, n=10, fp=0.01, save_dir=str(new_dir))
+
+
+@pytest.mark.skipif(not BLOOM_AVAILABLE, reason=_SKIP_REASON)
+@pytest.mark.parametrize("documented", [MinHashLSHBloom, MinHashLSHBloom.query])
+def test_docstring_example_runs(tmp_path, monkeypatch, documented):
+    _, _, example = inspect.getdoc(documented).partition(".. code-block:: python\n")
+    example, _, _ = example.partition("Output:")
+    # The examples save their index to the working directory.
+    monkeypatch.chdir(tmp_path)
+    namespace = {}
+    exec(textwrap.dedent(example), namespace)  # noqa: S102
+    assert namespace["is_duplicate"]
