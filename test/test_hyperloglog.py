@@ -184,6 +184,83 @@ class TestHyperLogLog(unittest.TestCase):
             h2.update_batch(iter([0x000000F5, "bad"]))
         np.testing.assert_array_equal(h2.reg, before2)
 
+    def test_update_batch_vectorized_matches_update_across_precisions(self):
+        rng = np.random.RandomState(42)
+        values = [f"item-{i}".encode("ascii") for i in range(2500)]
+        for p in (4, 8, 11, 14, 16):
+            with self.subTest(p=p):
+                expected = self._class(p=p)
+                for v in values:
+                    expected.update(v)
+                actual = self._class(p=p)
+                actual.update_batch(iter(values))
+                self.assertEqual(actual, expected)
+                np.testing.assert_array_equal(actual.reg, expected.reg)
+                self.assertEqual(actual.count(), expected.count())
+
+        # Verify large batches do not overflow or wrap on imported uint8 registers.
+        reg_u8 = np.full(1 << 6, 3, dtype=np.uint8)
+        actual_u8 = self._class(reg=reg_u8, hashfunc=fake_hash_func)
+        expected_u8 = self._class(reg=reg_u8.copy(), hashfunc=fake_hash_func)
+        batch_ints = rng.randint(0, 1 << self._class._hash_range_bit, size=1000, dtype=np.uint64)
+        # Feed Python ints for update() and uint64 array for update_batch().
+        for v in batch_ints.tolist():
+            expected_u8.update(v)
+        actual_u8.update_batch(batch_ints)
+        self.assertIs(actual_u8.reg, reg_u8)
+        self.assertEqual(actual_u8.reg.dtype, np.uint8)
+        np.testing.assert_array_equal(actual_u8.reg, expected_u8.reg)
+
+    def test_update_batch_64bit_high_bits_and_large_chunk_errors(self):
+        # Exercise shifted values above 2**53 (p < 11) and near 2**width - 1, plus overflow/negative/type errors.
+        width = self._class._hash_range_bit
+        half = 1 << (width - 1)
+        rng = np.random.RandomState(7)
+        high_vals = [
+            0,
+            1,
+            half - 1,
+            half,
+            (1 << width) - 1,
+            *(int(x) for x in rng.randint(0, half, size=300, dtype=np.uint64)),
+            *(half + int(x) for x in rng.randint(0, half - 1, size=300, dtype=np.uint64)),
+        ]
+        for p in (4, 10, 11, 14):
+            with self.subTest(p=p):
+                expected = self._class(p=p, hashfunc=fake_hash_func)
+                for v in high_vals:
+                    expected.update(v)
+                actual = self._class(p=p, hashfunc=fake_hash_func)
+                actual.update_batch(high_vals)
+                np.testing.assert_array_equal(actual.reg, expected.reg)
+
+        # Overflow >= 2**width and negative <= -2**63 in the object-promoted NumPy path.
+        if width == 64:
+            h = self._class(p=6, hashfunc=fake_hash_func)
+            h.update(0b00011111)
+            before = h.digest()
+            with self.assertRaisesRegex(ValueError, "overflow"):
+                h.update_batch([*range(100), 1 << width])
+            np.testing.assert_array_equal(h.reg, before)
+            with self.assertRaisesRegex(ValueError, "unsigned 64-bit integer"):
+                h.update_batch([*range(100), -(1 << width)])
+            np.testing.assert_array_equal(h.reg, before)
+
+        # Mid-stream TypeError on default sha1 hashfunc leaves registers untouched.
+        h_def = self._class(p=6)
+        h_def.update(b"seed")
+        before_def = h_def.digest()
+        with self.assertRaises(TypeError):
+            h_def.update_batch([*[f"ok-{i}".encode("ascii") for i in range(100)], "not-bytes"])
+        np.testing.assert_array_equal(h_def.reg, before_def)
+
+        # Float hash outputs raise TypeError without mutating registers.
+        h_flt = self._class(p=4, hashfunc=lambda x: 1.5)
+        before_flt = h_flt.digest()
+        with self.assertRaises(TypeError):
+            h_flt.update_batch(range(100))
+        np.testing.assert_array_equal(h_flt.reg, before_flt)
+
     def test_reject_signed_hash_values(self):
         # Like mmh3.hash(), which returns a signed integer by default.
         width = self._class._hash_range_bit
