@@ -2853,6 +2853,7 @@ key with a value of default and return default. default cannot be None.</p>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>key</strong> (<em>Hashable</em>) – The key of the new point. If the key already exists in the
 index, the point will be updated and the index will be repaired.
+A key that was soft-removed moves to the end of the insertion order.
 The key cannot be None, which the index uses to mark that it has
 no entry point.</p></li>
 <li><p><strong>new_point</strong> (<em>np.ndarray</em>) – The new point to add to the index.</p></li>

@@ -646,6 +646,7 @@
 <span class="sd">        Args:</span>
 <span class="sd">            key (Hashable): The key of the new point. If the key already exists in the</span>
 <span class="sd">                index, the point will be updated and the index will be repaired.</span>
+<span class="sd">                A key that was soft-removed moves to the end of the insertion order.</span>
 <span class="sd">                The key cannot be None, which the index uses to mark that it has</span>
 <span class="sd">                no entry point.</span>
 <span class="sd">            new_point (np.ndarray): The new point to add to the index.</span>
@@ -673,6 +674,10 @@
                 <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="o">.</span><span class="n">point</span> <span class="o">=</span> <span class="n">old_point</span>
                 <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">key</span><span class="p">]</span><span class="o">.</span><span class="n">is_deleted</span> <span class="o">=</span> <span class="n">was_deleted</span>
                 <span class="k">raise</span>
+            <span class="k">if</span> <span class="n">was_deleted</span><span class="p">:</span>
+                <span class="c1"># The key was added back, so it is now the newest one. Avoid</span>
+                <span class="c1"># move_to_end(), because clear() makes _nodes a plain dict.</span>
+                <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nodes</span><span class="o">.</span><span class="n">pop</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
             <span class="k">return</span>
         <span class="n">random_state</span> <span class="o">=</span> <span class="kc">None</span>
         <span class="c1"># level is the level at which we insert the element.</span>
