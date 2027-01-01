@@ -225,6 +225,22 @@ def test_index_rejects_non_bytes_keys_without_mutating_non_dict_index(container,
         assert b"good" in list(lsh.query(m1, sizes[0]))
 
 
+@pytest.mark.parametrize("container", [list, iter])
+@pytest.mark.parametrize("size", [1, 100])
+@pytest.mark.parametrize("bad_key", [("doc", np.int64(3)), frozenset({("doc", np.int64(3))})])
+def test_rejects_unsupported_member_before_writing_partitions(container, size, bad_key):
+    index = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, prepickle=True)
+    sketch = MinHash(16)
+    sketch.update(b"apple")
+    with pytest.raises(TypeError, match="unsupported member"):
+        index.index(container([("first", sketch, 1), (bad_key, sketch, size)]))
+    assert index.is_empty()
+    assert all(bound is None for bound in index.lowers + index.uppers)
+    index.index([("first", sketch, 1), (("doc", 3), sketch, size)])
+    assert "first" in index
+    assert ("doc", 3) in index
+
+
 def test_index_allows_non_bytes_keys_for_dict_with_prepickle_false():
     m = MinHash(num_perm=16)
     m.update(b"apple")

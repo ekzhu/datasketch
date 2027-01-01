@@ -815,6 +815,30 @@ class TestAsyncMinHashLSH:
             for table in counts:
                 assert sum(table.values()) == 2
 
+    @pytest.mark.parametrize("prepickle", [False, True])
+    async def test_repeated_unchecked_key(self, storage_config, prepickle):
+        async with AsyncMinHashLSH(
+            storage_config=storage_config, num_perm=16, params=(4, 4), prepickle=prepickle
+        ) as lsh:
+            first, second = MinHash(16), MinHash(16)
+            first.update(b"a")
+            second.update(b"b")
+            await lsh.insert(b"key", first)
+            await lsh.insert(b"key", second, check_duplication=False)
+            await lsh.insert(b"key", second, check_duplication=False)
+            await lsh.insert(b"other", second)
+
+            # A repeated (band, hash) still contributes just one key.
+            counts = await lsh.get_subset_counts(b"key")
+            assert all(sorted(band.values()) == [1, 1] for band in counts)
+
+            await lsh.remove(b"key")
+            assert not await lsh.has_key(b"key")
+            assert await lsh.query(first) == []
+            assert await lsh.query(second) == [b"other"]
+            await lsh.remove(b"other")
+            assert await lsh.is_empty()
+
     async def test_get_subset_counts(self, storage_config):
         """Test get_subset_counts which uses the getmany() method."""
         async with AsyncMinHashLSH(storage_config=storage_config, threshold=0.5, num_perm=16, prepickle=False) as lsh:

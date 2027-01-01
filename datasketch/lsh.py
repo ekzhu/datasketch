@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import itertools
-import pickle
+import math
 import struct
 from collections.abc import Hashable
 from contextlib import ExitStack
@@ -24,6 +24,8 @@ from datasketch.storage import (
     unordered_storage,
 )
 from datasketch.weighted_minhash import WeightedMinHash
+
+from .key_serialization import dumps_key, loads_key
 
 
 def _false_positive_probability(threshold, b, r):
@@ -65,6 +67,40 @@ def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_we
     return opt
 
 
+def _reaches_recall(threshold, b, r, min_recall):
+    """Whether a set at the threshold is returned with a probability of at least `min_recall`."""
+    # The threshold is often a rounded decimal such as 0.1. Use the next float up and allow for the last digits, so
+    # that a target that is met exactly is not missed. This can overstate the recall by a similarly tiny amount.
+    band_match = math.nextafter(threshold, 1.0) ** r
+    # 1 - (1 - band_match) ** b, without losing digits when band_match is small.
+    recall = 1.0 if band_match == 1 else -math.expm1(b * math.log1p(-band_match))
+    return recall >= min_recall or math.isclose(recall, min_recall, rel_tol=1e-15)
+
+
+def _optimal_param_for_recall(threshold, num_perm, min_recall):
+    """Compute the `MinHashLSH` parameter that minimizes the false positive
+    probability among those that return a set at the threshold with a
+    probability of at least `min_recall`.
+    """
+    min_error = float("inf")
+    opt = None
+    for r in range(1, num_perm // 2 + 1):
+        for b in range(2, num_perm // r + 1):
+            if _reaches_recall(threshold, b, r, min_recall):
+                # More bands of the same size only add false positives.
+                fp = _false_positive_probability(threshold, b, r)
+                if fp < min_error:
+                    min_error = fp
+                    opt = (b, r)
+                break
+    if opt is None:
+        raise ValueError(
+            f"min_recall {min_recall} cannot be reached at threshold {threshold} with num_perm {num_perm}. "
+            "Use a larger num_perm or a lower min_recall."
+        )
+    return opt
+
+
 class MinHashLSH:
     """The :ref:`minhash_lsh` index.
     It supports query with `Jaccard similarity`_ threshold.
@@ -98,6 +134,11 @@ class MinHashLSH:
         hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to
             compress the index keys to reduce the memory footprint. This could cause a higher
             false positive rate.
+        min_recall (Optional[float]): If given, the optimizer only considers parameters that
+            return a set whose Jaccard similarity equals `threshold` with at least this
+            probability, and picks the one with the smallest probability of false positive.
+            More similar sets are returned with a higher probability. Must be between 0.0 and
+            1.0, exclusive. `weights` will be ignored if this is given. Cannot be combined with `params`.
 
     Note:
         `weights` must sum to 1.0, and the format is
@@ -105,6 +146,10 @@ class MinHashLSH:
         For example, if minimizing false negative (or maintaining high recall) is more
         important, assign more weight toward false negative: weights=(0.4, 0.6).
         Try to live with a small difference between weights (i.e. < 0.5).
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Examples:
         Create an index with 128 permutation functions optimized for Jaccard
@@ -115,6 +160,17 @@ class MinHashLSH:
             lsh = MinHashLSH(threshold=0.9, num_perm=128)
             print(lsh.b, lsh.r)
             # 5 25
+
+        These parameters favor precision: a set with a Jaccard similarity of
+        exactly 0.9 is returned with a probability of only 0.31. Use
+        `min_recall` to return it with a probability of at least 0.95, at the
+        cost of more candidates below the threshold:
+
+        .. code-block:: python
+
+            lsh = MinHashLSH(threshold=0.9, num_perm=128, min_recall=0.95)
+            print(lsh.b, lsh.r)
+            # 10 12
 
         The built-in optimizer will try to minimize the weighted sum of
         probabilities of false positive and false negative. The algorithm is
@@ -171,6 +227,7 @@ class MinHashLSH:
         storage_config: Optional[dict] = None,
         prepickle: Optional[bool] = None,
         hashfunc: Optional[Callable[[bytes], bytes]] = None,
+        min_recall: Optional[float] = None,
     ) -> None:
         storage_config = storage_config if storage_config else {"type": "dict"}
         if storage_config["type"] == "mongo" and "collection_name" in storage_config.get("mongo", {}):
@@ -187,6 +244,11 @@ class MinHashLSH:
             raise ValueError("Weight must be in [0.0, 1.0]")
         if sum(weights) != 1.0:
             raise ValueError("Weights must sum to 1.0")
+        if min_recall is not None:
+            if params is not None:
+                raise ValueError("min_recall and params cannot be used together")
+            if not 0.0 < min_recall < 1.0:
+                raise ValueError("min_recall must be in (0.0, 1.0)")
         self.h = num_perm
         if params is not None:
             self.b, self.r = params
@@ -198,6 +260,8 @@ class MinHashLSH:
                     f"{self.b} * {self.r} = {self.b * self.r} -- it must be less than num_perm {num_perm}. "
                     "Did you forget to specify num_perm?"
                 )
+        elif min_recall is not None:
+            self.b, self.r = _optimal_param_for_recall(threshold, num_perm, min_recall)
         else:
             false_positive_weight, false_negative_weight = weights
             self.b, self.r = _optimal_param(threshold, num_perm, false_positive_weight, false_negative_weight)
@@ -371,7 +435,7 @@ class MinHashLSH:
                 "Either pass bytes keys or use prepickle=True for automatic serialization."
             )
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         if check_duplication and key in self.keys:
             raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
@@ -478,7 +542,7 @@ class MinHashLSH:
             for key in hashtable.get(H):
                 candidates.add(key)
         if self.prepickle:
-            return [pickle.loads(key) for key in candidates]
+            return [loads_key(key) for key in candidates]
         return list(candidates)
 
     def add_to_query_buffer(self, minhash: Union[MinHash, WeightedMinHash]) -> None:
@@ -530,7 +594,7 @@ class MinHashLSH:
 
         candidates = set.intersection(*per_query_result_sets)
         if self.prepickle:
-            return [pickle.loads(key) for key in candidates]
+            return [loads_key(key) for key in candidates]
         return list(candidates)
 
     def __contains__(self, key: Hashable) -> bool:
@@ -542,7 +606,7 @@ class MinHashLSH:
 
         """
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         return key in self.keys
 
     def remove(self, key: Hashable) -> None:
@@ -569,7 +633,7 @@ class MinHashLSH:
 
         """
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         if key not in self.keys:
             raise ValueError("The given key does not exist")
         # A merged key holds b hashes per merged entry, so hash i is in band i % b.
@@ -621,7 +685,7 @@ class MinHashLSH:
                 for key in hashtable[H]:
                     candidates.add(key)
         if self.prepickle:
-            return {pickle.loads(key) for key in candidates}
+            return {loads_key(key) for key in candidates}
         return candidates
 
     def count(self) -> int:
@@ -651,7 +715,7 @@ class MinHashLSH:
             list: a list of dictionaries.
 
         """
-        key_set = [pickle.dumps(key) for key in set(keys)] if self.prepickle else list(set(keys))
+        key_set = [dumps_key(key) for key in set(keys)] if self.prepickle else list(set(keys))
         hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
         Hss = self.keys.getmany(*key_set)
         for key, Hs in zip(key_set, Hss):
