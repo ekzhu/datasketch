@@ -247,6 +247,111 @@ async def test_mongo_status_returns_parsed_config_and_keyspace_size(monkeypatch,
     "storage_cls_name",
     ["AsyncMongoListStorage", "AsyncMongoSetStorage"],
 )
+async def test_mongo_accepts_bytes_and_empty_names(monkeypatch, storage_cls_name):
+    """AsyncMongoStorage must decode bytes names and fall back to a random name when empty."""
+    clients = []
+
+    def make_client(dsn, **kwargs):
+        client = MagicMock()
+        client.close = AsyncMock()
+        clients.append((dsn, kwargs, client))
+        return client
+
+    monkeypatch.setattr(aio_storage.pymongo, "AsyncMongoClient", make_client)
+    storage_cls = getattr(aio_storage, storage_cls_name)
+
+    default_prefix = storage_cls(
+        {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}},
+        name=b"bytes_keys",
+    )
+    custom_prefix = storage_cls(
+        {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017, "collection_prefix": "app_"}},
+        name=b"bytes_keys",
+    )
+    empty_bytes = storage_cls(
+        {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}},
+        name=b"",
+    )
+    try:
+        assert default_prefix._name == "bytes_keys"
+        assert default_prefix._collection_name == "lsh_bytes_keys"
+        assert custom_prefix._name == "bytes_keys"
+        assert custom_prefix._collection_name == "app_bytes_keys"
+        assert isinstance(empty_bytes._name, str)
+        assert len(empty_bytes._name) == sync_storage._RANDOM_NAME_LENGTH
+        assert empty_bytes._collection_name == f"lsh_{empty_bytes._name}"
+    finally:
+        await default_prefix.close()
+        await custom_prefix.close()
+        await empty_bytes.close()
+
+
+@_requires_mongo
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncMongoListStorage", "AsyncMongoSetStorage"],
+)
+async def test_mongo_copies_config_and_preserves_batch_size_on_pickle(monkeypatch, storage_cls_name):
+    """Caller config mutations must not leak into AsyncMongoStorage, and pickle must keep batch_size."""
+    calls = []
+
+    def make_client(dsn, **kwargs):
+        client = MagicMock()
+        client.close = AsyncMock()
+        collection = client.get_default_database.return_value.get_collection.return_value
+        collection.count_documents = AsyncMock(return_value=3)
+        calls.append((dsn, kwargs, client))
+        return client
+
+    monkeypatch.setattr(aio_storage.pymongo, "AsyncMongoClient", make_client)
+    storage_cls = getattr(aio_storage, storage_cls_name)
+
+    config = {
+        "type": "aiomongo",
+        "mongo": {
+            "host": "mongo.internal",
+            "port": 27017,
+            "db": "lsh_db",
+            "collection_prefix": "orig_",
+            "args": {"tz_aware": False},
+        },
+    }
+    storage = storage_cls(config, name=b"keys")
+    storage.batch_size = 37
+
+    # Mutate caller dict after construction; storage status() and unpickled copies must ignore it.
+    config["mongo"]["host"] = "mutated.internal"
+    config["mongo"]["db"] = "other_db"
+    config["mongo"]["collection_name"] = "fixed_other"
+    config["mongo"]["args"]["tz_aware"] = True
+
+    restored = pickle.loads(pickle.dumps(storage))
+    try:
+        status = await storage.status()
+        assert status == {
+            "host": "mongo.internal",
+            "port": 27017,
+            "db": "lsh_db",
+            "collection_prefix": "orig_",
+            "keyspace_size": 3,
+        }
+        assert restored._name == "keys"
+        assert restored._collection_name == "orig_keys"
+        assert restored.batch_size == 37
+        assert restored._buffer.batch_size == 37
+        assert calls[-1][0] == "mongodb://mongo.internal:27017"
+        assert calls[-1][1]["tz_aware"] is False
+        assert "collection_name" not in restored.mongo_param
+    finally:
+        await storage.close()
+        await restored.close()
+
+
+@_requires_mongo
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncMongoListStorage", "AsyncMongoSetStorage"],
+)
 async def test_mongo_status_omits_credentials_and_uri(monkeypatch, storage_cls_name):
     """Async MongoDB status() must return only safe fields and never expose credentials or URIs."""
     monkeypatch.setenv("DATASKETCH_TEST_MONGO_HOST", "mongo.internal")
