@@ -462,3 +462,155 @@ def test_redis_sessions_use_and_keep_buffer_size():
         assert b"c" not in lsh
     finally:
         lsh.clear()
+
+
+def test_dict_storage_remove_val_does_not_create_missing_keys():
+    dss = sync_storage.DictSetStorage({"type": "dict"})
+    dss.insert(b"present", b"doc1")
+    dss.remove_val(b"missing", b"doc1")
+    dss.remove(b"missing")
+    assert not dss.has_key(b"missing")
+    assert dss.size() == 1
+    assert list(dss.keys()) == [b"present"]
+
+    dls = sync_storage.DictListStorage({"type": "dict"})
+    dls.insert(b"present", b"h1")
+    with pytest.raises(ValueError):
+        dls.remove_val(b"missing", b"h1")
+    assert not dls.has_key(b"missing")
+    assert dls.size() == 1
+    assert list(dls.keys()) == [b"present"]
+
+
+@_requires_cassandra
+def test_cassandra_init_handles_default_name_copies_config_and_pickles(monkeypatch):
+    """CassandraStorage must normalize name to bytes, isolate config, and survive pickle with name=None."""
+    seen_clients = []
+
+    class _FakeCassandraClient:
+        def __init__(self, cassandra_params, name, buffer_size, storage_kind):
+            assert isinstance(name, bytes)
+            name.split(b"_", 2)
+            self.cassandra_params = cassandra_params
+            self.name = name
+            self.buffer_size = buffer_size
+            self.storage_kind = storage_kind
+            self.select_map = {}
+            self.select_calls = []
+            seen_clients.append(self)
+
+        def select(self, keys):
+            keys_tuple = tuple(keys)
+            self.select_calls.append(keys_tuple)
+            return dict(self.select_map)
+
+    monkeypatch.setattr(sync_storage, "CassandraClient", _FakeCassandraClient)
+    config = {
+        "type": "cassandra",
+        "cassandra": {
+            "seeds": ["127.0.0.1"],
+            "keyspace": "lsh_test",
+            "replication": {"class": "SimpleStrategy", "replication_factor": "1"},
+        },
+    }
+
+    storage = sync_storage.CassandraListStorage(config, buffer_size=19)
+    # Mutate caller config after construction; pickled copy must keep the original values.
+    config["cassandra"]["keyspace"] = "mutated_ks"
+    config["cassandra"]["replication"]["replication_factor"] = "3"
+
+    restored = pickle.loads(pickle.dumps(storage))
+    assert isinstance(restored._name, bytes)
+    assert restored._name == storage._name
+    assert seen_clients[-1].name == storage._name
+    assert seen_clients[-1].buffer_size == 19
+    assert seen_clients[-1].cassandra_params["keyspace"] == "lsh_test"
+    assert seen_clients[-1].cassandra_params["replication"]["replication_factor"] == "1"
+
+
+@_requires_cassandra
+def test_cassandra_getmany_preserves_order_missing_keys_and_subset_counts(monkeypatch):
+    """Cassandra getmany() must preserve input key order, fill missing keys, and keep get_subset_counts() aligned."""
+    preset = {"ordered": {b"k1": [b"h1", b"h2"], b"k2": [b"h3", b"h4"]}, "unordered": {b"b1": [b"k1"], b"b2": [b"k2"]}}
+    use_preset = [True]
+
+    class _FakeCassandraClient:
+        def __init__(self, cassandra_params, name, buffer_size, storage_kind):
+            self.storage_kind = storage_kind
+            self.buffer_size = buffer_size
+            self.data = {k: list(v) for k, v in preset[storage_kind].items()} if use_preset[0] else {}
+            self.select_calls = []
+
+        def one(self, key):
+            vals = self.data.get(key)
+            return None if vals is None else list(vals)
+
+        def insert(self, key, vals, buffer=False):
+            self.data.setdefault(key, []).extend(vals)
+
+        def upsert(self, key, vals, buffer=False):
+            bucket = self.data.setdefault(key, [])
+            for val in vals:
+                if val not in bucket:
+                    bucket.append(val)
+
+        def select(self, keys):
+            keys_tuple = tuple(keys)
+            self.select_calls.append(keys_tuple)
+            # Return existing keys only, in reverse order to simulate concurrent Cassandra responses.
+            return {k: list(self.data[k]) for k in reversed(keys_tuple) if k in self.data}
+
+        def select_count(self, keys):
+            return {k: len(self.data[k]) for k in keys if k in self.data}
+
+        def get_keys(self):
+            return list(self.data.keys())
+
+        def empty_buffer(self):
+            pass
+
+        def delete(self, key, val, buffer=False):
+            vals = self.data.get(key)
+            if vals is not None and val in vals:
+                vals.remove(val)
+
+        def delete_keys(self, keys, buffer=False):
+            for key in keys:
+                self.data.pop(key, None)
+
+    monkeypatch.setattr(sync_storage, "CassandraClient", _FakeCassandraClient)
+    config = {"type": "cassandra", "cassandra": {"seeds": ["127.0.0.1"], "keyspace": "lsh_test"}}
+
+    list_storage = sync_storage.CassandraListStorage(config, name=b"keys")
+    assert list_storage.getmany() == []
+    assert list_storage._client.select_calls == []
+    assert list_storage.getmany(b"k1", b"missing", b"k2") == [[b"h1", b"h2"], [], [b"h3", b"h4"]]
+
+    set_storage = sync_storage.CassandraSetStorage(config, name=b"bucket")
+    assert set_storage.getmany() == []
+    assert set_storage._client.select_calls == []
+    assert set_storage.getmany(b"b1", b"missing", b"b2") == [{b"k1"}, set(), {b"k2"}]
+
+    # End-to-end check with MinHashLSH.get_subset_counts() when a queried key does not exist.
+    use_preset[0] = False
+    m1, m2 = MinHash(num_perm=8, seed=1), MinHash(num_perm=8, seed=1)
+    m1.update(b"alpha")
+    m2.update(b"beta")
+    lsh = MinHashLSH(num_perm=8, params=(2, 4), storage_config=config, prepickle=False)
+    lsh.insert(b"k1", m1)
+    lsh.insert(b"k2", m2)
+
+    # Patch select to drop missing keys and reverse order like CassandraClient.select can do.
+    raw_select = lsh.keys._client.select
+
+    def reversed_select(keys):
+        return {k: raw_select(keys)[k] for k in reversed(list(keys)) if k in raw_select(keys)}
+
+    lsh.keys._client.select = reversed_select
+    full_counts = lsh.get_counts()
+    assert lsh.get_subset_counts(b"k1", b"missing", b"k2") == full_counts
+    assert lsh.get_subset_counts(b"k2", b"missing", b"k1") == full_counts
+    assert lsh.get_subset_counts(b"missing") == [{}, {}]
+    assert lsh.get_subset_counts(b"missing", b"k1") == lsh.get_subset_counts(b"k1")
+    assert lsh.get_subset_counts(b"k1") == [{H: 1} for H in lsh.keys[b"k1"]]
+
