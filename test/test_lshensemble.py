@@ -1,6 +1,8 @@
+import gc
 import pickle
 import re
 import unittest
+import weakref
 from unittest.mock import patch
 
 import mockredis
@@ -8,6 +10,7 @@ import numpy as np
 import pytest
 
 from datasketch.lean_minhash import LeanMinHash
+from datasketch.lsh import MinHashLSH
 from datasketch.lshensemble import MinHashLSHEnsemble
 from datasketch.minhash import MinHash
 from datasketch.weighted_minhash import WeightedMinHashGenerator
@@ -38,6 +41,29 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
         lsh.index(self._data(64))
         self.assertFalse(lsh.is_empty())
         self.assertTrue(41 in lsh)
+
+    def test_index_releases_processed_sketches(self):
+        lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2)
+        held = {}
+
+        def entries():
+            for key, size in enumerate([1, 2, 3]):
+                sketch = MinHash(16)
+                sketch.update(bytes([key]))
+                held[key] = weakref.ref(sketch)
+                yield key, sketch, size
+
+        insert = MinHashLSH.insert
+
+        def checking_insert(index, key, sketch):
+            if key == 2:
+                gc.collect()
+                self.assertIsNone(held[0]())
+            insert(index, key, sketch)
+
+        with patch.object(MinHashLSH, "insert", checking_insert):
+            lsh.index(entries())
+        self.assertTrue(all(key in lsh for key in held))
 
     def test_query(self):
         lsh = MinHashLSHEnsemble(threshold=0.9)
