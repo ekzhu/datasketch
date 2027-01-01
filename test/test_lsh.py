@@ -436,12 +436,11 @@ class TestMinHashLSH(unittest.TestCase):
         result = lsh2.query(m2)
         self.assertTrue("b" in result)
 
-    def test_redis_explicit_false_returns_raw_keys(self):
+    def test_redis_default_returns_raw_keys(self):
         with patch("redis.Redis", fake_redis):
             lsh = MinHashLSH(
                 num_perm=16,
                 params=(4, 4),
-                prepickle=False,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             signature = MinHash(16)

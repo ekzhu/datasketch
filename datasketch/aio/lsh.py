@@ -14,7 +14,7 @@ from datasketch.aio.storage import (
     async_ordered_storage,
     async_unordered_storage,
 )
-from datasketch.lsh import _optimal_param, _resolve_prepickle
+from datasketch.lsh import _optimal_param
 from datasketch.minhash import _check_scheme_consistency
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
@@ -70,8 +70,7 @@ async def _open_storages(coros):
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
-    Redis currently defaults to ``prepickle=True`` with a ``FutureWarning``.
-    MongoDB defaults to ``False``.
+    Redis and MongoDB default to byte keys (``prepickle=False``).
 
     :param float threshold: see :class:`datasketch.MinHashLSH`.
     :param int num_perm: see :class:`datasketch.MinHashLSH`.
@@ -120,7 +119,7 @@ class AsyncMinHashLSH:
         self._num_perm = num_perm
         self._weights = weights
         self._params = params
-        self.prepickle = _resolve_prepickle(prepickle, storage_config["type"])
+        self.prepickle = False if prepickle is None else prepickle
         self._require_bytes_keys = not self.prepickle
 
         if self._threshold > 1.0 or self._threshold < 0.0:

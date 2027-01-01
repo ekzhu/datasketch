@@ -231,13 +231,11 @@ environment. The Redis storage option can be configured using:
         }
     )
 
-If you omit ``prepickle`` for Redis, ``MinHashLSH``, ``AsyncMinHashLSH`` and
-``MinHashLSHEnsemble`` still use ``True`` and emit a ``FutureWarning``.
-A later release will default to ``False``. Set the option explicitly now
-on every client. For an existing trusted index with pickled keys, use
-``prepickle=True`` to keep receiving the original keys. Switching that
-index to ``False`` returns serialized bytes and can break lookups and
-deletions. Loading a pickled index object preserves its setting.
+New Redis clients use byte keys by default, including AsyncMinHashLSH and
+MinHashLSHEnsemble. Opening an index that used pickled keys with this default
+returns the serialized bytes. Passing the original key to a lookup or
+deletion can then miss its entry. Existing pickled index objects retain
+their original ``prepickle`` setting.
 
 .. warning::
     With ``prepickle=True``, queries deserialize keys supplied by the backend.

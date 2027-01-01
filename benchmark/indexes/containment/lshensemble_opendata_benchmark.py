@@ -92,6 +92,10 @@ def benchmark_lshensemble(threshold, num_perm, num_part, m, storage_config,
     (minhashes, indexed_sets, keys) = index_data
     lsh = MinHashLSHEnsemble(threshold=threshold, num_perm=num_perm,
             num_part=num_part, m=m, storage_config=storage_config)
+    # Redis stores byte keys. The benchmark reports integer row numbers.
+    use_redis = storage_config["type"] == "redis"
+    if use_redis:
+        keys = (str(key).encode("ascii") for key in keys)
     lsh.index((key, minhash, len(s))
             for key, minhash, s in \
                     zip(keys, minhashes[num_perm], indexed_sets))
@@ -104,6 +108,8 @@ def benchmark_lshensemble(threshold, num_perm, num_part, m, storage_config,
         # Record probing time
         start = time.perf_counter()
         result = list(lsh.query(minhash, len(qs)))
+        if use_redis:
+            result = [int(key) for key in result]
         probe_times.append(time.perf_counter() - start)
         # Record post processing time.
         start = time.perf_counter()

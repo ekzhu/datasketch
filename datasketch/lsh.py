@@ -3,7 +3,6 @@ from __future__ import annotations
 import itertools
 import math
 import struct
-import warnings
 from collections.abc import Hashable
 from contextlib import ExitStack
 from numbers import Integral
@@ -27,21 +26,6 @@ from datasketch.storage import (
 from datasketch.weighted_minhash import WeightedMinHash
 
 from .key_serialization import dumps_key, loads_key
-
-
-def _resolve_prepickle(prepickle: Optional[bool], storage_type: str) -> bool:
-    if prepickle is not None:
-        return prepickle
-    if storage_type not in ("redis", "aioredis"):
-        return False
-    warnings.warn(
-        "prepickle defaults to True for Redis storage and will default to False in a later release. "
-        "Set prepickle=True to keep using pickled keys only if you trust all writers, "
-        "or prepickle=False to use byte keys.",
-        FutureWarning,
-        stacklevel=3,
-    )
-    return True
 
 
 def _false_positive_probability(threshold, b, r):
@@ -145,8 +129,8 @@ class MinHashLSH:
             stored keys. If this is not set, a random string will be generated instead. If you
             set this, you will be responsible for ensuring there are no key collisions.
         prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle
-            them on query. Only use with trusted storage. Redis currently defaults
-            to True with a FutureWarning. Other backends default to False.
+            them on query. Use only with trusted storage. Defaults to False, which
+            requires bytes keys for external storage.
         hashfunc (Optional[Callable[[bytes], bytes]]): If a hash function is provided it will be used to
             compress the index keys to reduce the memory footprint. This could cause a higher
             false positive rate.
@@ -284,7 +268,7 @@ class MinHashLSH:
         if self.b < 2:
             raise ValueError("The number of bands are too small (b < 2)")
 
-        self.prepickle = _resolve_prepickle(prepickle, storage_config["type"])
+        self.prepickle = False if prepickle is None else prepickle
         self._require_bytes_keys = not (storage_config["type"] == "dict" or self.prepickle)
 
         self.hashfunc = hashfunc

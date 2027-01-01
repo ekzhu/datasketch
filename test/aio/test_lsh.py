@@ -72,8 +72,8 @@ def storage_config(request):
 
 
 @pytest.mark.asyncio
-async def test_async_redis_explicit_false_returns_raw_keys():
-    lsh = AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, num_perm=16, params=(4, 4), prepickle=False)
+async def test_async_redis_default_returns_raw_keys():
+    lsh = AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, num_perm=16, params=(4, 4))
     key = pickle.dumps("ordinary legacy key")
     signature = MinHash(16)
     lsh.hashtables = [
