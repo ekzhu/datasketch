@@ -6,7 +6,7 @@ import random
 import string
 import sys
 from itertools import chain, islice
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import numpy as np
 import pytest
@@ -69,6 +69,23 @@ async def _clear_redis():
 )
 def storage_config(request):
     return request.param
+
+
+@pytest.mark.asyncio
+async def test_async_redis_explicit_false_returns_raw_keys():
+    lsh = AsyncMinHashLSH(storage_config=STORAGE_CONFIG_REDIS, num_perm=16, params=(4, 4), prepickle=False)
+    key = pickle.dumps("ordinary legacy key")
+    signature = MinHash(16)
+    lsh.hashtables = [
+        Mock(get=AsyncMock(return_value=[key]), has_key=AsyncMock(return_value=True)) for _ in range(lsh.b)
+    ]
+
+    with pytest.raises(TypeError, match="bytes keys"):
+        await lsh.insert("string key", signature)
+    with patch("pickle.loads") as loads:
+        assert await lsh.query(signature) == [key]
+        assert await lsh._query_b(signature, lsh.b) == {key}
+        loads.assert_not_called()
 
 
 async def test_mongo_flush_error_closes_client(monkeypatch):
@@ -543,6 +560,7 @@ class TestAsyncMinHashLSH:
                     await session.insert(b"", sketch, check_duplication=False)
 
             assert await lsh.is_empty()
+            assert lsh._minhash_scheme is None
             assert not await lsh.has_key(b"")
             assert not await lsh.query(sketch)
             await lsh.insert(b"\x00", sketch)
@@ -821,6 +839,30 @@ class TestAsyncMinHashLSH:
             assert len(counts) == lsh.b
             for table in counts:
                 assert sum(table.values()) == 2
+
+    @pytest.mark.parametrize("prepickle", [False, True])
+    async def test_repeated_unchecked_key(self, storage_config, prepickle):
+        async with AsyncMinHashLSH(
+            storage_config=storage_config, num_perm=16, params=(4, 4), prepickle=prepickle
+        ) as lsh:
+            first, second = MinHash(16), MinHash(16)
+            first.update(b"a")
+            second.update(b"b")
+            await lsh.insert(b"key", first)
+            await lsh.insert(b"key", second, check_duplication=False)
+            await lsh.insert(b"key", second, check_duplication=False)
+            await lsh.insert(b"other", second)
+
+            # A repeated (band, hash) still contributes just one key.
+            counts = await lsh.get_subset_counts(b"key")
+            assert all(sorted(band.values()) == [1, 1] for band in counts)
+
+            await lsh.remove(b"key")
+            assert not await lsh.has_key(b"key")
+            assert await lsh.query(first) == []
+            assert await lsh.query(second) == [b"other"]
+            await lsh.remove(b"other")
+            assert await lsh.is_empty()
 
     async def test_get_subset_counts(self, storage_config):
         """Test get_subset_counts which uses the getmany() method."""

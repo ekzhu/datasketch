@@ -12,7 +12,9 @@ from itertools import chain
 
 from datasketch.storage import (
     _DEFAULT_BUFFER_SIZE,
+    _MONGO_STATUS_FIELDS,
     _RANDOM_NAME_LENGTH,
+    _REDIS_STATUS_FIELDS,
     OrderedStorage,
     UnorderedStorage,
     _random_name,
@@ -28,25 +30,6 @@ except ImportError:
 ABC = ABCMeta("ABC", (object,), {})
 
 _MIN_PYMONGO_VERSION = (4, 13)
-_MONGO_STATUS_FIELDS = frozenset(
-    {
-        "host",
-        "port",
-        "db",
-        "replica_set",
-        "collection_prefix",
-        "collection_name",
-    }
-)
-_REDIS_STATUS_FIELDS = frozenset(
-    {
-        "host",
-        "port",
-        "db",
-        "unix_socket_path",
-        "ssl",
-    }
-)
 
 
 def _supports_pymongo_async(pymongo_mod) -> bool:
@@ -185,6 +168,10 @@ if pymongo is not None:
         async def delete_many_by_val(self, **kwargs):
             await self.execute_command(val=kwargs["val"], command="delete_by_val")
 
+    def _copy_settings(settings):
+        """Copy nested dicts. Other values, such as event listeners, are shared because some cannot be copied."""
+        return {key: _copy_settings(value) if isinstance(value, dict) else value for key, value in settings.items()}
+
     class AsyncMongoStorage:
         """Base class for asynchronous MongoDB-based storage containers.
 
@@ -204,16 +191,25 @@ if pymongo is not None:
                     }
                 }
 
-        :param bytes name: see :class:`datasketch.storage.RedisStorage` (default = None).
+        :param bytes or str name: see :class:`datasketch.storage.RedisStorage` (default = None).
         """
+
+        DEFAULT_BATCH_SIZE = 1000
 
         def __init__(self, config, name=None):
             if config["type"] != "aiomongo":
                 raise ValueError("Storage type <{}> not supported".format(config["type"]))
-            self._config = config
+            # Pickling and status() read these settings, so later caller mutations must not reach them.
+            self._config = _copy_settings(config)
             self._mongo_param = self._parse_config(self._config["mongo"])
 
-            self._name = name if name else _random_name(_RANDOM_NAME_LENGTH).decode("utf-8")
+            if not name:
+                self._name = _random_name(_RANDOM_NAME_LENGTH).decode("utf-8")
+            elif isinstance(name, bytes):
+                self._name = name.decode("utf-8")
+            else:
+                self._name = name
+
             if "collection_name" in self.mongo_param:
                 self._collection_name = self.mongo_param["collection_name"]
             elif "collection_prefix" in self.mongo_param:
@@ -233,7 +229,7 @@ if pymongo is not None:
 
             additional_args = self.mongo_param.get("args", {})
 
-            self._batch_size = 1000
+            self._batch_size = self.DEFAULT_BATCH_SIZE
             self._mongo_client = pymongo.AsyncMongoClient(dsn, **additional_args)
             self._collection = self._mongo_client.get_default_database(db_lsh).get_collection(self._collection_name)
 
@@ -278,15 +274,17 @@ if pymongo is not None:
 
         def __getstate__(self):
             state = self.__dict__.copy()
-            state.pop("_mongo_client")
-            state.pop("_collection")
-            state.pop("_buffer")
+            state.pop("_mongo_client", None)
+            state.pop("_collection", None)
+            state.pop("_buffer", None)
             state["_initialized"] = False
             return state
 
         def __setstate__(self, state):
             self.__dict__ = state
+            batch_size = state.get("_batch_size", self.DEFAULT_BATCH_SIZE)
             self.__init__(self._config, name=self._name)
+            self.batch_size = batch_size
 
     class AsyncMongoListStorage(OrderedStorage, AsyncMongoStorage):
         async def _clear(self):
@@ -375,7 +373,8 @@ if pymongo is not None:
             if buffer:
                 await self._buffer.delete_many_by_val(val=val)
             else:
-                await self._collection.find_one_and_delete({"key": key, "vals": val})
+                # A set member can span multiple documents after unchecked inserts.
+                await self._collection.delete_many({"key": key, "vals": val})
 
 
 # Redis-based async storage classes are only defined when both redis package
@@ -408,7 +407,6 @@ if redis is not None and RedisStorage is not None:
 
     class AsyncRedisStorage(RedisStorage):
         def __init__(self, config, name=None):
-            super(AsyncRedisStorage, self).__init__(config, name)
             self.config = config
             self._buffer_size = _DEFAULT_BUFFER_SIZE
             redis_param = self._parse_config(self.config["redis"])
@@ -420,6 +418,9 @@ if redis is not None and RedisStorage is not None:
                 transaction=redis_buffer_param.get("transaction", True),
                 buffer_size=self._buffer_size,
             )
+            if name is None:
+                name = _random_name(_RANDOM_NAME_LENGTH)
+            self._name = name
             self._initialized = True
 
         async def close(self):
@@ -439,7 +440,7 @@ if redis is not None and RedisStorage is not None:
         def initialized(self):
             return self._initialized
 
-    class AsyncRedisListStorage(OrderedStorage, AsyncRedisStorage):
+    class AsyncRedisListStorage(AsyncRedisStorage, OrderedStorage):  # AsyncRedisStorage overrides defaults of Storage
         async def keys(self):
             return await self._redis.hkeys(self._name)  # type: ignore
 

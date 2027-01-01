@@ -1,18 +1,33 @@
 import base64
+import io
 import os
 import pickle
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import mockredis
 import numpy as np
 
-from datasketch.lsh import MinHashLSH
+from datasketch.aio import AsyncMinHashLSH
+from datasketch.key_serialization import _RestrictedUnpickler, dumps_key, loads_key
+from datasketch.lsh import MinHashLSH, _false_positive_probability
 from datasketch.minhash import MinHash
 from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
 
 DO_TEST_REDIS = os.environ.get("DO_TEST_REDIS") == "true"
+backend_payload_executed = False
+
+
+def execute_backend_payload():
+    global backend_payload_executed
+    backend_payload_executed = True
+    return "compromised"
+
+
+class UnsafeKey:
+    def __reduce__(self):
+        return execute_backend_payload, ()
 
 # Pickled with version 2.1.0: x holds key "a" (sketch of b"a"), y holds keys "a" and "b" (sketch of b"b").
 # After x.merge(y), index.merge(x) stored both sketches of "a", but only the buckets of the first one.
@@ -62,6 +77,7 @@ class TestMinHashLSH(unittest.TestCase):
                 lsh.insert(b"", sketch)
             with self.assertRaisesRegex(ValueError, "nonempty"):
                 lsh._insert(b"", sketch, check_duplication=False, buffer=True)
+            self.assertIsNone(lsh._minhash_scheme)
             self.assertNotIn(b"", lsh)
             self.assertEqual(lsh.query(sketch), [])
             lsh.insert(b"\x00", sketch)
@@ -117,6 +133,84 @@ class TestMinHashLSH(unittest.TestCase):
         b2, r2 = lsh.b, lsh.r
         self.assertTrue(b1 < b2)
         self.assertTrue(r1 > r2)
+
+    def test_min_recall_bounds_recall_at_threshold(self):
+        for threshold in (0.3, 0.5, 0.7, 0.9):
+            false_positives = []
+            for min_recall in (0.8, 0.9, 0.95, 0.99):
+                with self.subTest(threshold=threshold, min_recall=min_recall):
+                    lsh = MinHashLSH(threshold=threshold, num_perm=128, min_recall=min_recall)
+                    self.assertLessEqual(lsh.b * lsh.r, 128)
+                    self.assertGreaterEqual(1 - (1 - threshold**lsh.r) ** lsh.b, min_recall)
+                    false_positives.append(_false_positive_probability(threshold, lsh.b, lsh.r))
+            self.assertEqual(false_positives, sorted(false_positives))
+
+    def test_min_recall_picks_fewest_false_positives(self):
+        threshold, num_perm, min_recall = 0.6, 32, 0.9
+        candidates = [
+            (_false_positive_probability(threshold, b, r), b, r)
+            for b in range(2, num_perm + 1)
+            for r in range(1, num_perm // b + 1)
+            if 1 - (1 - threshold**r) ** b >= min_recall
+        ]
+        lsh = MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=min_recall)
+        self.assertEqual((lsh.b, lsh.r), min(candidates)[1:])
+
+    def test_min_recall_at_exact_boundary(self):
+        # The recall of (2, 1) is 1 - (1 - threshold)**2.
+        for threshold, recall in ((0.1, 0.19), (0.15, 0.2775), (0.5, 0.75), (0.9, 0.99)):
+            with self.subTest(threshold=threshold):
+                lsh = MinHashLSH(threshold=threshold, num_perm=2, min_recall=recall)
+                self.assertEqual((lsh.b, lsh.r), (2, 1))
+                with self.assertRaisesRegex(ValueError, "cannot be reached"):
+                    MinHashLSH(threshold=threshold, num_perm=2, min_recall=recall + 1e-14)
+
+    def test_min_recall_at_exact_boundary_with_more_bands(self):
+        for threshold, num_perm, recall in ((0.031, 3, 0.090146791), (0.043, 5, 0.197288123003443)):
+            with self.subTest(threshold=threshold):
+                lsh = MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=recall)
+                self.assertEqual((lsh.b, lsh.r), (num_perm, 1))
+
+    def test_min_recall_just_above_boundary_with_many_rows(self):
+        # (2, 256) reaches 0.59951322417106.
+        lsh = MinHashLSH(threshold=0.99609375, num_perm=512, min_recall=0.5995132241710768)
+        self.assertEqual((lsh.b, lsh.r), (2, 255))
+
+    def test_min_recall_at_threshold_one(self):
+        # Every (b, r) returns an identical set, so the most selective one is picked.
+        lsh = MinHashLSH(threshold=1.0, num_perm=8, min_recall=0.99)
+        self.assertEqual((lsh.b, lsh.r), (2, 4))
+
+    def test_min_recall_at_tiny_threshold(self):
+        lsh = MinHashLSH(threshold=1e-20, num_perm=16, min_recall=9.5e-20)
+        self.assertEqual((lsh.b, lsh.r), (10, 1))
+
+    def test_min_recall_finds_similar_sets_missed_by_default(self):
+        # 97 of 103 distinct items are shared, a Jaccard similarity of 0.94.
+        default = MinHashLSH(threshold=0.9)
+        recall = MinHashLSH(threshold=0.9, min_recall=0.95)
+        found_default = found_recall = 0
+        for i in range(200):
+            shared = [f"{i}-{j}".encode() for j in range(97)]
+            value, query = MinHash(), MinHash()
+            value.update_batch([*shared, *(f"{i}-v{j}".encode() for j in range(3))])
+            query.update_batch([*shared, *(f"{i}-q{j}".encode() for j in range(3))])
+            default.insert(i, value)
+            recall.insert(i, value)
+            found_default += i in default.query(query)
+            found_recall += i in recall.query(query)
+        self.assertLess(found_default, 170)
+        self.assertGreaterEqual(found_recall, 190)
+
+    def test_min_recall_rejects_invalid_values(self):
+        for min_recall in (0.0, 1.0, -0.1, 1.1, float("nan")):
+            with self.subTest(min_recall=min_recall), self.assertRaisesRegex(ValueError, r"in \(0\.0, 1\.0\)"):
+                MinHashLSH(threshold=0.5, min_recall=min_recall)
+        with self.assertRaisesRegex(ValueError, "cannot be used together"):
+            MinHashLSH(params=(16, 8), min_recall=0.9)
+        for threshold, num_perm in [(0.0, 128), (0.1, 16)]:
+            with self.subTest(threshold=threshold), self.assertRaisesRegex(ValueError, "cannot be reached"):
+                MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=0.95)
 
     def test__H(self):
         """Check _H output consistent bytes length given
@@ -179,6 +273,120 @@ class TestMinHashLSH(unittest.TestCase):
 
         m3 = MinHash(18)
         self.assertRaises(ValueError, lsh.query, m3)
+
+    def test_prepickle_round_trips_primitive_builtin_keys(self):
+        lsh = MinHashLSH(threshold=0.5, num_perm=16, prepickle=True)
+        minhash = MinHash(16)
+        minhash.update(b"value")
+        keys = ["string", 42, b"bytes", ("tuple", 3), frozenset({"set", 4}), None]
+        for key in keys:
+            lsh.insert(key, minhash)
+
+        self.assertEqual(set(lsh.query(minhash)), set(keys))
+
+    def test_prepickle_rejects_custom_key_types_before_insert(self):
+        global backend_payload_executed
+        backend_payload_executed = False
+        lsh = MinHashLSH(threshold=0.5, num_perm=16, prepickle=True)
+        minhash = MinHash(16)
+        minhash.update(b"value")
+
+        with self.assertRaisesRegex(TypeError, "primitive built-in types"):
+            lsh.insert(UnsafeKey(), minhash)
+
+        self.assertFalse(backend_payload_executed)
+        self.assertEqual(len(lsh.keys), 0)
+
+    def test_query_rejects_executable_pickle_from_backend(self):
+        global backend_payload_executed
+        backend_payload_executed = False
+        lsh = MinHashLSH(threshold=0.5, num_perm=16, prepickle=True)
+        minhash = MinHash(16)
+        minhash.update(b"value")
+        lsh.insert("safe", minhash)
+
+        start, end = lsh.hashranges[0]
+        band_hash = lsh._H(minhash.hashvalues[start:end])
+        lsh.hashtables[0].insert(band_hash, pickle.dumps(UnsafeKey()))
+
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            lsh.query(minhash)
+        lsh.add_to_query_buffer(minhash)
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            lsh.collect_query_buffer()
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            lsh._query_b(minhash, lsh.b)
+        self.assertFalse(backend_payload_executed)
+
+    def test_backend_key_requires_one_complete_value(self):
+        payload = pickle.dumps(("doc", 42))
+        for invalid in (payload[:-1], payload + pickle.dumps("extra"), payload + b"extra", b""):
+            with self.subTest(invalid=invalid), self.assertRaises(pickle.UnpicklingError):
+                loads_key(invalid)
+        with self.assertRaisesRegex(pickle.UnpicklingError, "expected bytes"):
+            loads_key(memoryview(payload))
+
+    def test_backend_key_large_memo_and_binary_values(self):
+        shared = tuple(str(i) for i in range(300))
+        key = (shared, shared[-1], 2**2100, 65536, 256, -1, False, (1,), (1, 2, 3))
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            with self.subTest(protocol=protocol):
+                self.assertEqual(loads_key(pickle.dumps(key, protocol)), key)
+        self.assertEqual(loads_key(dumps_key(b"x" * 65536)), b"x" * 65536)
+
+    def test_restricted_key_loader_defensive_errors(self):
+        unpickler = _RestrictedUnpickler(io.BytesIO(b""))
+        with self.assertRaisesRegex(pickle.UnpicklingError, "builtins.str"):
+            unpickler.find_class("builtins", "str")
+        with self.assertRaisesRegex(pickle.UnpicklingError, "persistent IDs"):
+            unpickler.persistent_load("backend-reference")
+
+        with self.assertRaisesRegex(pickle.UnpicklingError, "invalid serialized"):
+            loads_key(b"not a pickle")
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            loads_key(pickle.dumps(["list"]))
+        with self.assertRaisesRegex(TypeError, "must be hashable"):
+            dumps_key(["list"])
+
+    def test_restricted_key_loader_protocol_compatibility(self):
+        keys = [
+            (None, 0),
+            (True, 0),
+            (2**80, 0),
+            (3.5, 0),
+            ("résumé", 0),
+            (("tuple", 3), 0),
+            (b"", 3),
+            (b"bytes", 3),
+            (("tuple", b"bytes"), 3),
+            (frozenset(), 4),
+            (frozenset({"set", 4}), 4),
+            (("tuple", frozenset({b"bytes"})), 4),
+        ]
+        for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+            for key, minimum_protocol in keys:
+                with self.subTest(protocol=protocol, key=key):
+                    payload = pickle.dumps(key, protocol=protocol)
+                    if protocol < minimum_protocol:
+                        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+                            loads_key(payload)
+                    else:
+                        self.assertEqual(loads_key(payload), key)
+
+    def test_prepickle_rejects_structurally_unhashable_tuple(self):
+        key = ([],)
+        with self.assertRaisesRegex(TypeError, "must be hashable"):
+            dumps_key(key)
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            loads_key(pickle.dumps(key))
+
+    def test_get_subset_counts_with_prepickled_key(self):
+        lsh = MinHashLSH(threshold=0.5, num_perm=16, prepickle=True)
+        minhash = MinHash(16)
+        minhash.update(b"value")
+        lsh.insert("safe", minhash)
+
+        self.assertEqual(lsh.get_subset_counts("safe"), lsh.get_counts())
 
     def test_query_buffer(self):
         lsh = MinHashLSH(threshold=0.5, num_perm=16)
@@ -247,6 +455,27 @@ class TestMinHashLSH(unittest.TestCase):
         result = lsh2.query(m2)
         self.assertTrue("b" in result)
 
+    def test_redis_explicit_false_returns_raw_keys(self):
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSH(
+                num_perm=16,
+                params=(4, 4),
+                prepickle=False,
+                storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
+            )
+            signature = MinHash(16)
+            key = pickle.dumps("ordinary legacy key")
+            with self.assertRaisesRegex(TypeError, "bytes keys"):
+                lsh.insert("string key", signature)
+            lsh.insert(key, signature)
+
+            with patch("pickle.loads") as loads:
+                self.assertEqual(lsh.query(signature), [key])
+                lsh.add_to_query_buffer(signature)
+                self.assertEqual(lsh.collect_query_buffer(), [key])
+                self.assertEqual(lsh._query_b(signature, lsh.b), {key})
+                loads.assert_not_called()
+
     @staticmethod
     def _repickle_as_old(lsh):
         # Unpickling restores __dict__ without __init__, so an index pickled
@@ -308,7 +537,7 @@ class TestMinHashLSH(unittest.TestCase):
         m = MinHash(16)
         m.update(b"a")
         with patch("redis.Redis", fake_redis):
-            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config))
+            old = self._repickle_as_old(MinHashLSH(threshold=0.5, num_perm=16, storage_config=config, prepickle=True))
             old.insert("a", m)
             self.assertEqual(old.query(m), ["a"])
             # Without pickled keys, only bytes keys are accepted, as in a new index.
@@ -322,6 +551,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             m1 = MinHash(16)
@@ -350,6 +580,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             m1 = MinHash(16)
@@ -371,6 +602,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             m1 = MinHash(16)
@@ -503,17 +735,18 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 num_perm=16,
                 params=(2, 8),
+                prepickle=False,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             self.assertEqual(lsh.count(), 0)
 
             m = MinHash(16)
             m.update(b"apple")
-            lsh.insert("a", m)
-            lsh.insert("b", m)
+            lsh.insert(b"a", m)
+            lsh.insert(b"b", m)
             self.assertEqual(lsh.count(), 2)
 
-            lsh.remove("a")
+            lsh.remove(b"a")
             self.assertEqual(lsh.count(), 1)
 
             lsh.clear()
@@ -651,11 +884,13 @@ class TestMinHashLSH(unittest.TestCase):
             lsh1 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             lsh2 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
 
@@ -696,6 +931,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh3 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             lsh3.insert("a", m5)
@@ -707,6 +943,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh4 = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
             lsh4.insert("a", m6)
@@ -718,6 +955,7 @@ class TestMinHashLSH(unittest.TestCase):
             lsh = MinHashLSH(
                 threshold=0.5,
                 num_perm=16,
+                prepickle=True,
                 storage_config={"type": "redis", "redis": {"host": "localhost", "port": 6379}},
             )
 
@@ -925,6 +1163,73 @@ class TestWeightedMinHashLSH(unittest.TestCase):
         self.assertTrue("a" in result)
         result = lsh2.query(m2)
         self.assertTrue("b" in result)
+
+
+class TestAsyncMinHashLSHKeySerialization(unittest.IsolatedAsyncioTestCase):
+    async def test_query_rejects_executable_pickle_from_backend(self):
+        global backend_payload_executed
+        backend_payload_executed = False
+        minhash = MinHash(16)
+        minhash.update(b"value")
+        lsh = AsyncMinHashLSH(
+            num_perm=16,
+            params=(4, 4),
+            storage_config={"type": "aiomongo"},
+            prepickle=True,
+        )
+        payload = pickle.dumps(UnsafeKey())
+        lsh.hashtables = [
+            Mock(get=AsyncMock(return_value=[payload]), has_key=AsyncMock(return_value=True)) for _ in range(lsh.b)
+        ]
+
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            await lsh.query(minhash)
+        self.assertFalse(backend_payload_executed)
+        for hashtable in lsh.hashtables:
+            hashtable.get.assert_awaited_once()
+        with self.assertRaisesRegex(pickle.UnpicklingError, "forbidden"):
+            await lsh._query_b(minhash, lsh.b)
+        self.assertFalse(backend_payload_executed)
+
+    async def test_prepickle_paths_use_restricted_serialization(self):
+        minhash = MinHash(16)
+        minhash.update(b"value")
+        lsh = AsyncMinHashLSH(
+            num_perm=16,
+            params=(4, 4),
+            storage_config={"type": "aiomongo"},
+            prepickle=True,
+        )
+        serialized_key = dumps_key("safe")
+        band_hashes = [lsh._H(minhash.hashvalues[start:end]) for start, end in lsh.hashranges]
+        lsh.keys = Mock(
+            has_key=AsyncMock(return_value=True),
+            insert=AsyncMock(),
+            get=AsyncMock(return_value=band_hashes),
+            getmany=AsyncMock(return_value=[band_hashes]),
+            remove=AsyncMock(),
+        )
+        lsh.hashtables = [
+            Mock(
+                insert=AsyncMock(),
+                get=AsyncMock(return_value=[serialized_key]),
+                has_key=AsyncMock(return_value=True),
+                remove_val=AsyncMock(),
+                remove=AsyncMock(),
+            )
+            for _ in range(lsh.b)
+        ]
+
+        await lsh._insert("safe", minhash, check_duplication=False)
+        self.assertEqual(await lsh.query(minhash), ["safe"])
+        self.assertTrue(await lsh.has_key("safe"))
+        self.assertEqual(await lsh._query_b(minhash, lsh.b), {"safe"})
+        self.assertEqual(len(await lsh.get_subset_counts("safe")), lsh.b)
+
+        for hashtable in lsh.hashtables:
+            hashtable.get.return_value = []
+        await lsh.remove("safe")
+        lsh.keys.remove.assert_awaited_once_with(serialized_key, buffer=False)
 
 
 if __name__ == "__main__":

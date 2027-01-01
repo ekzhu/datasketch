@@ -14,6 +14,25 @@ _RANDOM_NAME_LENGTH = 11
 _BUCKET_NAME_MARKER = b"bucket"
 _BUCKET_NAME_SUFFIX = b"_" + _BUCKET_NAME_MARKER + b"_"
 _KEYS_NAME_SUFFIX = b"_keys"
+_MONGO_STATUS_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "db",
+        "replica_set",
+        "collection_prefix",
+        "collection_name",
+    }
+)
+_REDIS_STATUS_FIELDS = frozenset(
+    {
+        "host",
+        "port",
+        "db",
+        "unix_socket_path",
+        "ssl",
+    }
+)
 
 try:
     import redis
@@ -847,7 +866,7 @@ if cassandra is not None:
             self.__dict__ = state
             self.__init__(self._config, name=self._name, buffer_size=self._buffer_size)
 
-    class CassandraListStorage(OrderedStorage, CassandraStorage):
+    class CassandraListStorage(CassandraStorage, OrderedStorage):  # CassandraStorage overrides defaults of Storage
         """OrderedStorage storage implementation using Cassandra as backend.
 
         Note: Since we need to (i) select and delete values by both 'key' and by 'key and value',
@@ -1169,6 +1188,13 @@ if pymongo is not None:
         def has_key(self, key):
             return self._collection.find_one({"key": key}, projection={"_id": True}) is not None
 
+        def status(self):
+            status = self._parse_config(
+                {key: value for key, value in self._config["mongo"].items() if key in _MONGO_STATUS_FIELDS}
+            )
+            status.update(Storage.status(self))
+            return status
+
         def empty_buffer(self):
             self._buffer.flush()
 
@@ -1343,6 +1369,18 @@ if redis is not None:
                 cfg[key] = value
             return cfg
 
+        def _close_client(self, client):
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
+                return
+            if "connection_pool" in self.config.get("redis", {}):
+                return
+            pool = getattr(client, "connection_pool", None)
+            disconnect = getattr(pool, "disconnect", None)
+            if callable(disconnect):
+                disconnect()
+
         def __getstate__(self):
             state = self.__dict__.copy()
             # We cannot pickle the connection objects, they get recreated
@@ -1353,10 +1391,12 @@ if redis is not None:
 
         def __setstate__(self, state):
             self.__dict__ = state
+            buffer_size = state.get("_buffer_size", _DEFAULT_BUFFER_SIZE)
             # Reconnect here
             self.__init__(self.config, name=self._name)
+            self.buffer_size = buffer_size
 
-    class RedisListStorage(OrderedStorage, RedisStorage):
+    class RedisListStorage(RedisStorage, OrderedStorage):  # RedisStorage overrides defaults of Storage
         def __init__(self, config, name=None):
             RedisStorage.__init__(self, config, name=name)
 
@@ -1393,7 +1433,9 @@ if redis is not None:
             client.delete(self._name)
 
         def status(self):
-            status = self._parse_config(self.config["redis"])
+            status = self._parse_config(
+                {key: value for key, value in self.config["redis"].items() if key in _REDIS_STATUS_FIELDS}
+            )
             status.update(Storage.status(self))
             return status
 
@@ -1470,7 +1512,11 @@ if redis is not None:
             self._buffer.execute()
             # To avoid broken pipes, recreate the connection
             # objects upon emptying the buffer
+            self._close_client(self._redis)
+            buffer_size = self._buffer_size
             self.__init__(self.config, name=self._name)
+            # __init__ resets the buffer size, so keep the configured size.
+            self.buffer_size = buffer_size
 
     class RedisSetStorage(UnorderedStorage, RedisListStorage):
         def __init__(self, config, name=None):

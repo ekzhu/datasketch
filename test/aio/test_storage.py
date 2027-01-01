@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import pickle
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34,11 +35,8 @@ def _patch_redis(monkeypatch):
     events = []
     clients = []
 
-    def make_sync_client(**kwargs):
-        client = MagicMock()
-        client.connection_pool = object()
-        client.response_callbacks = {}
-        return client
+    def fail_sync_redis(*args, **kwargs):
+        raise AssertionError("AsyncRedisStorage must not construct a synchronous Redis client or buffer")
 
     def make_async_client(**kwargs):
         index = len(clients)
@@ -66,11 +64,80 @@ def _patch_redis(monkeypatch):
         buf.execute = AsyncMock(side_effect=execute)
         return buf
 
-    monkeypatch.setattr(sync_storage.redis, "Redis", make_sync_client)
-    monkeypatch.setattr(sync_storage, "RedisBuffer", lambda *args, **kwargs: MagicMock())
+    monkeypatch.setattr(sync_storage.redis, "Redis", fail_sync_redis)
+    monkeypatch.setattr(sync_storage, "RedisBuffer", fail_sync_redis)
     monkeypatch.setattr(aio_storage.redis, "Redis", make_async_client)
     monkeypatch.setattr(aio_storage, "AsyncRedisBuffer", make_buffer)
     return events, clients
+
+
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
+)
+async def test_async_redis_init_avoids_sync_client_and_uses_async_pool(monkeypatch, storage_cls_name):
+    """AsyncRedisStorage must not construct a sync Redis client and must accept an async ConnectionPool."""
+
+    def fail_sync_redis(*args, **kwargs):
+        raise AssertionError("AsyncRedisStorage must not construct a synchronous Redis client or buffer")
+
+    monkeypatch.setattr(sync_storage.redis, "Redis", fail_sync_redis)
+    monkeypatch.setattr(sync_storage, "RedisBuffer", fail_sync_redis)
+
+    storage_cls = getattr(aio_storage, storage_cls_name)
+    pool = aio_storage.redis.ConnectionPool(host="localhost", port=6379)
+    storage = storage_cls({"type": "aioredis", "redis": {"connection_pool": pool}}, name=b"async_pool")
+    default_named = storage_cls(STORAGE_CONFIG_REDIS)
+    try:
+        assert isinstance(storage._redis, aio_storage.redis.Redis)
+        assert storage._redis.connection_pool is pool
+        assert isinstance(storage._buffer, aio_storage.AsyncRedisBuffer)
+        assert storage._buffer.connection_pool is pool
+        assert storage._name == b"async_pool"
+        assert storage.initialized is True
+        assert isinstance(default_named._name, bytes)
+        assert len(default_named._name) == sync_storage._RANDOM_NAME_LENGTH
+    finally:
+        await storage.close()
+        await default_named.close()
+        await pool.aclose()
+
+
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
+)
+async def test_async_redis_buffer_size_propagates_and_survives_pickle(monkeypatch, storage_cls_name):
+    """Setting buffer_size or unpickling AsyncRedisStorage must update the underlying AsyncRedisBuffer."""
+    _events, _clients = _patch_redis(monkeypatch)
+    storage_cls = getattr(aio_storage, storage_cls_name)
+    storage = storage_cls(STORAGE_CONFIG_REDIS, name=b"test_storage")
+
+    storage.buffer_size = 17
+    assert storage.buffer_size == 17
+    assert storage.batch_size == 17
+    assert storage._buffer.buffer_size == 17
+
+    restored = pickle.loads(pickle.dumps(storage))
+    assert restored._name == b"test_storage"
+    assert restored.buffer_size == 17
+    assert restored.batch_size == 17
+    assert restored._buffer.buffer_size == 17
+
+    storage.batch_size = 23
+    assert storage.buffer_size == 23
+    assert storage._buffer.buffer_size == 23
+    await storage.empty_buffer()
+    assert storage.buffer_size == 23
+    assert storage.batch_size == 23
+    assert storage._buffer.buffer_size == 23
+
+    restored_after_batch = pickle.loads(pickle.dumps(storage))
+    assert restored_after_batch.buffer_size == 23
+    assert restored_after_batch.batch_size == 23
+    assert restored_after_batch._buffer.buffer_size == 23
 
 
 @_requires_redis
@@ -173,6 +240,111 @@ async def test_mongo_status_returns_parsed_config_and_keyspace_size(monkeypatch,
     assert "keyspace_size" not in config["mongo"]
     assert "keyspace_size" not in storage.mongo_param
     collection.count_documents.assert_awaited_once_with({})
+
+
+@_requires_mongo
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncMongoListStorage", "AsyncMongoSetStorage"],
+)
+async def test_mongo_accepts_bytes_and_empty_names(monkeypatch, storage_cls_name):
+    """AsyncMongoStorage must decode bytes names and fall back to a random name when empty."""
+    clients = []
+
+    def make_client(dsn, **kwargs):
+        client = MagicMock()
+        client.close = AsyncMock()
+        clients.append((dsn, kwargs, client))
+        return client
+
+    monkeypatch.setattr(aio_storage.pymongo, "AsyncMongoClient", make_client)
+    storage_cls = getattr(aio_storage, storage_cls_name)
+
+    default_prefix = storage_cls(
+        {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}},
+        name=b"bytes_keys",
+    )
+    custom_prefix = storage_cls(
+        {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017, "collection_prefix": "app_"}},
+        name=b"bytes_keys",
+    )
+    empty_bytes = storage_cls(
+        {"type": "aiomongo", "mongo": {"host": "localhost", "port": 27017}},
+        name=b"",
+    )
+    try:
+        assert default_prefix._name == "bytes_keys"
+        assert default_prefix._collection_name == "lsh_bytes_keys"
+        assert custom_prefix._name == "bytes_keys"
+        assert custom_prefix._collection_name == "app_bytes_keys"
+        assert isinstance(empty_bytes._name, str)
+        assert len(empty_bytes._name) == sync_storage._RANDOM_NAME_LENGTH
+        assert empty_bytes._collection_name == f"lsh_{empty_bytes._name}"
+    finally:
+        await default_prefix.close()
+        await custom_prefix.close()
+        await empty_bytes.close()
+
+
+@_requires_mongo
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncMongoListStorage", "AsyncMongoSetStorage"],
+)
+async def test_mongo_copies_config_and_preserves_batch_size_on_pickle(monkeypatch, storage_cls_name):
+    """Caller config mutations must not leak into AsyncMongoStorage, and pickle must keep batch_size."""
+    calls = []
+
+    def make_client(dsn, **kwargs):
+        client = MagicMock()
+        client.close = AsyncMock()
+        collection = client.get_default_database.return_value.get_collection.return_value
+        collection.count_documents = AsyncMock(return_value=3)
+        calls.append((dsn, kwargs, client))
+        return client
+
+    monkeypatch.setattr(aio_storage.pymongo, "AsyncMongoClient", make_client)
+    storage_cls = getattr(aio_storage, storage_cls_name)
+
+    config = {
+        "type": "aiomongo",
+        "mongo": {
+            "host": "mongo.internal",
+            "port": 27017,
+            "db": "lsh_db",
+            "collection_prefix": "orig_",
+            "args": {"tz_aware": False},
+        },
+    }
+    storage = storage_cls(config, name=b"keys")
+    storage.batch_size = 37
+
+    # Mutate caller dict after construction; storage status() and unpickled copies must ignore it.
+    config["mongo"]["host"] = "mutated.internal"
+    config["mongo"]["db"] = "other_db"
+    config["mongo"]["collection_name"] = "fixed_other"
+    config["mongo"]["args"]["tz_aware"] = True
+
+    restored = pickle.loads(pickle.dumps(storage))
+    try:
+        status = await storage.status()
+        assert status == {
+            "host": "mongo.internal",
+            "port": 27017,
+            "db": "lsh_db",
+            "collection_prefix": "orig_",
+            "keyspace_size": 3,
+        }
+        assert restored._name == "keys"
+        assert restored._collection_name == "orig_keys"
+        assert restored.batch_size == 37
+        assert restored._buffer.batch_size == 37
+        assert calls[-1][0] == "mongodb://mongo.internal:27017"
+        assert calls[-1][1]["tz_aware"] is False
+        assert "collection_name" not in restored.mongo_param
+    finally:
+        await storage.close()
+        await restored.close()
 
 
 @_requires_mongo

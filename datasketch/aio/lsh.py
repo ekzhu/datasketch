@@ -5,9 +5,8 @@ like MongoDB (via PyMongo Async) and Redis (via redis.asyncio).
 """
 
 import asyncio
-import pickle
 from contextlib import AsyncExitStack
-from itertools import chain, islice
+from itertools import chain, cycle, islice
 from numbers import Integral
 from typing import Optional
 
@@ -15,7 +14,7 @@ from datasketch.aio.storage import (
     async_ordered_storage,
     async_unordered_storage,
 )
-from datasketch.lsh import _optimal_param
+from datasketch.lsh import _optimal_param, _resolve_prepickle
 from datasketch.minhash import _check_scheme_consistency
 from datasketch.storage import (
     _BUCKET_NAME_SUFFIX,
@@ -24,6 +23,8 @@ from datasketch.storage import (
     _random_name,
     unordered_storage,
 )
+
+from ..key_serialization import dumps_key, loads_key
 
 
 async def _gather_or_cancel(coros):
@@ -69,18 +70,24 @@ async def _open_storages(coros):
 class AsyncMinHashLSH:
     """Asynchronous MinHashLSH index.
 
+    Redis currently defaults to ``prepickle=True`` with a ``FutureWarning``.
+    MongoDB defaults to ``False``.
+
     :param float threshold: see :class:`datasketch.MinHashLSH`.
     :param int num_perm: see :class:`datasketch.MinHashLSH`.
     :param weights: see :class:`datasketch.MinHashLSH`.
     :type weights: tuple(float, float)
     :param tuple params: see :class:`datasketch.MinHashLSH`.
-    :param dict storage_config: New type of storage service - aiomongo - to use for storing
-                                hashtables and keys are implemented.
-                                If storage_config is None aiomongo storage will be used.
-    :param prepickle (bool, optional): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+    :param dict storage_config: MongoDB (``aiomongo``) or Redis (``aioredis``)
+        connection settings. Defaults to MongoDB on localhost.
+    :param bool prepickle: Set to False to use raw byte keys. Enable pickling
+        only when you trust all writers to the backend.
+
     For example usage see :ref:`minhash_lsh_async`.
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Example of supported storage configuration:
 
@@ -113,7 +120,7 @@ class AsyncMinHashLSH:
         self._num_perm = num_perm
         self._weights = weights
         self._params = params
-        self.prepickle = storage_config["type"] == "aioredis" if prepickle is None else prepickle
+        self.prepickle = _resolve_prepickle(prepickle, storage_config["type"])
         self._require_bytes_keys = not self.prepickle
 
         if self._threshold > 1.0 or self._threshold < 0.0:
@@ -203,10 +210,14 @@ class AsyncMinHashLSH:
         _reject_fixed_collection(self._storage_config)
         if self._storage_config["type"] == "aioredis":
             name_ordered = b"".join([self._basename, _KEYS_NAME_SUFFIX])
+            # The first 256 bands keep their one-byte suffix so that existing
+            # indexes stay readable. Later bands use as many bytes as they need.
             fs = (
                 async_unordered_storage(
                     config=self._storage_config,
-                    name=b"".join([self._basename, _BUCKET_NAME_SUFFIX, bytes([i])]),
+                    name=b"".join(
+                        [self._basename, _BUCKET_NAME_SUFFIX, i.to_bytes(max(1, (i.bit_length() + 7) // 8), "big")]
+                    ),
                 )
                 for i in range(self.b)
             )
@@ -324,19 +335,24 @@ class AsyncMinHashLSH:
         return AsyncMinHashLSHDeleteSession(self, batch_size=batch_size)
 
     async def _insert(self, key, minhash, check_duplication=True, buffer=False):
+        if (
+            self._require_bytes_keys
+            and isinstance(key, bytes)
+            and not key
+            and self._storage_config["type"] == "aioredis"
+        ):
+            # An empty raw key makes the list and the lookup hash share a name.
+            raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
+        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self._require_bytes_keys and not isinstance(key, bytes):
             raise TypeError(
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
                 "Either pass bytes keys or use prepickle=True for automatic serialization."
             )
-        if self._require_bytes_keys and self._storage_config["type"] == "aioredis" and not key:
-            # The Redis list name is the lookup hash name plus the raw key.
-            raise ValueError("Redis requires a nonempty bytes key when prepickle=False")
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
 
         # `key` is already pickled at this point under prepickle=True; call the
         # storage primitive directly so we don't re-pickle through has_key().
@@ -366,7 +382,7 @@ class AsyncMinHashLSH:
         )
         candidates = frozenset(chain.from_iterable(await _gather_or_cancel(fs)))
         if self.prepickle:
-            return [pickle.loads(key) for key in candidates]
+            return [loads_key(key) for key in candidates]
         return list(candidates)
 
     async def query_many(self, minhashes, batch_size: int = 100):
@@ -386,7 +402,7 @@ class AsyncMinHashLSH:
     async def has_key(self, key):
         """See :class:`datasketch.MinHashLSH`."""
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
         return await self.keys.has_key(key)
 
     async def remove(self, key):
@@ -395,14 +411,17 @@ class AsyncMinHashLSH:
 
     async def _remove(self, key, buffer=False):
         if self.prepickle:
-            key = pickle.dumps(key)
+            key = dumps_key(key)
 
         # `key` is already pickled here; call storage primitives directly so
         # the existence check, lookup, and deletes all use the stored form.
         if not await self.keys.has_key(key):
             raise ValueError("The given key does not exist")
 
-        for H, hashtable in zip(await self.keys.get(key), self.hashtables):
+        # Unchecked inserts append another group of band hashes for the key.
+        hashes = await self.keys.get(key)
+        for i, H in dict.fromkeys(zip(cycle(range(self.b)), hashes)):
+            hashtable = self.hashtables[i]
             await hashtable.remove_val(H, key, buffer=buffer)
             if not await hashtable.get(H):
                 await hashtable.remove(H, buffer=buffer)
@@ -444,7 +463,7 @@ class AsyncMinHashLSH:
                 fs.append(hashtable.get(H))
         candidates = set(chain.from_iterable(await asyncio.gather(*fs)))
         if self.prepickle:
-            return {pickle.loads(key) for key in candidates}
+            return {loads_key(key) for key in candidates}
         return candidates
 
     async def count(self) -> int:
@@ -461,12 +480,12 @@ class AsyncMinHashLSH:
         # Keys in storage are pickled when prepickle is enabled, so we have to
         # pickle the query keys to match the stored representation.
         if self.prepickle:
-            keys = tuple(pickle.dumps(key) for key in keys)
+            keys = tuple(dumps_key(key) for key in keys)
         key_set = list(set(keys))
         hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
         Hss = await self.keys.getmany(*key_set)
         for key, Hs in zip(key_set, Hss):
-            for H, hashtable in zip(Hs, hashtables):
+            for H, hashtable in zip(Hs, cycle(hashtables)):
                 hashtable.insert(H, key)
         return [hashtable.itemcounts() for hashtable in hashtables]
 

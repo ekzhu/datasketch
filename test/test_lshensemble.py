@@ -58,6 +58,17 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             keys2 = lsh2.query(minhash, size)
             self.assertTrue(set(keys1) == set(keys2))
 
+    def test_redis_explicit_false_keeps_serialized_bytes_as_keys(self):
+        config = {"type": "redis", "redis": {"host": "localhost", "port": 6379}}
+        with patch("redis.Redis", fake_redis):
+            lsh = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, storage_config=config, prepickle=False)
+            key = pickle.dumps("ordinary legacy key")
+            signature = MinHash(16)
+            signature.update(b"value")
+            lsh.index([(key, signature, 1)])
+            self.assertIn(key, lsh)
+            self.assertEqual(list(lsh.query(signature, 1)), [key])
+
     def test_index_redis(self):
         storage_config = {
             "type": "redis",
@@ -67,7 +78,7 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             },
         }
         with patch("redis.Redis", fake_redis):
-            lsh = MinHashLSHEnsemble(threshold=0.8, storage_config=storage_config)
+            lsh = MinHashLSHEnsemble(threshold=0.8, storage_config=storage_config, prepickle=True)
             lsh.index(self._data(64))
             self.assertFalse(lsh.is_empty())
             self.assertTrue(41 in lsh)
@@ -81,7 +92,7 @@ class TestMinHashLSHEnsemble(unittest.TestCase):
             },
         }
         with patch("redis.Redis", fake_redis):
-            lsh = MinHashLSHEnsemble(threshold=0.9, storage_config=storage_config)
+            lsh = MinHashLSHEnsemble(threshold=0.9, storage_config=storage_config, prepickle=True)
             data = list(self._data(64))
             lsh.index(data)
             for key, minhash, size in data:
@@ -212,6 +223,22 @@ def test_index_rejects_non_bytes_keys_without_mutating_non_dict_index(container,
         assert b"good" in lsh
         assert b"fixed" in lsh
         assert b"good" in list(lsh.query(m1, sizes[0]))
+
+
+@pytest.mark.parametrize("container", [list, iter])
+@pytest.mark.parametrize("size", [1, 100])
+@pytest.mark.parametrize("bad_key", [("doc", np.int64(3)), frozenset({("doc", np.int64(3))})])
+def test_rejects_unsupported_member_before_writing_partitions(container, size, bad_key):
+    index = MinHashLSHEnsemble(num_perm=16, num_part=2, m=2, prepickle=True)
+    sketch = MinHash(16)
+    sketch.update(b"apple")
+    with pytest.raises(TypeError, match="unsupported member"):
+        index.index(container([("first", sketch, 1), (bad_key, sketch, size)]))
+    assert index.is_empty()
+    assert all(bound is None for bound in index.lowers + index.uppers)
+    index.index([("first", sketch, 1), (("doc", 3), sketch, size)])
+    assert "first" in index
+    assert ("doc", 3) in index
 
 
 def test_index_allows_non_bytes_keys_for_dict_with_prepickle_false():

@@ -7,10 +7,12 @@ from typing import Optional
 
 import numpy as np
 
-from datasketch.lsh import MinHashLSH, integrate
+from datasketch.lsh import MinHashLSH, _resolve_prepickle, integrate
 from datasketch.lshensemble_partition import optimal_partitions
 from datasketch.minhash import MinHash, _check_scheme_consistency
 from datasketch.storage import _RANDOM_NAME_LENGTH, _random_name
+
+from .key_serialization import dumps_key
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +91,9 @@ class MinHashLSHEnsemble:
             Cassandra limits table names to 48 characters. With Cassandra storage, the table
             names contain 32 hexadecimal digits of a SHA-256 digest of the `basename`, the
             partition and `r`, so a `basename` can have any length.
-        prepickle (Optional[bool]): If True, all keys are pickled to bytes before
-            insertion. If None, a default value is chosen based on the
-            `storage_config`.
+        prepickle (Optional[bool]): If True, pickle keys on insertion and unpickle
+            them on query. Only use with trusted storage. Redis currently defaults
+            to True with a FutureWarning. Other backends default to False.
 
     Note:
         Using more partitions (`num_part`) leads to better accuracy, at the
@@ -99,6 +101,10 @@ class MinHashLSHEnsemble:
         This is different from `the paper`_ and the `Go implementation`_, in which
         more partitions leads to better accuracy AND faster query performance,
         due to parallelism.
+
+    .. note::
+        With ``prepickle=True``, use supported built-in keys. For older
+        indexes, see :ref:`lsh_key_compatibility` before upgrading.
 
     Note:
         More information about the parameter `m` can be found in the
@@ -139,6 +145,7 @@ class MinHashLSHEnsemble:
         self.h = num_perm
         self.m = m
         rs = self._init_optimal_params(weights)
+        prepickle = _resolve_prepickle(prepickle, storage_config["type"])
         # Initialize multiple LSH indexes for each partition
         basename = storage_config.get("basename", _random_name(_RANDOM_NAME_LENGTH))
         self.indexes = [
@@ -217,8 +224,8 @@ class MinHashLSHEnsemble:
                 a set size is not positive, a MinHash has the wrong length,
                 MinHashes have mixed permutation schemes, or a key appears
                 more than once.
-            TypeError: If non-dict storage is configured with
-                ``prepickle=False`` and a key is not ``bytes``.
+            TypeError: If a key is unsupported with ``prepickle=True``, or
+                non-dict storage requires byte keys and a key is not ``bytes``.
 
         """
         if not self.is_empty():
@@ -241,10 +248,13 @@ class MinHashLSHEnsemble:
         require_bytes_keys = getattr(first_index, "_require_bytes_keys", False)
         keys = set()
         scheme = None
+        prepickle = getattr(first_index, "prepickle", False)
         for key, minhash, _ in entries:
             if len(minhash) != self.h:
                 raise ValueError(f"Expecting minhash with length {self.h}, got {len(minhash)}")
             scheme = _check_scheme_consistency(scheme, minhash)
+            if prepickle:
+                dumps_key(key)
             if require_bytes_keys and not isinstance(key, bytes):
                 raise TypeError(
                     f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
