@@ -93,6 +93,30 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(lsh.keys)
         self.assertFalse(lsh._initialized)
 
+    async def test_redis_index_with_many_bands(self):
+        async def fake_storage(config, name=None):
+            return _FakeAsyncStorage(name)
+
+        # The debug mode of the test loop makes 65537 tasks slow.
+        asyncio.get_running_loop().set_debug(False)
+        # The last band of each index is the first that needs one more byte.
+        for num_bands in (257, 65537):
+            lsh = AsyncMinHashLSH(
+                num_perm=num_bands,
+                params=(num_bands, 1),
+                storage_config={"type": "aioredis", "basename": b"many_bands"},
+            )
+            with (
+                self.subTest(num_bands=num_bands),
+                patch("datasketch.aio.lsh.async_unordered_storage", new=fake_storage),
+                patch("datasketch.aio.lsh.async_ordered_storage", new=fake_storage),
+            ):
+                async with lsh:
+                    names = [table.name for table in lsh.hashtables]
+                self.assertEqual(len(set(names)), num_bands)
+                # Existing indexes use one-byte suffixes, so these names must not change.
+                self.assertEqual(names[:256], [b"many_bands_bucket_" + bytes([i]) for i in range(256)])
+
     async def test_sessions_reject_invalid_batch_size(self):
         lsh = AsyncMinHashLSH(params=(2, 4))
         storages = [Mock(batch_size=7) for _ in range(3)]
@@ -112,10 +136,9 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
                 storage.batch_size = 7
 
     async def test_failed_setup_closes_opened_storages(self):
-        # Redis names a band with one byte, so the last one of 257 raises.
         lsh = AsyncMinHashLSH(
-            num_perm=257,
-            params=(257, 1),
+            num_perm=3,
+            params=(3, 1),
             storage_config={"type": "aioredis", "basename": b"test_setup"},
         )
         opened = []
@@ -124,10 +147,16 @@ class TestAsyncMinHashLSHLifecycle(unittest.IsolatedAsyncioTestCase):
             opened.append(_FakeAsyncStorage(name))
             return opened[-1]
 
+        def fail_on_last_band(config, name=None):
+            # Raise while the coroutines are created, before any of them runs.
+            if name.endswith(b"_bucket_\x02"):
+                raise ValueError("last band failed")
+            return fake_open(config, name)
+
         with (
-            patch("datasketch.aio.lsh.async_unordered_storage", side_effect=fake_open),
+            patch("datasketch.aio.lsh.async_unordered_storage", new=fail_on_last_band),
             patch("datasketch.aio.lsh.async_ordered_storage", side_effect=fake_open),
-            self.assertRaisesRegex(ValueError, "bytes must be in range"),
+            self.assertRaisesRegex(ValueError, "last band failed"),
         ):
             await lsh
         # Nothing may open after the failure either.
