@@ -286,7 +286,10 @@ class DictListStorage(OrderedStorage):
         self._dict.clear()
 
     def remove_val(self, key, val, **kwargs):
-        self._dict[key].remove(val)
+        vals = self._dict.get(key)
+        if vals is None:
+            raise ValueError(f"{val!r} not in storage for key {key!r}")
+        vals.remove(val)
 
     def insert(self, key, *vals, **kwargs):
         self._dict[key].extend(vals)
@@ -316,9 +319,15 @@ class DictSetStorage(UnorderedStorage, DictListStorage):
     def get(self, key):
         return self._dict.get(key, set())
 
+    def remove(self, *keys, **kwargs):
+        for key in keys:
+            self._dict.pop(key, None)
+
     def remove_val(self, key, val, **kwargs):
         # A missing value is no error, as in the Redis and Cassandra storages.
-        self._dict[key].discard(val)
+        vals = self._dict.get(key)
+        if vals is not None:
+            vals.discard(val)
 
     def insert(self, key, *vals, **kwargs):
         self._dict[key].update(vals)
@@ -807,16 +816,28 @@ if cassandra is not None:
             :param bytes name: the name
             :param int buffer_size: the buffer size
             """
-            self._config = config
+            self._config = self._copy_settings(config)
             if buffer_size is None:
                 buffer_size = CassandraStorage.DEFAULT_BUFFER_SIZE
             cassandra_param = self._parse_config(self._config["cassandra"])
-            self._name = name if name else _random_name(_RANDOM_NAME_LENGTH).decode("utf-8")
+            if not name:
+                name = _random_name(_RANDOM_NAME_LENGTH)
+            elif isinstance(name, str):
+                name = name.encode("utf-8")
+            self._name = name
             self._buffer_size = buffer_size
-            self._client = CassandraClient(cassandra_param, name, self._buffer_size, self._storage_kind)
+            self._client = CassandraClient(cassandra_param, self._name, self._buffer_size, self._storage_kind)
 
         @staticmethod
-        def _parse_config(config):
+        def _copy_settings(settings):
+            if isinstance(settings, dict):
+                return {key: CassandraStorage._copy_settings(value) for key, value in settings.items()}
+            if isinstance(settings, list):
+                return [CassandraStorage._copy_settings(item) for item in settings]
+            return settings
+
+        @classmethod
+        def _parse_config(cls, config):
             """Parse a configuration dictionary, optionally fetching data from env variables.
 
             :param dict[str, any] config: the configuration
@@ -884,7 +905,10 @@ if cassandra is not None:
 
         def getmany(self, *keys):
             """Implement interface."""
-            return self._client.select(keys).values()
+            if not keys:
+                return []
+            values = self._client.select(keys)
+            return [values.get(key, []) for key in keys]
 
         def add_to_select_buffer(self, keys):
             """Implement interface."""
@@ -937,6 +961,13 @@ if cassandra is not None:
         def get(self, key):
             """Implement interface and override super-class."""
             return set(super(CassandraSetStorage, self).get(key))
+
+        def getmany(self, *keys):
+            """Implement interface."""
+            if not keys:
+                return []
+            values = self._client.select(keys)
+            return [set(values.get(key, ())) for key in keys]
 
         def insert(self, key, *vals, **kwargs):
             """Implement interface and override super-class."""
