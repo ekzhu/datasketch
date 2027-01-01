@@ -1,0 +1,14 @@
+name: PR label trigger
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, ready_for_review, synchronize]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      # The default-branch workflow reads the PR metadata from the API.
+      - run: echo "PR metadata available"
