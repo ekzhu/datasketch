@@ -1240,6 +1240,76 @@ class TestAsyncMinHashLSHWithPrepickle:
             await lsh.insert("k", m, check_duplication=False)
 
 
+async def test_failed_insert_does_not_poison_async_scheme():
+    m_affine = MinHash(16, scheme="affine32")
+    m_affine.update(b"a")
+    m_legacy = MinHash(16, scheme="legacy")
+    m_legacy.update(b"b")
+
+    lsh = AsyncMinHashLSH(num_perm=16, params=(2, 4), storage_config=STORAGE_CONFIG_REDIS, prepickle=False)
+    lsh.keys = Mock(has_key=AsyncMock(return_value=False), insert=AsyncMock())
+    lsh.hashtables = [Mock(insert=AsyncMock()) for _ in range(lsh.b)]
+    with pytest.raises(TypeError, match="bytes keys"):
+        await lsh.insert("str-key", m_affine)
+    assert lsh._minhash_scheme is None
+
+    lsh_prepickle = AsyncMinHashLSH(num_perm=16, params=(2, 4), storage_config={"type": "aiomongo"}, prepickle=True)
+    lsh_prepickle.keys = Mock(has_key=AsyncMock(return_value=False), insert=AsyncMock())
+    lsh_prepickle.hashtables = [Mock(insert=AsyncMock()) for _ in range(lsh_prepickle.b)]
+    with pytest.raises(TypeError):
+        await lsh_prepickle.insert(["unhashable"], m_affine)
+    assert lsh_prepickle._minhash_scheme is None
+    await lsh_prepickle.insert("leg", m_legacy)
+    assert lsh_prepickle._minhash_scheme == "legacy"
+
+    # Duplicate key check failure must not poison scheme.
+    lsh_dup = AsyncMinHashLSH(num_perm=16, params=(2, 4), storage_config={"type": "aiomongo"}, prepickle=True)
+    lsh_dup.keys = Mock(has_key=AsyncMock(return_value=True), insert=AsyncMock())
+    lsh_dup.hashtables = [Mock(insert=AsyncMock()) for _ in range(lsh_dup.b)]
+    with pytest.raises(ValueError, match="already exists"):
+        await lsh_dup.insert("dup", m_affine)
+    assert lsh_dup._minhash_scheme is None
+
+    # Storage write error must not poison scheme.
+    lsh_err = AsyncMinHashLSH(num_perm=16, params=(2, 4), storage_config={"type": "aiomongo"}, prepickle=True)
+    lsh_err.keys = Mock(has_key=AsyncMock(return_value=False), insert=AsyncMock(side_effect=RuntimeError("io")))
+    lsh_err.hashtables = [Mock(insert=AsyncMock()) for _ in range(lsh_err.b)]
+    with pytest.raises(RuntimeError, match="io"):
+        await lsh_err.insert("k", m_affine)
+    assert lsh_err._minhash_scheme is None
+
+
+async def test_pickle_preserves_learned_async_scheme():
+    m_legacy = MinHash(16, scheme="legacy")
+    m_legacy.update(b"a")
+    m_affine = MinHash(16, scheme="affine32")
+    m_affine.update(b"b")
+
+    lsh = AsyncMinHashLSH(num_perm=16, params=(2, 4), storage_config={"type": "aiomongo"}, prepickle=True)
+    serialized_key = pickle.dumps("leg")
+    lsh.keys = Mock(
+        has_key=AsyncMock(return_value=False),
+        insert=AsyncMock(),
+        remove=AsyncMock(),
+        close=AsyncMock(),
+    )
+    lsh.hashtables = [
+        Mock(
+            insert=AsyncMock(),
+            get=AsyncMock(return_value=[serialized_key]),
+            close=AsyncMock(),
+        )
+        for _ in range(lsh.b)
+    ]
+    await lsh.insert("leg", m_legacy)
+    assert lsh._minhash_scheme == "legacy"
+
+    restored = pickle.loads(pickle.dumps(lsh))
+    assert restored._minhash_scheme == "legacy"
+    with pytest.raises(ValueError, match="MinHash scheme"):
+        await restored.query(m_affine)
+
+
 @pytest.mark.skipif(not DO_TEST_REDIS, reason="DO_TEST_REDIS not set")
 @pytest.mark.parametrize("buffer", [False, True], ids=["direct", "buffered"])
 async def test_redis_list_storage_remove_val(buffer):

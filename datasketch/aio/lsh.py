@@ -183,9 +183,11 @@ class AsyncMinHashLSH:
     def __setstate__(self, state):
         state["_lock"] = asyncio.Lock()
         self.__dict__ = state
+        minhash_scheme = state.get("_minhash_scheme")
         self.__init__(
             self._threshold, self._num_perm, self._weights, self._params, self._storage_config, self.prepickle
         )
+        self._minhash_scheme = minhash_scheme
 
     @property
     def batch_size(self):
@@ -333,7 +335,7 @@ class AsyncMinHashLSH:
     async def _insert(self, key, minhash, check_duplication=True, buffer=False):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
-        self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
+        scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if self._require_bytes_keys and not isinstance(key, bytes):
             raise TypeError(
                 f"prepickle=False requires bytes keys for non-dict storage, got {type(key).__name__}. "
@@ -357,6 +359,7 @@ class AsyncMinHashLSH:
             await asyncio.gather(*fs)
         else:
             await _gather_or_cancel(fs)
+        self._minhash_scheme = scheme
 
     async def query(self, minhash):
         """See :class:`datasketch.MinHashLSH`."""
