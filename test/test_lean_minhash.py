@@ -1,4 +1,5 @@
 import pickle
+import struct
 import unittest
 from array import array
 
@@ -260,6 +261,60 @@ class TestLeanMinHash(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "not have enough space"):
                             lm.serialize(buf, byteorder)
                         self.assertEqual(bytes(buf), before)
+
+    def test_serialize_matches_struct_format_bit_for_bit(self):
+        for scheme, fmt_char in (("legacy", "I"), ("affine32", "I"), ("affine64", "Q")):
+            m = MinHash(num_perm=32, seed=42, scheme=scheme)
+            m.update_batch([f"tok-{i}".encode() for i in range(25)])
+            lm = LeanMinHash(m)
+            for byteorder in "@=<>!":
+                with self.subTest(scheme=scheme, byteorder=byteorder):
+                    expected = bytearray(lm.bytesize(byteorder))
+                    if scheme == "legacy":
+                        struct.pack_into(f"{byteorder}qi32{fmt_char}", expected, 0, m.seed, 32, *m.hashvalues)
+                    else:
+                        code = 1 if scheme == "affine32" else 2
+                        struct.pack_into(f"{byteorder}qiB32{fmt_char}", expected, 0, m.seed, -32, code, *m.hashvalues)
+                    actual = bytearray(b"\xff" * lm.bytesize(byteorder))
+                    lm.serialize(actual, byteorder)
+                    self.assertEqual(actual, expected)
+                    # Deserialized hashvalues must be writable and detached from the source buffer.
+                    restored = LeanMinHash.deserialize(bytes(actual), byteorder)
+                    self.assertEqual(restored, lm)
+                    restored.hashvalues[0] ^= 1
+                    self.assertNotEqual(restored, lm)
+
+    def test_serialize_empty_legacy_and_truncated_deserialize(self):
+        lm = LeanMinHash(seed=7, hashvalues=[], scheme="legacy")
+        for byteorder in "@=<>!":
+            buf = bytearray(lm.bytesize(byteorder))
+            lm.serialize(buf, byteorder)
+            restored = LeanMinHash.deserialize(buf, byteorder)
+            self.assertEqual(restored, lm)
+            self.assertEqual(restored.hashvalues.dtype, np.uint64)
+            with self.assertRaises(struct.error):
+                LeanMinHash.deserialize(buf[:-1], byteorder)
+
+        m = MinHash(num_perm=4, seed=7, scheme="affine32")
+        m.update(b"a")
+        lm4 = LeanMinHash(m)
+        buf4 = bytearray(lm4.bytesize("<"))
+        lm4.serialize(buf4, "<")
+        with self.assertRaises(ValueError):
+            LeanMinHash.deserialize(buf4[:-1], "<")
+
+    def test_serialize_strided_hashvalues_and_readonly_rejection(self):
+        m = MinHash(num_perm=16, seed=1, scheme="affine32")
+        m.update_batch([b"a", b"b"])
+        lm = LeanMinHash(m)
+        strided = np.repeat(lm.hashvalues, 2)[::2]
+        lm_strided = LeanMinHash(seed=1, hashvalues=strided, scheme="affine32")
+        self.assertEqual(lm_strided, lm)
+        buf = bytearray(lm.bytesize("<"))
+        lm_strided.serialize(buf, "<")
+        self.assertEqual(LeanMinHash.deserialize(buf, "<"), lm)
+        with self.assertRaises(TypeError):
+            lm.serialize(bytes(buf), "<")
 
 
 if __name__ == "__main__":
