@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import struct
+import sys
 from collections.abc import Iterable
 from typing import Optional
+
+import numpy as np
 
 from datasketch.minhash import (
     _SCHEME_AFFINE32,
@@ -12,6 +15,7 @@ from datasketch.minhash import (
     _SCHEME_LEGACY,
     _VALID_SCHEMES,
     MinHash,
+    _max_hash,
 )
 
 # Byte-format notes: legacy payloads have no scheme field and are identified
@@ -23,6 +27,14 @@ _SCHEME_VALUE_FMTS = {
     _SCHEME_LEGACY: "I",
     _SCHEME_AFFINE32: "I",
     _SCHEME_AFFINE64: "Q",
+}
+_SYSTEM_BYTEORDER = "<" if sys.byteorder == "little" else ">"
+_BYTEORDER_PREFIX = {
+    "@": _SYSTEM_BYTEORDER,
+    "=": _SYSTEM_BYTEORDER,
+    "<": "<",
+    ">": ">",
+    "!": ">",
 }
 
 
@@ -252,16 +264,57 @@ class LeanMinHash(MinHash):
         .. _`byteorder`: https://docs.python.org/3/library/struct.html
 
         """
-        if memoryview(buf).nbytes < self.bytesize(byteorder):
+        total_size = self.bytesize(byteorder)
+        view = memoryview(buf).cast("B")
+        if view.nbytes < total_size:
             raise ValueError(
                 "The buffer does not have enough space for holding this MinHash."
             )
+        num_perm = len(self)
         if self.scheme == _SCHEME_LEGACY:
-            fmt = "%sqi%dI" % (byteorder, len(self))
-            struct.pack_into(fmt, buf, 0, self.seed, len(self), *self.hashvalues)
+            if self.hashvalues.size and int(self.hashvalues.max()) > int(_max_hash):
+                raise ValueError("hash values out of range for scheme %r" % self.scheme)
+            header_fmt = "%sqi" % byteorder
+            struct.pack_into(header_fmt, view, 0, self.seed, num_perm)
+            offset = struct.calcsize("%sqi0I" % byteorder)
         else:
-            fmt = "%sqiB%d%s" % (byteorder, len(self), self._value_fmt())
-            struct.pack_into(fmt, buf, 0, self.seed, -len(self), _SCHEME_CODES[self.scheme], *self.hashvalues)
+            header_fmt = "%sqiB" % byteorder
+            struct.pack_into(header_fmt, view, 0, self.seed, -num_perm, _SCHEME_CODES[self.scheme])
+            # The 0-count value entry aligns the offset without consuming data
+            # (only relevant for the native byte order "@").
+            offset = struct.calcsize("%sqiB0%s" % (byteorder, self._value_fmt()))
+        header_size = struct.calcsize(header_fmt)
+        if offset > header_size:
+            view[header_size:offset] = b"\x00" * (offset - header_size)
+        target_dtype = np.dtype(_BYTEORDER_PREFIX[byteorder] + _SCHEME_VALUE_FMTS[self.scheme])
+        raw = np.ascontiguousarray(self.hashvalues, dtype=target_dtype)
+        end = offset + raw.nbytes
+        view[offset:end] = memoryview(raw).cast("B")
+
+    @classmethod
+    def _from_buffer(cls, buf, byteorder: str = "@") -> LeanMinHash:
+        view = memoryview(buf).cast("B")
+        fmt_seed_size = "%sqi" % byteorder
+        seed, num_perm = struct.unpack_from(fmt_seed_size, view, 0)
+        if num_perm >= 0:
+            scheme = _SCHEME_LEGACY
+            offset = struct.calcsize(fmt_seed_size)
+        else:
+            num_perm = -num_perm
+            (scheme_code,) = struct.unpack_from(byteorder + "B", view, struct.calcsize(fmt_seed_size))
+            if scheme_code not in _SCHEME_CODES_INV:
+                raise ValueError("Unknown permutation scheme code: %d" % scheme_code)
+            scheme = _SCHEME_CODES_INV[scheme_code]
+            # The 0-count value entry aligns the offset without consuming data
+            # (only relevant for the native byte order "@").
+            offset = struct.calcsize("%sqiB0%s" % (byteorder, _SCHEME_VALUE_FMTS[scheme]))
+        src_dtype = np.dtype(_BYTEORDER_PREFIX[byteorder] + _SCHEME_VALUE_FMTS[scheme])
+        # Read the values as one contiguous block instead of unpacking a Python
+        # tuple of scalars; _initialize_slots copies into a writable array.
+        hashvalues = np.frombuffer(view, dtype=src_dtype, count=num_perm, offset=offset)
+        lmh = object.__new__(cls)
+        lmh._initialize_slots(seed, hashvalues, scheme)
+        return lmh
 
     @classmethod
     def deserialize(cls, buf, byteorder="@") -> LeanMinHash:
@@ -290,58 +343,16 @@ class LeanMinHash(MinHash):
                 lean_minhash = LeanMinHash.deserialize(buf)
 
         """
-        fmt_seed_size = "%sqi" % byteorder
-        try:
-            seed, num_perm = struct.unpack_from(fmt_seed_size, buf, 0)
-        except TypeError:
-            buf = memoryview(buf)
-            seed, num_perm = struct.unpack_from(fmt_seed_size, buf, 0)
-        if num_perm >= 0:
-            scheme = _SCHEME_LEGACY
-            offset = struct.calcsize(fmt_seed_size)
-        else:
-            num_perm = -num_perm
-            (scheme_code,) = struct.unpack_from(byteorder + "B", buf, struct.calcsize(fmt_seed_size))
-            if scheme_code not in _SCHEME_CODES_INV:
-                raise ValueError("Unknown permutation scheme code: %d" % scheme_code)
-            scheme = _SCHEME_CODES_INV[scheme_code]
-            # The 0-count value entry aligns the offset without consuming data
-            # (only relevant for the native byte order "@").
-            offset = struct.calcsize("%sqiB0%s" % (byteorder, _SCHEME_VALUE_FMTS[scheme]))
-        fmt_hash = "%s%d%s" % (byteorder, num_perm, _SCHEME_VALUE_FMTS[scheme])
-        hashvalues = struct.unpack_from(fmt_hash, buf, offset)
-        lmh = object.__new__(LeanMinHash)
-        lmh._initialize_slots(seed, hashvalues, scheme)
-        return lmh
+        return cls._from_buffer(buf, byteorder)
 
     def __getstate__(self):
         buf = bytearray(self.bytesize())
-        if self.scheme == _SCHEME_LEGACY:
-            fmt = "qi%dI" % len(self)
-            struct.pack_into(fmt, buf, 0, self.seed, len(self), *self.hashvalues)
-        else:
-            fmt = "qiB%d%s" % (len(self), self._value_fmt())
-            struct.pack_into(fmt, buf, 0, self.seed, -len(self), _SCHEME_CODES[self.scheme], *self.hashvalues)
+        self.serialize(buf)
         return buf
 
     def __setstate__(self, buf):
-        try:
-            seed, num_perm = struct.unpack_from("qi", buf, 0)
-        except TypeError:
-            buf = memoryview(buf)
-            seed, num_perm = struct.unpack_from("qi", buf, 0)
-        if num_perm >= 0:
-            scheme = _SCHEME_LEGACY
-            offset = struct.calcsize("qi")
-        else:
-            num_perm = -num_perm
-            (scheme_code,) = struct.unpack_from("B", buf, struct.calcsize("qi"))
-            if scheme_code not in _SCHEME_CODES_INV:
-                raise ValueError("Unknown permutation scheme code: %d" % scheme_code)
-            scheme = _SCHEME_CODES_INV[scheme_code]
-            offset = struct.calcsize("qiB0%s" % _SCHEME_VALUE_FMTS[scheme])
-        hashvalues = struct.unpack_from("%d%s" % (num_perm, _SCHEME_VALUE_FMTS[scheme]), buf, offset)
-        self._initialize_slots(seed, hashvalues, scheme)
+        restored = self._from_buffer(buf, "@")
+        self._initialize_slots(restored.seed, restored.hashvalues, restored.scheme)
 
     def __hash__(self) -> int:
         return hash((self.scheme, self.seed, tuple(self.hashvalues)))
