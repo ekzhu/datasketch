@@ -501,6 +501,7 @@ class HNSW(MutableMapping):
         Args:
             key (Hashable): The key of the new point. If the key already exists in the
                 index, the point will be updated and the index will be repaired.
+                A key that was soft-removed moves to the end of the insertion order.
                 The key cannot be None, which the index uses to mark that it has
                 no entry point.
             new_point (np.ndarray): The new point to add to the index.
@@ -528,6 +529,10 @@ class HNSW(MutableMapping):
                 self._nodes[key].point = old_point
                 self._nodes[key].is_deleted = was_deleted
                 raise
+            if was_deleted:
+                # The key was added back, so it is now the newest one. Avoid
+                # move_to_end(), because clear() makes _nodes a plain dict.
+                self._nodes[key] = self._nodes.pop(key)
             return
         random_state = None
         # level is the level at which we insert the element.
@@ -635,6 +640,25 @@ class HNSW(MutableMapping):
                     layer[p] = pruned
                 saved_edges.setdefault((layer_idx, key), layer[key])
             self._repair_connections(key, new_point, ef)
+            # Link the new neighbors back to the moved point, as insert() does.
+            # Otherwise only its old neighbors can lead a search to it.
+            for layer_idx, layer in enumerate(self._graphs):
+                if key not in layer:
+                    break
+                layer_m = self._m if layer is not self._graphs[0] else self._m0
+                for neighbor_key, dist in layer[key].items():
+                    old_edges = layer[neighbor_key]
+                    candidates = [(d, p) for p, d in old_edges.items() if p != key] + [(dist, key)]
+                    updated_edges = {p: d for d, p in self._heuristic_prune(candidates, layer_m)}
+                    saved_edges.setdefault((layer_idx, neighbor_key), old_edges)
+                    layer[neighbor_key] = updated_edges
+                # The old and new neighbors have current distances by now. Any
+                # other node that points to the moved point needs a new one.
+                stale_keys = [p for p in layer.get_reverse_edges(key) if (layer_idx, p) not in saved_edges]
+                for p in stale_keys:
+                    dist = self._distance_func(new_point, self._nodes[p].point)
+                    saved_edges[(layer_idx, p)] = layer[p]
+                    layer[p] = {**layer[p], key: dist}
         except BaseException:
             self._nodes[key].point = old_point
             for (layer_idx, node_key), edges in saved_edges.items():
@@ -652,6 +676,10 @@ class HNSW(MutableMapping):
         entry_point_dist = self._distance_func(new_point, self._nodes[entry_point].point)
         entry_points = [(-entry_point_dist, entry_point)]
         for layer in reversed(self._graphs):
+            # A singleton layer has no links to repair during removal. Reassigning
+            # its empty adjacency would create a reverse-edge entry on rollback.
+            if key_to_delete is not None and len(layer) == 1:
+                continue
             if key not in layer:
                 # Greedy search for the closest neighbor from the highest layer down.
                 entry_point, entry_point_dist = self._search_ef1(
@@ -989,6 +1017,8 @@ class HNSW(MutableMapping):
         """
         if not self._nodes or key not in self._nodes:
             raise KeyError(key)
+        old_entry_point = self._entry_point
+        removed_layers = []
         if self._entry_point == key:
             # If the point is the entry point, we re-assign the entry point
             # to the next point in the highest layer besides the point to be
@@ -1002,7 +1032,7 @@ class HNSW(MutableMapping):
                 if new_entry_point is not None:
                     break
                 # As the layer is going to be empty after deletion, we remove it.
-                self._graphs.pop()
+                removed_layers.append(self._graphs.pop())
             if new_entry_point is None:
                 # If the point to be deleted is the only point in the index,
                 # we clear the index.
@@ -1013,9 +1043,8 @@ class HNSW(MutableMapping):
         if ef is None:
             ef = self._ef_construction
 
-        # Soft remove.
-        self._nodes[key].is_deleted = True
         if not hard:
+            self._nodes[key].is_deleted = True
             return
 
         # Hard remove.
@@ -1025,14 +1054,21 @@ class HNSW(MutableMapping):
             if key not in layer:
                 break
             keys_to_update.update(layer.get_reverse_edges(key))
-        # Re-assign edges for these points.
-        for key_to_update in keys_to_update:
-            self._repair_connections(
-                key_to_update,
-                self._nodes[key_to_update].point,
-                ef,
-                key_to_delete=key,
-            )
+        # Repairs see earlier repairs. Keep only the outgoing edges they can replace.
+        saved_edges = []
+        try:
+            for neighbor in keys_to_update:
+                for layer in self._graphs:
+                    if neighbor not in layer or len(layer) == 1:
+                        break
+                    saved_edges.append((layer, neighbor, layer[neighbor]))
+                self._repair_connections(neighbor, self._nodes[neighbor].point, ef, key_to_delete=key)
+        except BaseException:
+            for layer, neighbor, edges in saved_edges:
+                layer[neighbor] = edges
+            self._graphs.extend(reversed(removed_layers))
+            self._entry_point = old_entry_point
+            raise
         # Remove the point to be deleted from the graph.
         for layer in self._graphs:
             if key not in layer:

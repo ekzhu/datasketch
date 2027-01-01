@@ -4,17 +4,23 @@ Benchmarking the accuracy of b-bit MinHash against the full MinHash.
 For each true Jaccard similarity, two sets with exactly that similarity
 are sketched 100 times, each run using a different set of random hash
 functions (a different MinHash seed). The plot shows the sorted Jaccard
-estimates of all runs for the full MinHash and for 1-, 2- and 3-bit
-MinHash against the exact similarity, so the vertical span of each line
-is the spread of the estimator; the standard deviation of each estimator
-is printed in each panel.
+estimates of all runs for LeanMinHash and for 1-, 2- and 3-bit MinHash
+against the exact similarity, so the vertical span of each line is the
+spread of the estimator; the standard deviation of each estimator is
+printed in each panel. LeanMinHash keeps the full hash values, so its
+estimates are those of the MinHash it was made from.
+
+The legend shows two sizes of each sketch: the serialized bytes from
+`bytesize()` and the bytes of the `hashvalues` array in memory.
 """
+
 import logging
 
 import numpy as np
 
 from datasketch.minhash import MinHash
 from datasketch.b_bit_minhash import bBitMinHash
+from datasketch.lean_minhash import LeanMinHash
 
 # Produce some bytes
 int_bytes = lambda x: ("a-%d-%d" % (x, x)).encode("utf-8")
@@ -36,8 +42,17 @@ def exact_jaccard(a, b):
     return len(a & b) / len(a | b)
 
 
+def sketch_sizes(num_perm, bits):
+    """Serialized bytes and array bytes of LeanMinHash and each b-bit MinHash."""
+    m = MinHash(num_perm=num_perm)
+    sketches = {"lean": LeanMinHash(m)}
+    for b in bits:
+        sketches[b] = bBitMinHash(m, b)
+    return {key: (sketch.bytesize(), sketch.hashvalues.nbytes) for key, sketch in sketches.items()}
+
+
 def run(a, b_set, num_perm, num_runs, bits):
-    estimates = {"minhash": []}
+    estimates = {"lean": []}
     for b in bits:
         estimates[b] = []
     for seed in range(1, num_runs + 1):
@@ -45,7 +60,7 @@ def run(a, b_set, num_perm, num_runs, bits):
         m2 = MinHash(num_perm=num_perm, seed=seed)
         m1.update_batch(a)
         m2.update_batch(b_set)
-        estimates["minhash"].append(m1.jaccard(m2))
+        estimates["lean"].append(LeanMinHash(m1).jaccard(LeanMinHash(m2)))
         for b in bits:
             estimates[b].append(bBitMinHash(m1, b).jaccard(bBitMinHash(m2, b)))
     return estimates
@@ -66,6 +81,13 @@ def main():
     bits = [1, 2, 3]
     output = "b_bit_minhash_benchmark.png"
 
+    labels = {"lean": "LeanMinHash"}
+    for b in bits:
+        labels[b] = "%d-bit" % b
+    sizes = sketch_sizes(num_perm, bits)
+    for key, (serialized, array) in sizes.items():
+        logging.info("%s: %d bytes serialized, %d bytes in the array" % (labels[key], serialized, array))
+
     fig, axes = plt.subplots(1, len(jaccards), sharex=True, sharey=True, figsize=(15, 4.5))
     runs = range(1, num_runs + 1)
     for ax, jaccard in zip(axes, jaccards):
@@ -73,22 +95,20 @@ def main():
         exact = exact_jaccard(a, b_set)
         logging.info("> Running with exact Jaccard %.4g" % exact)
         estimates = run(a, b_set, num_perm, num_runs, bits)
-        series = [("MinHash", estimates["minhash"])]
-        series += [("%d-bit" % b, estimates[b]) for b in bits]
         # Sort each estimator's runs so the slope and vertical span of a line
         # show the spread of that estimator directly.
-        for label, values in series:
-            ax.plot(runs, sorted(values), label=label)
+        for key, values in estimates.items():
+            ax.plot(runs, sorted(values), label="%s: %d / %d" % (labels[key], *sizes[key]))
         ax.axhline(exact, color="black", linestyle="--", label="Exact")
         # Print the standard deviation of each estimator, in the corner
         # away from the curves.
         y0 = 0.29 if exact >= 0.6 else 0.96
         ax.text(0.03, y0, "std of estimates", transform=ax.transAxes, fontsize=9, va="top")
-        for i, (label, values) in enumerate(series):
+        for i, (key, values) in enumerate(estimates.items()):
             ax.text(
                 0.03,
                 y0 - 0.055 * (i + 1),
-                "%s: %.3f" % (label, np.std(values)),
+                "%s: %.3f" % (labels[key], np.std(values)),
                 transform=ax.transAxes,
                 fontsize=9,
                 color="C%d" % i,
@@ -99,7 +119,7 @@ def main():
         ax.set_ylim(0.0, 1.0)
         ax.grid()
     axes[0].set_ylabel("Jaccard")
-    axes[-1].legend(loc="lower right")
+    axes[-1].legend(loc="lower right", title="bytes: serialized / array")
 
     plt.tight_layout()
     fig.savefig(output)

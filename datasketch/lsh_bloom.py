@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import warnings
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
 from scipy.integrate import quad as integrate
 
+from datasketch.hashfunc import sha1_hash64
 from datasketch.minhash import MinHash, _check_scheme_consistency
 
 try:
@@ -17,7 +20,30 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-_mersenne_prime = np.uint64((1 << 61) - 1)
+FORMAT_FILENAME = "format.json"
+FORMAT_VERSION = 2
+
+
+def _check_save_dir_format(save_dir: str) -> None:
+    marker = os.path.join(save_dir, FORMAT_FILENAME)
+    has_filters = any(Path(save_dir).glob("band-*.bf"))
+    version = None
+    if os.path.exists(marker):
+        try:
+            with open(marker, encoding="utf-8") as f:
+                version = json.load(f).get("format_version")
+        except (OSError, ValueError, AttributeError):
+            version = None
+    if version == FORMAT_VERSION:
+        return
+    if has_filters or os.path.exists(marker):
+        found = "no format version" if version is None else f"format version {version}"
+        raise ValueError(
+            f"The Bloom filters in {save_dir!r} were saved with {found}, but this version of datasketch "
+            f"requires format version {FORMAT_VERSION}. Rebuild the index from scratch and save it again."
+        )
+    with open(marker, "w", encoding="utf-8") as f:
+        json.dump({"format_version": FORMAT_VERSION}, f)
 
 
 def _false_positive_probability(threshold, b, r):
@@ -94,13 +120,7 @@ if pybloomfilter is not None:
                 )
 
         def _band_hash(self, hashvalues) -> int:
-            # https://en.wikipedia.org/wiki/Universal_hashing#Hashing_vectors
-            # as the hashvalues are the result of a universal hashing function,
-            # their sum is also a universal hash function.
-            # Sum in uint64 regardless of the MinHash scheme's value width so
-            # the result is deterministic across numpy versions and schemes.
-            x = np.sum(np.asarray(hashvalues, dtype=np.uint64), dtype=np.uint64)
-            return int(x % _mersenne_prime)
+            return sha1_hash64(np.asarray(hashvalues, dtype="<u8").tobytes())
 
         def insert(self, hashvalues: list[int]) -> None:
             """Takes as input the indices for a single band and inserts them into the corresponding bit arrays.
@@ -292,6 +312,7 @@ class MinHashLSHBloom:
         # create a Bloom filter for each band in the signature matrix
         if save_dir is not None:
             os.makedirs(save_dir, exist_ok=True)
+            _check_save_dir_format(save_dir)
         self.hashtables = [
             BloomTable(
                 item_count=n,

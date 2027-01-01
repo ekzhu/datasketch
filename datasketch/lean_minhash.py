@@ -4,8 +4,6 @@ import struct
 from collections.abc import Iterable
 from typing import Optional
 
-import numpy as np
-
 from datasketch.minhash import (
     _SCHEME_AFFINE32,
     _SCHEME_AFFINE64,
@@ -244,8 +242,10 @@ class LeanMinHash(MinHash):
                 # assuming lean_minhashs is a list of LeanMinHash with the same size
                 size = lean_minhashs[0].bytesize()
                 buf = bytearray(size * len(lean_minhashs))
+                # Slicing a bytearray copies it, so write through a memoryview.
+                view = memoryview(buf)
                 for i, lean_minhash in enumerate(lean_minhashs):
-                    lean_minhash.serialize(buf[i * size :])
+                    lean_minhash.serialize(view[i * size :])
 
         .. _`buffer`: https://docs.python.org/3/c-api/buffer.html
         .. _`bytearray`: https://docs.python.org/3.6/library/functions.html#bytearray
@@ -358,7 +358,7 @@ class LeanMinHash(MinHash):
             raise ValueError(
                 "The unioning MinHash must have the same seed, number of permutation functions and scheme."
             )
-        hashvalues = np.minimum.reduce([m.hashvalues for m in lmhs])
+        hashvalues = cls._union_hashvalues(lmhs)
 
         lmh = object.__new__(LeanMinHash)
         lmh._initialize_slots(seed, hashvalues, scheme)
