@@ -17,6 +17,7 @@ from datasketch.storage import (
     _REDIS_STATUS_FIELDS,
     OrderedStorage,
     UnorderedStorage,
+    _copy_settings,
     _random_name,
 )
 
@@ -167,10 +168,6 @@ if pymongo is not None:
 
         async def delete_many_by_val(self, **kwargs):
             await self.execute_command(val=kwargs["val"], command="delete_by_val")
-
-    def _copy_settings(settings):
-        """Copy nested dicts. Other values, such as event listeners, are shared because some cannot be copied."""
-        return {key: _copy_settings(value) if isinstance(value, dict) else value for key, value in settings.items()}
 
     class AsyncMongoStorage:
         """Base class for asynchronous MongoDB-based storage containers.
@@ -407,7 +404,9 @@ if redis is not None and RedisStorage is not None:
 
     class AsyncRedisStorage(RedisStorage):
         def __init__(self, config, name=None):
-            self.config = config
+            # status(), empty_buffer(), and pickling read these settings, so later
+            # mutations by the caller must not reach them.
+            self.config = _copy_settings(config)
             self._buffer_size = _DEFAULT_BUFFER_SIZE
             redis_param = self._parse_config(self.config["redis"])
             self._redis = redis.Redis(**redis_param)

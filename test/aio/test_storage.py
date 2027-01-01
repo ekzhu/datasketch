@@ -145,6 +145,78 @@ async def test_async_redis_buffer_size_propagates_and_survives_pickle(monkeypatc
     "storage_cls_name",
     ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
 )
+async def test_async_redis_copies_config_and_isolates_caller_mutations(monkeypatch, storage_cls_name):
+    """Caller mutations to async Redis config dicts must not reach status(), empty_buffer(), pickle, or pool reuse."""
+    monkeypatch.delenv("DATASKETCH_UNSET_REDIS_HOST", raising=False)
+    created_redis_kwargs = []
+    created_buffer_tx = []
+
+    def fail_sync_redis(*args, **kwargs):
+        raise AssertionError("AsyncRedisStorage must not construct a synchronous Redis client or buffer")
+
+    def make_async_client(**kwargs):
+        created_redis_kwargs.append(kwargs)
+        client = MagicMock()
+        client.connection_pool = kwargs.get("connection_pool", object())
+        client.response_callbacks = {}
+        client.hlen = AsyncMock(return_value=4)
+        client.aclose = AsyncMock()
+        return client
+
+    def make_buffer(connection_pool, response_callbacks, transaction, buffer_size, shard_hint=None):
+        created_buffer_tx.append(transaction)
+        buf = MagicMock()
+        buf.buffer_size = buffer_size
+        buf.execute = AsyncMock(return_value=[])
+        return buf
+
+    monkeypatch.setattr(sync_storage.redis, "Redis", fail_sync_redis)
+    monkeypatch.setattr(sync_storage, "RedisBuffer", fail_sync_redis)
+    monkeypatch.setattr(aio_storage.redis, "Redis", make_async_client)
+    monkeypatch.setattr(aio_storage, "AsyncRedisBuffer", make_buffer)
+
+    storage_cls = getattr(aio_storage, storage_cls_name)
+    config = {
+        "type": "aioredis",
+        "redis": {"host": {"env": "DATASKETCH_UNSET_REDIS_HOST", "default": "redis-a"}, "port": 6379, "db": 1},
+        "redis_buffer": {"transaction": False},
+    }
+    storage = storage_cls(config, name=b"copy_test")
+
+    # Mutate every nested config dict after construction.
+    config["redis"]["host"]["default"] = "redis-mutated"
+    config["redis"]["db"] = 9
+    config["redis_buffer"]["transaction"] = True
+
+    assert await storage.status() == {"host": "redis-a", "port": 6379, "db": 1, "keyspace_size": 4}
+    await storage.empty_buffer()
+    restored = pickle.loads(pickle.dumps(storage))
+    assert await restored.status() == {"host": "redis-a", "port": 6379, "db": 1, "keyspace_size": 4}
+    assert created_redis_kwargs == [
+        {"host": "redis-a", "port": 6379, "db": 1},
+        {"host": "redis-a", "port": 6379, "db": 1},
+        {"host": "redis-a", "port": 6379, "db": 1},
+    ]
+    assert created_buffer_tx == [False, False, False]
+
+    # Shared connection_pool must stay shared across empty_buffer() even if caller mutates the dict.
+    pool = aio_storage.redis.ConnectionPool(host="localhost", port=6379)
+    pool_config = {"type": "aioredis", "redis": {"connection_pool": pool}}
+    try:
+        pooled = storage_cls(pool_config, name=b"pool_copy_test")
+        pool_config["redis"].pop("connection_pool")
+        await pooled.empty_buffer()
+        assert pooled._redis.connection_pool is pool
+        assert created_redis_kwargs[-1] == {"connection_pool": pool}
+    finally:
+        await pool.aclose()
+
+
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["AsyncRedisListStorage", "AsyncRedisSetStorage"],
+)
 async def test_empty_buffer_closes_previous_client(monkeypatch, storage_cls_name):
     """empty_buffer() must close the old Redis client before replacing it."""
     events, clients = _patch_redis(monkeypatch)

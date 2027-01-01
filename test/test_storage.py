@@ -187,6 +187,75 @@ def test_redis_pickle_preserves_buffer_size(monkeypatch, storage_cls_name):
     assert restored._buffer.buffer_size == 11
 
 
+@_requires_redis
+@pytest.mark.parametrize(
+    "storage_cls_name",
+    ["RedisListStorage", "RedisSetStorage"],
+)
+def test_redis_copies_config_and_isolates_caller_mutations(monkeypatch, storage_cls_name):
+    """Caller mutations to Redis config dicts must not reach status(), empty_buffer(), pickle, or pool ownership."""
+    monkeypatch.delenv("DATASKETCH_UNSET_REDIS_HOST", raising=False)
+    created_redis_kwargs = []
+    created_buffer_tx = []
+
+    def make_client(**kwargs):
+        created_redis_kwargs.append(kwargs)
+        client = MagicMock()
+        client.connection_pool = kwargs.get("connection_pool", object())
+        client.response_callbacks = {}
+        client.hlen = MagicMock(return_value=4)
+        return client
+
+    def make_buffer(connection_pool, response_callbacks, transaction, buffer_size, shard_hint=None):
+        created_buffer_tx.append(transaction)
+        buf = MagicMock()
+        buf.buffer_size = buffer_size
+        buf.execute = MagicMock(return_value=[])
+        return buf
+
+    monkeypatch.setattr(sync_storage.redis, "Redis", make_client)
+    monkeypatch.setattr(sync_storage, "RedisBuffer", make_buffer)
+
+    storage_cls = getattr(sync_storage, storage_cls_name)
+    config = {
+        "type": "redis",
+        "redis": {"host": {"env": "DATASKETCH_UNSET_REDIS_HOST", "default": "redis-a"}, "port": 6379, "db": 1},
+        "redis_buffer": {"transaction": False},
+    }
+    storage = storage_cls(config, name=b"copy_test")
+
+    # Mutate every nested config dict after construction.
+    config["redis"]["host"]["default"] = "redis-mutated"
+    config["redis"]["db"] = 9
+    config["redis_buffer"]["transaction"] = True
+
+    assert storage.status() == {"host": "redis-a", "port": 6379, "db": 1, "keyspace_size": 4}
+    storage.empty_buffer()
+    restored = pickle.loads(pickle.dumps(storage))
+    assert restored.status() == {"host": "redis-a", "port": 6379, "db": 1, "keyspace_size": 4}
+    assert created_redis_kwargs == [
+        {"host": "redis-a", "port": 6379, "db": 1},
+        {"host": "redis-a", "port": 6379, "db": 1},
+        {"host": "redis-a", "port": 6379, "db": 1},
+    ]
+    assert created_buffer_tx == [False, False, False]
+
+    # Shared connection_pool must stay shared and protected even if caller mutates the dict.
+    class _LegacyClient:
+        def __init__(self, pool):
+            self.connection_pool = pool
+            self.response_callbacks = {}
+
+    external_pool = MagicMock()
+    monkeypatch.setattr(sync_storage.redis, "Redis", lambda **kw: _LegacyClient(kw["connection_pool"]))
+    pool_config = {"type": "redis", "redis": {"connection_pool": external_pool}}
+    pooled = storage_cls(pool_config, name=b"pool_copy_test")
+    pool_config["redis"].pop("connection_pool")
+    pooled.empty_buffer()
+    assert pooled._redis.connection_pool is external_pool
+    assert external_pool.disconnect.call_count == 0
+
+
 @_requires_cassandra
 @pytest.mark.parametrize(
     "storage_cls_name",

@@ -56,6 +56,11 @@ except ImportError:
     c_concurrent = None
 
 
+def _copy_settings(settings):
+    """Copy nested dicts. Other values, such as connection pools or event listeners, are shared."""
+    return {key: _copy_settings(value) if isinstance(value, dict) else value for key, value in settings.items()}
+
+
 def _require_driver(tp: str) -> None:
     """Raise if the driver of an optional storage type could not be imported."""
     if {"redis": redis, "cassandra": cassandra, "mongo": pymongo}[tp] is None:
@@ -1014,10 +1019,6 @@ if pymongo is not None:
                 for key, val in batch:
                     _remove_list_val(self._collection, key, val)
 
-    def _copy_settings(settings):
-        """Copy nested dicts. Other values, such as event listeners, are shared because some cannot be copied."""
-        return {key: _copy_settings(value) if isinstance(value, dict) else value for key, value in settings.items()}
-
     class MongoStorage:
         """Base class for synchronous MongoDB-based storage containers.
 
@@ -1311,7 +1312,9 @@ if redis is not None:
         """
 
         def __init__(self, config, name=None):
-            self.config = config
+            # status(), empty_buffer(), and pickling read these settings, so later
+            # mutations by the caller must not reach them.
+            self.config = _copy_settings(config)
             self._buffer_size = _DEFAULT_BUFFER_SIZE
             redis_param = self._parse_config(self.config["redis"])
             self._redis = redis.Redis(**redis_param)
@@ -1385,8 +1388,8 @@ if redis is not None:
             state = self.__dict__.copy()
             # We cannot pickle the connection objects, they get recreated
             # upon unpickling
-            state.pop("_redis")
-            state.pop("_buffer")
+            state.pop("_redis", None)
+            state.pop("_buffer", None)
             return state
 
         def __setstate__(self, state):
