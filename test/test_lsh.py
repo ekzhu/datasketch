@@ -10,7 +10,7 @@ import numpy as np
 
 from datasketch.aio import AsyncMinHashLSH
 from datasketch.key_serialization import _RestrictedUnpickler, dumps_key, loads_key
-from datasketch.lsh import MinHashLSH, _false_positive_probability
+from datasketch.lsh import MinHashLSH, _false_negative_probability, _false_positive_probability, _optimal_param
 from datasketch.minhash import MinHash
 from datasketch.storage import ordered_storage, unordered_storage
 from datasketch.weighted_minhash import WeightedMinHashGenerator
@@ -192,6 +192,37 @@ class TestMinHashLSH(unittest.TestCase):
         for threshold, num_perm in [(0.0, 128), (0.1, 16)]:
             with self.subTest(threshold=threshold), self.assertRaisesRegex(ValueError, "cannot be reached"):
                 MinHashLSH(threshold=threshold, num_perm=num_perm, min_recall=0.95)
+
+    def test_optimal_param_matches_quadrature_reference(self):
+        def quad_reference(threshold, num_perm, fp_weight, fn_weight):
+            best_error = float("inf")
+            best = (0, 0)
+            for b in range(1, num_perm + 1):
+                for r in range(1, num_perm // b + 1):
+                    fp = _false_positive_probability(threshold, b, r) if threshold > 0.0 else 0.0
+                    fn = _false_negative_probability(threshold, b, r) if threshold < 1.0 else 0.0
+                    error = fp * fp_weight + fn * fn_weight
+                    if error < best_error:
+                        best_error = error
+                        best = (b, r)
+            return best
+
+        cases = [
+            (0.0, 16, (0.5, 0.5)),
+            (1.0, 16, (0.5, 0.5)),
+            (1e-10, 32, (0.5, 0.5)),
+            (1.0 - 1e-10, 32, (0.5, 0.5)),
+            (0.25, 32, (0.2, 0.8)),
+            (0.5, 64, (0.5, 0.5)),
+            (0.9, 128, (0.4, 0.6)),
+            (0.95, 128, (0.8, 0.2)),
+        ]
+        for threshold, num_perm, weights in cases:
+            with self.subTest(threshold=threshold, num_perm=num_perm, weights=weights):
+                self.assertEqual(
+                    _optimal_param(threshold, num_perm, weights[0], weights[1]),
+                    quad_reference(threshold, num_perm, weights[0], weights[1]),
+                )
 
     def test__H(self):
         """Check _H output consistent bytes length given

@@ -9,7 +9,9 @@ from contextlib import ExitStack
 from numbers import Integral
 from typing import Callable, List, Optional, Union
 
+import numpy as np
 from scipy.integrate import quad as integrate
+from scipy.special import roots_legendre
 
 from datasketch.minhash import _SCHEME_LEGACY, MinHash, _check_scheme_consistency
 from datasketch.storage import (
@@ -65,22 +67,79 @@ def _close_storages(storages):
                 stack.callback(close)
 
 
+_GL_ORDER = 32
+_GL_UNIT_CACHE: Optional[tuple[np.ndarray, np.ndarray]] = None
+_OPTIMAL_PARAM_CHUNK = 2048
+
+
+def _gl_unit_quadrature() -> tuple[np.ndarray, np.ndarray]:
+    """Return cached Gauss-Legendre nodes and weights mapped from [-1, 1] to [0, 1]."""
+    global _GL_UNIT_CACHE
+    if _GL_UNIT_CACHE is None:
+        nodes, weights = roots_legendre(_GL_ORDER)
+        _GL_UNIT_CACHE = (0.5 * (nodes + 1.0), 0.5 * weights)
+    return _GL_UNIT_CACHE
+
+
 def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_weight):
     """Compute the optimal `MinHashLSH` parameter that minimizes the weighted sum
     of probabilities of false positive and false negative.
     """
-    min_error = float("inf")
-    opt = (0, 0)
+    bs = []
+    rs = []
     for b in range(1, num_perm + 1):
-        max_r = int(num_perm / b)
-        for r in range(1, max_r + 1):
-            fp = _false_positive_probability(threshold, b, r)
-            fn = _false_negative_probability(threshold, b, r)
-            error = fp * false_positive_weight + fn * false_negative_weight
-            if error < min_error:
-                min_error = error
-                opt = (b, r)
-    return opt
+        max_r = num_perm // b
+        bs.append(np.full(max_r, b, dtype=np.float64))
+        rs.append(np.arange(1, max_r + 1, dtype=np.float64))
+    if not bs:
+        return (0, 0)
+    b_arr = np.concatenate(bs)
+    r_arr = np.concatenate(rs)
+
+    u, w = _gl_unit_quadrature()
+    has_fp = threshold > 0.0
+    has_fn = threshold < 1.0
+    s_fp = (threshold if has_fp else 1.0) * u
+    fn_span = 1.0 - threshold
+    s_fn = threshold + fn_span * u
+
+    n = len(b_arr)
+    fp = np.zeros(n, dtype=np.float64) if has_fp else np.empty(0, dtype=np.float64)
+    fn = np.zeros(n, dtype=np.float64) if has_fn else np.empty(0, dtype=np.float64)
+    errors = np.empty(n, dtype=np.float64)
+
+    for start in range(0, n, _OPTIMAL_PARAM_CHUNK):
+        end = min(start + _OPTIMAL_PARAM_CHUNK, n)
+        b_c = b_arr[start:end, None]
+        r_c = r_arr[start:end, None]
+        err_c = np.zeros(end - start, dtype=np.float64)
+        if has_fp:
+            with np.errstate(divide="ignore"):
+                fp_c = threshold * ((-np.expm1(b_c * np.log1p(-np.power(s_fp[None, :], r_c)))) @ w)
+            fp[start:end] = fp_c
+            err_c += fp_c * false_positive_weight
+        if has_fn:
+            with np.errstate(divide="ignore"):
+                fn_c = fn_span * (np.exp(b_c * np.log1p(-np.power(s_fn[None, :], r_c))) @ w)
+            fn[start:end] = fn_c
+            err_c += fn_c * false_negative_weight
+        errors[start:end] = err_c
+
+    best_idx = int(np.argmin(errors))
+    min_error = float(errors[best_idx])
+    tied = np.flatnonzero(errors <= min_error + 1e-12)
+    if num_perm > 512 or threshold < 1e-3 or threshold > 1.0 - 1e-3 or len(tied) > 1:
+        best_error = float("inf")
+        for idx in tied[:8]:
+            b_val = int(b_arr[idx])
+            r_val = int(r_arr[idx])
+            fp_val = _false_positive_probability(threshold, b_val, r_val) if has_fp else 0.0
+            fn_val = _false_negative_probability(threshold, b_val, r_val) if has_fn else 0.0
+            error = fp_val * false_positive_weight + fn_val * false_negative_weight
+            if error < best_error:
+                best_error = error
+                best_idx = int(idx)
+    return (int(b_arr[best_idx]), int(r_arr[best_idx]))
 
 
 def _reaches_recall(threshold, b, r, min_recall):

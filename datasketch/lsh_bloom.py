@@ -8,9 +8,11 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from scipy.integrate import quad as integrate
 
 from datasketch.hashfunc import sha1_hash64
+from datasketch.lsh import _false_negative_probability as _false_negative_probability
+from datasketch.lsh import _false_positive_probability as _false_positive_probability
+from datasketch.lsh import _optimal_param
 from datasketch.minhash import MinHash, _check_scheme_consistency
 
 try:
@@ -44,36 +46,6 @@ def _check_save_dir_format(save_dir: str) -> None:
         )
     with open(marker, "w", encoding="utf-8") as f:
         json.dump({"format_version": FORMAT_VERSION}, f)
-
-
-def _false_positive_probability(threshold, b, r):
-    _probability = lambda s: 1 - (1 - s ** float(r)) ** float(b)
-    a, _err = integrate(_probability, 0.0, threshold)
-    return a
-
-
-def _false_negative_probability(threshold, b, r):
-    _probability = lambda s: 1 - (1 - (1 - s ** float(r)) ** float(b))
-    a, _err = integrate(_probability, threshold, 1.0)
-    return a
-
-
-def _optimal_param(threshold, num_perm, false_positive_weight, false_negative_weight):
-    """Compute the optimal `MinHashLSH` parameter that minimizes the weighted sum
-    of probabilities of false positive and false negative.
-    """
-    min_error = float("inf")
-    opt = (0, 0)
-    for b in range(1, num_perm + 1):
-        max_r = int(num_perm / b)
-        for r in range(1, max_r + 1):
-            fp = _false_positive_probability(threshold, b, r)
-            fn = _false_negative_probability(threshold, b, r)
-            error = fp * false_positive_weight + fn * false_negative_weight
-            if error < min_error:
-                min_error = error
-                opt = (b, r)
-    return opt
 
 
 if pybloomfilter is not None:
