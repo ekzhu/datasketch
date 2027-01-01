@@ -81,6 +81,28 @@ similarity, see :ref:`minhash_lsh_ensemble`. Other optional tuning
 parameters are described in the :class:`datasketch.MinHashLSH` API
 documentation.
 
+Finding dissimilar sets
+-----------------------
+
+``MinHashLSH`` does not support searching for dissimilar sets directly:
+it only returns candidates likely to be *similar* to the query, so
+taking the complement of its results gives neither a complete nor a
+correct answer. To test whether a set has no similar match in the
+index, query it and verify the candidates with ``MinHash.jaccard()``;
+keep the set if no candidate reaches the threshold. Because LSH can
+miss similar sets (false negatives), a similar match may still exist.
+
+.. code:: python
+
+    def has_no_similar_match(lsh, sketches, query, threshold):
+        # sketches maps each key inserted into lsh to its MinHash.
+        return all(sketches[key].jaccard(query) < threshold
+                   for key in lsh.query(query))
+
+Finding the single *least* similar set needs a linear scan over all
+sketches, and in practice the answer is usually one of many sets tied
+at a similarity near zero.
+
 Benchmarks
 ----------
 
