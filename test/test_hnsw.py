@@ -28,6 +28,39 @@ def jaccard_distance(x, y):
     return 1.0 - float(len(np.intersect1d(x, y, assume_unique=False))) / float(len(np.union1d(x, y)))
 
 
+@pytest.mark.parametrize("cleared", [False, True])
+@pytest.mark.parametrize("hard", [False, True])
+def test_key_added_back_after_remove_is_newest(hard, cleared):
+    index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1)
+    if cleared:
+        index.insert("z", np.zeros(2))
+        index.clear()
+    for i, key in enumerate("abc"):
+        index.insert(key, np.full(2, float(i)))
+
+    index.insert("b", np.ones(2))
+    assert list(index) == ["a", "b", "c"]
+
+    index.remove("a", hard=hard)
+    index.insert("a", np.full(2, 3.0))
+
+    assert list(index) == ["b", "c", "a"]
+    assert index.copy().popitem()[0] == "a"
+    assert index.popitem(last=False)[0] == "b"
+
+
+def test_failed_insert_of_removed_key_keeps_order():
+    index = HNSW(lambda a, b: float(np.linalg.norm(a - b)), seed=1)
+    for i, key in enumerate("abc"):
+        index.insert(key, np.full(2, float(i)))
+    index.remove("a")
+
+    with pytest.raises(ValueError):
+        index.insert("a", np.zeros(3))
+
+    assert list(index._nodes) == ["a", "b", "c"]
+
+
 @pytest.mark.parametrize("k", [50, 100])
 def test_query_returns_k_neighbors_above_ef_construction(k):
     points = np.random.RandomState(0).rand(100, 2)
