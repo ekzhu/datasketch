@@ -6,7 +6,7 @@ import weakref
 import numpy as np
 import pytest
 
-from datasketch.hnsw import HNSW
+from datasketch.hnsw import HNSW, _LayerWithReversedEdges
 from datasketch.minhash import MinHash
 
 
@@ -378,6 +378,91 @@ def test_init_converts_narrow_numpy_int_m_without_overflow(reversed_edges):
     results = index.query(np.ones(2), k=2)
     assert results[0][0] == "b"
     assert {key for key, _ in results} == {"a", "b"}
+
+
+def test_layer_with_reversed_edges_initializes_initial_key():
+    layer = _LayerWithReversedEdges("a")
+    assert "a" in layer
+    assert layer.get_reverse_edges("a") == set()
+    assert layer.get_reverse_edges("missing") == set()
+    assert layer.copy() == layer
+
+    layer["b"] = {"a": 1.0}
+    assert layer.get_reverse_edges("a") == {"b"}
+    assert layer.get_reverse_edges("b") == set()
+    del layer["a"]
+    assert layer.get_reverse_edges("a") == {"b"}
+    del layer["b"]
+    assert layer.get_reverse_edges("a") == set()
+
+
+@pytest.mark.parametrize("ef_construction", [0, -1, -10, False, True, 1.5, float("nan"), float("inf"), "10"])
+def test_init_rejects_invalid_ef_construction(ef_construction):
+    with pytest.raises(ValueError, match="ef_construction"):
+        HNSW(l2_distance, ef_construction=ef_construction)
+
+
+def test_init_converts_narrow_numpy_int_ef_construction_without_overflow():
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        index = HNSW(l2_distance, ef_construction=np.uint8(255), seed=7)
+    assert caught == []
+    assert type(index._ef_construction) is int
+    assert index._ef_construction == 255
+    for i in range(5):
+        index.insert(i, np.array([float(i)]))
+    # Hard removal calls _repair_connections(..., ef + 1); uint8(255) + 1 would overflow to 0.
+    index.remove(2, hard=True)
+    assert 2 not in index
+    assert len(index.query(np.array([2.0]), k=4)) == 4
+
+
+@pytest.mark.parametrize("level", [False, True, 0.5, 1.5, float("nan"), float("inf"), "1"])
+def test_insert_rejects_non_integer_level(level):
+    index = HNSW(l2_distance, seed=1)
+    index.insert("a", np.zeros(2), level=0)
+    with pytest.raises(ValueError, match="level"):
+        index.insert("b", np.ones(2), level=level)
+    assert list(index) == ["a"]
+
+
+@pytest.mark.parametrize("ef", [0, -1, False, True, 1.5, float("nan"), float("inf"), "10"])
+def test_ef_validation_across_insert_query_remove_clean(ef):
+    index = HNSW(l2_distance, seed=1)
+    index.insert("a", np.array([0.0]), level=0)
+    index.insert("b", np.array([1.0]), level=0)
+    with pytest.raises(ValueError, match="ef"):
+        index.insert("c", np.array([2.0]), ef=ef)
+    assert "c" not in index
+    with pytest.raises(ValueError, match="ef"):
+        index.insert("a", np.array([0.5]), ef=ef)
+    assert np.array_equal(index["a"], np.array([0.0]))
+    with pytest.raises(ValueError, match="ef"):
+        index.query(np.array([0.0]), k=1, ef=ef)
+    with pytest.raises(ValueError, match="ef"):
+        index.remove("b", hard=True, ef=ef)
+    assert "b" in index
+    index.remove("b", hard=False)
+    with pytest.raises(ValueError, match="ef"):
+        index.clean(ef=ef)
+
+
+@pytest.mark.parametrize("k", [-1, -5, False, True, 0.5, 1.5, float("nan"), float("inf"), "2"])
+def test_query_rejects_invalid_k(k):
+    index = HNSW(l2_distance, seed=1)
+    index.insert("a", np.array([0.0]), level=0)
+    with pytest.raises(ValueError, match="k"):
+        index.query(np.array([0.0]), k=k)
+
+
+def test_query_k_zero_returns_empty_list():
+    index = HNSW(l2_distance, seed=1)
+    with pytest.raises(ValueError, match="Entry point"):
+        index.query(np.array([0.0]), k=0)
+    index.insert("a", np.array([0.0]), level=0)
+    index.insert("b", np.array([1.0]), level=0)
+    assert index.query(np.array([0.0]), k=0) == []
+    assert index.query(np.array([0.0]), k=np.int64(1)) == [("a", 0.0)]
 
 
 class TestHNSW(unittest.TestCase):
