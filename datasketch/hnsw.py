@@ -20,6 +20,16 @@ _MISSING = object()
 _T = TypeVar("_T")
 
 
+def _validate_int(value: Any, name: str, min_value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < min_value:
+        if min_value == 0:
+            raise ValueError(f"{name} must be a non-negative integer.")
+        if min_value == 1:
+            raise ValueError(f"{name} must be a positive integer.")
+        raise ValueError(f"{name} must be an integer greater than {min_value - 1}.")
+    return int(value)
+
+
 class _Layer:
     """A graph layer in the HNSW index. This is a dictionary-like object
     that maps a key to a dictionary of neighbors.
@@ -84,13 +94,14 @@ class _LayerWithReversedEdges(_Layer):
         # where j is a neighbor of key and dist is distance.
         self._graph: dict[Hashable, dict[Hashable, float]] = {key: {}}
         # self._reverse_edges[key] contains a set of neighbors of key.
-        self._reverse_edges: dict[Hashable, set] = {}
+        self._reverse_edges: dict[Hashable, set] = {key: set()}
 
     def __setitem__(self, key: Hashable, value: dict[Hashable, float]) -> None:
         old_neighbors = self._graph.get(key, {})
         self._graph[key] = value
         for neighbor in old_neighbors:
-            self._reverse_edges[neighbor].discard(key)
+            if neighbor in self._reverse_edges:
+                self._reverse_edges[neighbor].discard(key)
         for neighbor in value:
             self._reverse_edges.setdefault(neighbor, set()).add(key)
         if key not in self._reverse_edges:
@@ -100,8 +111,10 @@ class _LayerWithReversedEdges(_Layer):
         old_neighbors = self._graph.get(key, {})
         del self._graph[key]
         for neighbor in old_neighbors:
-            self._reverse_edges[neighbor].discard(key)
-        self._reverse_edges.pop(key, None)
+            if neighbor in self._reverse_edges:
+                self._reverse_edges[neighbor].discard(key)
+        if key in self._reverse_edges and not self._reverse_edges[key]:
+            del self._reverse_edges[key]
 
     def __eq__(self, __value: object) -> bool:
         if not isinstance(__value, _LayerWithReversedEdges):
@@ -122,7 +135,7 @@ class _LayerWithReversedEdges(_Layer):
         return new_layer
 
     def get_reverse_edges(self, key: Hashable) -> set[Hashable]:
-        return self._reverse_edges[key]
+        return self._reverse_edges.get(key, set())
 
 
 class _Node:
@@ -176,8 +189,9 @@ class HNSW(MutableMapping):
             usage and slows down :meth:`insert`.
 
     Raises:
-        ValueError: If ``m`` is not an integer greater than 1, or if ``m0`` is
-            provided and is not a positive integer.
+        ValueError: If ``m`` is not an integer greater than 1, if ``ef_construction``
+            is not a positive integer, or if ``m0`` is provided and is not a
+            positive integer.
 
     Examples:
         Create an HNSW index with Euclidean distance and insert 1000 random
@@ -229,12 +243,9 @@ class HNSW(MutableMapping):
         seed: Optional[int] = None,
         reversed_edges: bool = False,
     ) -> None:
-        if isinstance(m, bool) or not isinstance(m, Integral) or m <= 1:
-            raise ValueError("m must be an integer greater than 1.")
-        if m0 is not None and (isinstance(m0, bool) or not isinstance(m0, Integral) or m0 <= 0):
-            raise ValueError("m0 must be a positive integer.")
-        m = int(m)
-        m0 = 2 * m if m0 is None else int(m0)
+        m = _validate_int(m, "m", 2)
+        m0 = 2 * m if m0 is None else _validate_int(m0, "m0", 1)
+        ef_construction = _validate_int(ef_construction, "ef_construction", 1)
         self._nodes: OrderedDict[Hashable, _Node] = OrderedDict()
         self._distance_func = distance_func
         self._m = m
@@ -514,10 +525,13 @@ class HNSW(MutableMapping):
         """
         if key is None:
             raise ValueError("The key cannot be None.")
-        if level is not None and level < 0:
-            raise ValueError("The level cannot be negative.")
-        if ef is None:
-            ef = self._ef_construction
+        if level is not None:
+            if isinstance(level, bool) or not isinstance(level, Integral):
+                raise ValueError("level must be a non-negative integer.")
+            if level < 0:
+                raise ValueError("The level cannot be negative.")
+            level = int(level)
+        ef = self._ef_construction if ef is None else _validate_int(ef, "ef", 1)
         if key in self._nodes:
             was_deleted = self._nodes[key].is_deleted
             old_point = self._nodes[key].point
@@ -730,13 +744,21 @@ class HNSW(MutableMapping):
                 nearest neighbors of the query point.
 
         Raises:
-            ValueError: If the entry point is not found.
+            ValueError: If ``k`` is provided and is not a non-negative integer,
+                if ``ef`` is provided and is not a positive integer, or if the
+                entry point is not found.
 
         """
-        if ef is None:
+        if k is not None:
+            k = _validate_int(k, "k", 0)
+        if ef is not None:
+            ef = _validate_int(ef, "ef", 1)
+        else:
             ef = self._ef_construction if k is None else max(self._ef_construction, k)
         if self._entry_point is None:
             raise ValueError("Entry point not found.")
+        if k == 0:
+            return []
         entry_point_dist = self._distance_func(query_point, self._nodes[self._entry_point].point)
         entry_point = self._entry_point
         # Search for the closest neighbor from the highest level to the 2nd
@@ -1015,6 +1037,8 @@ class HNSW(MutableMapping):
         .. _hnswlib issue #4: https://github.com/nmslib/hnswlib/issues/4
 
         """
+        if ef is not None:
+            ef = _validate_int(ef, "ef", 1)
         if not self._nodes or key not in self._nodes:
             raise KeyError(key)
         old_entry_point = self._entry_point
@@ -1085,6 +1109,8 @@ class HNSW(MutableMapping):
                 re-assignment. If None, use the construction ef.
 
         """
+        if ef is not None:
+            ef = _validate_int(ef, "ef", 1)
         keys_to_remove = list(key for key in self._nodes if self._nodes[key].is_deleted)
         for key in keys_to_remove:
             self.remove(key, ef=ef, hard=True)
