@@ -381,6 +381,14 @@ class MinHash:
         # Copy, so that changing the permutations of one MinHash does not change another.
         return permutations.copy(order="K")
 
+    def _validate_integer_value(self, value, what: str, max_hash: int) -> int:
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+            raise ValueError("%s must be integers for scheme %r" % (what, self.scheme))
+        int_value = int(value)
+        if int_value < 0 or int_value > max_hash:
+            raise ValueError("%s out of range for scheme %r" % (what, self.scheme))
+        return int_value
+
     def _to_scheme_array(self, values, what: str) -> np.ndarray:
         """Convert values to an array of the scheme's dtype without loss.
 
@@ -388,24 +396,48 @@ class MinHash:
         inference would pick float64 when values above 2^63 are mixed with
         smaller ones, silently rounding 64-bit hash values.
         """
+        dtype = _SCHEME_DTYPES[self.scheme]
+        max_hash = int(_SCHEME_MAX_HASHES[self.scheme])
         if isinstance(values, np.ndarray):
-            if (
-                values.dtype.kind in "iu"
-                and values.size
-                and (int(values.max()) > int(_SCHEME_MAX_HASHES[self.scheme]) or int(values.min()) < 0)
-            ):
-                raise ValueError("%s out of range for scheme %r" % (what, self.scheme))
-            return values.astype(_SCHEME_DTYPES[self.scheme])
-        try:
-            return np.array(values, dtype=_SCHEME_DTYPES[self.scheme])
-        except OverflowError as err:
-            raise ValueError("%s out of range for scheme %r: %s" % (what, self.scheme, err)) from err
+            if values.dtype.kind in "iu":
+                if values.size and (int(values.max()) > max_hash or int(values.min()) < 0):
+                    raise ValueError("%s out of range for scheme %r" % (what, self.scheme))
+                return values.astype(dtype)
+            if values.dtype.kind == "O":
+                items = [
+                    self._to_scheme_array(v, what)
+                    if isinstance(v, (np.ndarray, list, tuple))
+                    else self._validate_integer_value(v, what, max_hash)
+                    for v in values.flat
+                ]
+                return np.array(items, dtype=dtype)
+            raise ValueError("%s must be integers for scheme %r" % (what, self.scheme))
+        if isinstance(values, (list, tuple)):
+            if not values:
+                return np.empty(0, dtype=dtype)
+            if set(map(type, values)) == {int}:
+                if min(values) < 0 or max(values) > max_hash:
+                    raise ValueError("%s out of range for scheme %r" % (what, self.scheme))
+                return np.array(values, dtype=dtype)
+            items = [
+                self._to_scheme_array(v, what)
+                if isinstance(v, (np.ndarray, list, tuple))
+                else self._validate_integer_value(v, what, max_hash)
+                for v in values
+            ]
+            return np.array(items, dtype=dtype)
+        if isinstance(values, range):
+            if not values:
+                return np.empty(0, dtype=dtype)
+            if values.step > 0 and values.start >= 0 and values.stop - 1 <= max_hash:
+                return np.array(values, dtype=dtype)
+        return np.array(
+            [self._validate_integer_value(v, what, max_hash) for v in values],
+            dtype=dtype,
+        )
 
     def _parse_hashvalues(self, hashvalues) -> np.ndarray:
-        if self.scheme == _SCHEME_LEGACY:
-            parsed = np.array(hashvalues, dtype=np.uint64)
-        else:
-            parsed = self._to_scheme_array(hashvalues, "hash values")
+        parsed = self._to_scheme_array(hashvalues, "hash values")
         if parsed.ndim != 1:
             raise ValueError("hashvalues must be a 1-dimensional array")
         return parsed
@@ -427,6 +459,8 @@ class MinHash:
         else:
             a = self._to_scheme_array(permutations[0], "permutation parameters")
             b = self._to_scheme_array(permutations[1], "permutation parameters")
+            if a.ndim != 1 or b.ndim != 1:
+                raise ValueError("permutation parameters must be 1-dimensional arrays")
             parsed = np.array([a, b])
         if np.any(parsed[0] & dtype(1) == 0):
             raise ValueError("all `a` permutation parameters must be odd for scheme %r" % self.scheme)
@@ -437,13 +471,15 @@ class MinHash:
         with a helpful error if a value does not fit the scheme width.
         """
         try:
-            return np.array(hvs, dtype=_SCHEME_DTYPES[self.scheme])
-        except OverflowError as err:
-            raise ValueError(
-                "hashfunc returned a value out of range for scheme %r: %s. "
-                "Use a hash function matching the scheme width, or scheme='affine64' "
-                "for 64-bit hash values." % (self.scheme, err)
-            ) from err
+            return self._to_scheme_array(hvs, "hashfunc output")
+        except ValueError as err:
+            if "out of range" in str(err):
+                raise ValueError(
+                    "hashfunc returned a value out of range for scheme %r: %s. "
+                    "Use a hash function matching the scheme width, or scheme='affine64' "
+                    "for 64-bit hash values." % (self.scheme, err)
+                ) from err
+            raise ValueError("hashfunc must return integers for scheme %r" % self.scheme) from err
 
     def update(self, b) -> None:
         """Update this MinHash with a new value.

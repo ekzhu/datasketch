@@ -246,6 +246,105 @@ class TestSchemeBasics(unittest.TestCase):
         m = MinHash(seed=1, scheme="affine64", hashvalues=values, permutations=([1, 3], [0, 1]))
         self.assertEqual(m.hashvalues.tolist(), values)
 
+    def test_numpy_scalar_and_mixed_hashfunc_out_of_range_rejected(self):
+        cases = [
+            ("affine32", ([np.uint64(1 << 40)], [np.int64(-1)])),
+            ("affine64", ([np.int64(-1)],)),
+        ]
+        for scheme, single_outputs in cases:
+            for bad_output in single_outputs:
+                m = MinHash(num_perm=4, seed=1, scheme=scheme, hashfunc=lambda _b, v=bad_output[0]: v)
+                with (
+                    self.subTest(case="update", scheme=scheme, bad_output=bad_output),
+                    self.assertRaisesRegex(ValueError, "hashfunc|out of range"),
+                ):
+                    m.update(b"x")
+                m2 = MinHash(num_perm=4, seed=1, scheme=scheme, hashfunc=lambda _b, v=bad_output[0]: v)
+                with (
+                    self.subTest(case="update_batch", scheme=scheme, bad_output=bad_output),
+                    self.assertRaisesRegex(ValueError, "hashfunc|out of range"),
+                ):
+                    m2.update_batch([b"x"])
+
+        mixed_batches = [
+            ("affine32", [1, np.uint64(1 << 40)]),
+            ("affine32", [1, np.int64(-1)]),
+            ("affine64", [1, np.int64(-1)]),
+        ]
+        for scheme, bad_batch in mixed_batches:
+            it = iter(bad_batch)
+            m = MinHash(num_perm=4, seed=1, scheme=scheme, hashfunc=lambda _b, it=it: next(it))
+            with (
+                self.subTest(case="update_batch_mixed", scheme=scheme, bad_batch=bad_batch),
+                self.assertRaisesRegex(ValueError, "hashfunc|out of range"),
+            ):
+                m.update_batch([b"x"] * len(bad_batch))
+
+    def test_non_integer_hashfunc_outputs_rejected(self):
+        for scheme in AFFINE_SCHEMES:
+            for bad_value in (1.5, float("nan"), float("inf"), -1.0, True, np.float64(2.0), np.bool_(False)):
+                m = MinHash(num_perm=4, seed=1, scheme=scheme, hashfunc=lambda _b, v=bad_value: v)
+                with (
+                    self.subTest(case="update", scheme=scheme, bad_value=bad_value),
+                    self.assertRaisesRegex(ValueError, "hashfunc"),
+                ):
+                    m.update(b"x")
+                m2 = MinHash(num_perm=4, seed=1, scheme=scheme, hashfunc=lambda _b, v=bad_value: v)
+                with (
+                    self.subTest(case="update_batch", scheme=scheme, bad_value=bad_value),
+                    self.assertRaisesRegex(ValueError, "hashfunc"),
+                ):
+                    m2.update_batch([b"x"])
+
+    def test_float_and_out_of_range_hashvalues_rejected_across_all_schemes(self):
+        for scheme in ALL_SCHEMES:
+            bad_inputs = [
+                np.array([-1.0, 2.0]),
+                np.array([float("nan"), 1.0]),
+                np.array([float("inf"), 1.0]),
+                np.array([1.5, 2.5]),
+                np.array([True, False]),
+                [-1.0, 2.0],
+                [1.5, 2.5],
+                [True, False],
+                np.array([-1, 1], dtype=np.int64),
+            ]
+            if scheme != "affine64":
+                bad_inputs.extend(
+                    [
+                        np.array([1 << 40, 1], dtype=np.uint64),
+                        [1 << 40, 1],
+                        [1, np.uint64((1 << 64) - 1)],
+                    ]
+                )
+            for bad_hv in bad_inputs:
+                with self.subTest(target="MinHash", scheme=scheme, bad_hv=bad_hv), self.assertRaises(ValueError):
+                    MinHash(seed=1, scheme=scheme, hashvalues=bad_hv)
+                if not isinstance(bad_hv, np.ndarray) or bad_hv.dtype.kind not in ("f", "b"):
+                    with (
+                        self.subTest(target="LeanMinHash", scheme=scheme, bad_hv=bad_hv),
+                        self.assertRaises(ValueError),
+                    ):
+                        LeanMinHash(seed=1, scheme=scheme, hashvalues=bad_hv)
+
+        # Mixed Python int and np.uint64 near 2^64 must convert without float64 rounding.
+        expected = [1, (1 << 64) - 1]
+        for raw in ([1, np.uint64((1 << 64) - 1)], np.array([1, (1 << 64) - 1], dtype=object)):
+            m = MinHash(seed=1, scheme="affine64", hashvalues=raw)
+            self.assertEqual(m.hashvalues.tolist(), expected)
+
+    def test_permutations_reject_negative_overflow_float_and_2d_inputs(self):
+        for scheme in AFFINE_SCHEMES:
+            for bad_perms in (
+                (np.array([1, 3], dtype=np.int64), np.array([-1, 0], dtype=np.int64)),
+                (np.array([1, 3], dtype=np.uint32), np.array([-1, 0], dtype=np.int64)),
+                (np.array([1.0, 3.5]), np.array([0, 1])),
+                ([1, 3], [0.5, 1]),
+                ([[1, 3]], [0, 1]),
+            ):
+                with self.subTest(scheme=scheme, bad_perms=bad_perms), self.assertRaises(ValueError):
+                    MinHash(num_perm=2, seed=1, scheme=scheme, permutations=bad_perms)
+
 
 class TestExplicitSchemeRequirement(unittest.TestCase):
     """Constructing from raw hash values or permutations requires an explicit
