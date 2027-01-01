@@ -177,23 +177,31 @@ class WeightedMinHashGenerator:
             return self._minhash_sparse(v)
         if not isinstance(v, collections.abc.Sized):
             raise TypeError("Input vector must be sized")
-        v = np.asarray(v)
-        if v.ndim != 1:
+        dense: np.ndarray = np.asarray(v)
+        if dense.ndim != 1:
             raise ValueError("Input must be a one-dimensional dense vector")
-        if len(v) != self.dim:
+        if len(dense) != self.dim:
             raise ValueError("Input dimension mismatch, expecting %d" % self.dim)
-        if _narrows_to_float32(v):
-            _validate_nonnegative_weights(v)
-        v = v.astype(np.float32)
-        _validate_nonnegative_weights(v)
-        vzeros = v == 0
-        if vzeros.all():
+        if _narrows_to_float32(dense):
+            _validate_nonnegative_weights(dense)
+        dense = dense.astype(np.float32)
+        _validate_nonnegative_weights(dense)
+        if dense.size == 0:
             raise ValueError("Input is all zeros")
-        # The log weight of a zero is -inf, which makes its ln_a +inf. It is
-        # never the minimum, because at least one weight is not zero.
-        with np.errstate(divide="ignore"):
-            vlog = np.log(v)
-        return self._hash_from_log(vlog)
+        if dense.min() == 0:
+            nz = np.flatnonzero(dense)
+            if nz.size == 0:
+                raise ValueError("Input is all zeros")
+            if nz.size * 4 < self.dim * 3:
+                # Skip zero entries when the dense vector is sparse enough that
+                # gathering fewer columns beats full-width dense arithmetic.
+                return self._hash_from_log(np.log(dense[nz]), nz)
+            # The log weight of a zero is -inf, which makes its ln_a +inf. It is
+            # never the minimum, because at least one weight is not zero.
+            with np.errstate(divide="ignore"):
+                vlog = np.log(dense)
+            return self._hash_from_log(vlog)
+        return self._hash_from_log(np.log(dense))
 
     def _minhash_sparse(self, v) -> WeightedMinHash:
         if v.shape not in ((self.dim,), (1, self.dim), (self.dim, 1)):
@@ -225,22 +233,52 @@ class WeightedMinHashGenerator:
         vlog: np.ndarray,
         cidx: Optional[np.ndarray] = None,
     ) -> WeightedMinHash:
-        hashvalues = np.empty((self.sample_size, 2), dtype=int)
+        n_samples = int(self.sample_size)
+        ncols = len(vlog)
+        hashvalues = np.empty((n_samples, 2), dtype=int)
         # Many samples of a short vector fit in one block. A long vector gets
-        # one sample per block, so the temporary arrays stay small.
-        block_size = max(1, _BLOCK_VALUES // len(vlog))
-        # Sparse column selection makes a copy, so gather only this block's samples.
-        columns = slice(None) if cidx is None else cidx
-        for start in range(0, self.sample_size, block_size):
-            block = slice(start, start + block_size)
-            rs = self.rs[block, columns]
-            betas = self.betas[block, columns]
-            t = np.floor(vlog / rs + betas)
-            ln_y = (t - betas) * rs
-            ln_a = self.ln_cs[block, columns] - ln_y - rs
-            k = np.argmin(ln_a, axis=1)
+        # one sample per block, so the reusable scratch buffers stay in cache.
+        block_size = max(1, _BLOCK_VALUES // ncols)
+        max_rows = min(block_size, n_samples)
+        buf1 = np.empty((max_rows, ncols), dtype=np.float32)
+        buf2 = np.empty((max_rows, ncols), dtype=np.float32)
+        row_offsets = np.arange(max_rows, dtype=np.intp) * ncols
+        if cidx is not None:
+            rs_buf = np.empty((max_rows, ncols), dtype=np.float32)
+            betas_buf = np.empty((max_rows, ncols), dtype=np.float32)
+
+        for start in range(0, n_samples, block_size):
+            stop = start + block_size
+            rows = min(block_size, n_samples - start)
+            block = slice(start, stop)
+            b1 = buf1[:rows]
+            b2 = buf2[:rows]
+            if cidx is None:
+                rs = self.rs[block]
+                betas = self.betas[block]
+                np.divide(vlog[None, :], rs, out=b1)
+                np.add(b1, betas, out=b1)
+                np.floor(b1, out=b1)
+                np.subtract(b1, betas, out=b2)
+                np.multiply(b2, rs, out=b2)
+                np.subtract(self.ln_cs[block], b2, out=b2)
+                np.subtract(b2, rs, out=b2)
+            else:
+                rs_b = rs_buf[:rows]
+                betas_b = betas_buf[:rows]
+                np.take(self.rs[block], cidx, axis=1, out=rs_b)
+                np.take(self.betas[block], cidx, axis=1, out=betas_b)
+                np.divide(vlog[None, :], rs_b, out=b1)
+                np.add(b1, betas_b, out=b1)
+                np.floor(b1, out=b1)
+                np.subtract(b1, betas_b, out=b2)
+                np.multiply(b2, rs_b, out=b2)
+                np.take(self.ln_cs[block], cidx, axis=1, out=betas_b)
+                np.subtract(betas_b, b2, out=b2)
+                np.subtract(b2, rs_b, out=b2)
+            k = np.argmin(b2, axis=1)
             hashvalues[block, 0] = k if cidx is None else cidx[k]
-            hashvalues[block, 1] = t[np.arange(len(k)), k]
+            hashvalues[block, 1] = b1.ravel()[row_offsets[:rows] + k]
         return WeightedMinHash(self.seed, hashvalues)
 
     def minhash_many(
@@ -314,7 +352,10 @@ class WeightedMinHashGenerator:
             return result
         _validate_nonnegative_weights(X.data)
 
-        max_batch_nnz = max(1, _BATCH_VALUES // int(self.sample_size))
+        n_samples = int(self.sample_size)
+        transposed: Optional[tuple[np.ndarray, np.ndarray, np.ndarray]] = None
+
+        max_batch_nnz = max(1, _BATCH_VALUES // n_samples)
         begin = 0
         while begin < X.shape[0]:
             max_indptr = int(X.indptr[begin]) + max_batch_nnz
@@ -325,35 +366,108 @@ class WeightedMinHashGenerator:
                 begin += 1
                 continue
             end = int(np.searchsorted(X.indptr, max_indptr, side="right")) - 1
-            result[begin:end] = self._minhash_rows(X, begin, end)
+            if X.indptr[begin] == X.indptr[end]:
+                result[begin:end] = [None] * (end - begin)
+            else:
+                if transposed is None:
+                    # Transpose once per call only when batch hashing runs, so
+                    # batch column gathers read contiguous rows of length sample_size.
+                    transposed = (
+                        np.ascontiguousarray(self.rs.T),
+                        np.ascontiguousarray(self.betas.T),
+                        np.ascontiguousarray(self.ln_cs.T),
+                    )
+                result[begin:end] = self._minhash_rows(X, begin, end, *transposed)
             begin = end
         return result
 
-    def _minhash_rows(self, X, begin: int, end: int) -> list[Union[WeightedMinHash, None]]:
+    def _minhash_rows(
+        self,
+        X,
+        begin: int,
+        end: int,
+        rs_t: Optional[np.ndarray] = None,
+        betas_t: Optional[np.ndarray] = None,
+        ln_cs_t: Optional[np.ndarray] = None,
+    ) -> list[Union[WeightedMinHash, None]]:
         """Hash the rows from ``begin`` up to ``end`` of a CSR matrix without explicit zeros."""
-        # Gather only the columns in this batch and broadcast log weights
-        # across the samples instead of repeating the data for each sample.
         batch = slice(X.indptr[begin], X.indptr[end])
         cidx = X.indices[batch]
-        rs_cidx = self.rs[:, cidx]
-        betas_cidx = self.betas[:, cidx]
+        nnz = len(cidx)
+        if nnz == 0:
+            return [None] * (end - begin)
+
+        n_samples = int(self.sample_size)
+        if rs_t is None or betas_t is None or ln_cs_t is None:
+            rs_t = np.ascontiguousarray(self.rs.T)
+            betas_t = np.ascontiguousarray(self.betas.T)
+            ln_cs_t = np.ascontiguousarray(self.ln_cs.T)
+
+        # Process nonzeros in L2/L3-sized strips so each row's argmin runs over
+        # a C-contiguous (strip_nnz, sample_size) slice using 4 reusable buffers.
         log_data = np.log(X.data[batch])
-        t = np.floor(log_data / rs_cidx + betas_cidx)
-        ln_y = (t - betas_cidx) * rs_cidx
-        ln_a = self.ln_cs[:, cidx] - ln_y - rs_cidx
+        strip_nnz = max(1, min(nnz, _BATCH_VALUES // (4 * n_samples)))
+        rs_buf = np.empty((strip_nnz, n_samples), dtype=np.float32)
+        betas_buf = np.empty((strip_nnz, n_samples), dtype=np.float32)
+        buf1 = np.empty((strip_nnz, n_samples), dtype=np.float32)
+        buf2 = np.empty((strip_nnz, n_samples), dtype=np.float32)
+        sample_cols = np.arange(n_samples, dtype=np.intp)
 
         result: list[Union[WeightedMinHash, None]] = []
-        samples = np.arange(self.sample_size)
         indptr = X.indptr[begin : end + 1] - X.indptr[begin]
+        # Each entry tracks [doc_begin, doc_end, hashvalues, best_ln_a_or_None].
+        active_docs: list[list] = []
         for doc_begin, doc_end in pairwise(indptr):
             if doc_begin == doc_end:
                 result.append(None)
                 continue
-
-            doc_argmin = np.argmin(ln_a[:, doc_begin:doc_end], axis=1)
-            positions = doc_begin + doc_argmin
-            hashvalues = np.empty((self.sample_size, 2), dtype=int)
-            hashvalues[:, 0] = cidx[positions]
-            hashvalues[:, 1] = t[samples, positions]
+            hashvalues = np.empty((n_samples, 2), dtype=int)
+            active_docs.append([int(doc_begin), int(doc_end), hashvalues, None])
             result.append(WeightedMinHash(self.seed, hashvalues))
+
+        doc_pos = 0
+        n_docs = len(active_docs)
+        for p0 in range(0, nnz, strip_nnz):
+            p1 = min(p0 + strip_nnz, nnz)
+            rows = p1 - p0
+            sl = slice(p0, p1)
+            rs = rs_buf[:rows]
+            betas = betas_buf[:rows]
+            b1 = buf1[:rows]
+            b2 = buf2[:rows]
+            np.take(rs_t, cidx[sl], axis=0, out=rs)
+            np.take(betas_t, cidx[sl], axis=0, out=betas)
+            np.divide(log_data[sl, None], rs, out=b1)
+            np.add(b1, betas, out=b1)
+            np.floor(b1, out=b1)
+            np.subtract(b1, betas, out=b2)
+            np.multiply(b2, rs, out=b2)
+            np.take(ln_cs_t, cidx[sl], axis=0, out=betas)
+            np.subtract(betas, b2, out=b2)
+            np.subtract(b2, rs, out=b2)
+
+            while doc_pos < n_docs and active_docs[doc_pos][1] <= p0:
+                doc_pos += 1
+            k_doc = doc_pos
+            while k_doc < n_docs and active_docs[k_doc][0] < p1:
+                doc = active_docs[k_doc]
+                doc_begin, doc_end, hashvalues, best_ln_a = doc
+                lo = max(doc_begin, p0)
+                hi = min(doc_end, p1)
+                rel_argmin = np.argmin(b2[lo - p0 : hi - p0], axis=0)
+                positions = lo + rel_argmin
+                min_ln_a = b2[positions - p0, sample_cols]
+                if best_ln_a is None:
+                    doc[3] = min_ln_a
+                    hashvalues[:, 0] = cidx[positions]
+                    hashvalues[:, 1] = b1[positions - p0, sample_cols]
+                else:
+                    better = min_ln_a < best_ln_a
+                    if np.any(better):
+                        best_ln_a[better] = min_ln_a[better]
+                        hashvalues[better, 0] = cidx[positions[better]]
+                        hashvalues[better, 1] = b1[positions[better] - p0, sample_cols[better]]
+                if doc_end <= p1:
+                    doc[3] = None
+                k_doc += 1
         return result
