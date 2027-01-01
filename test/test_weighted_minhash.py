@@ -558,6 +558,52 @@ class TestWeightedMinHashGenerator(unittest.TestCase):
         with self.assertRaises(TypeError):
             mg.minhash_many([[1.0, 0.0, 2.0]])
 
+    def test_minhash_dense_sparsity_paths_match_sparse_and_single_row(self):
+        rng = np.random.RandomState(29)
+        for dim, sample_size in ((1, 1), (17, 33), (200, 128), (500, 73)):
+            mg = WeightedMinHashGenerator(dim, sample_size, seed=11)
+            for zero_fraction in (0.0, 0.25, 0.5, 0.8, 0.95):
+                v = rng.uniform(0.01, 50.0, size=dim).astype(np.float32)
+                if zero_fraction > 0.0:
+                    v[rng.uniform(size=dim) < zero_fraction] = 0.0
+                    v[-1] = 2.5
+                with warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    dense_sketch = mg.minhash(v)
+                    sparse_sketch = mg.minhash(sp.sparse.csr_matrix(v))
+                self.assertEqual(dense_sketch, sparse_sketch)
+
+        # Single nonzero entry in a high-dimensional dense vector.
+        mg = WeightedMinHashGenerator(1000, 128, seed=5)
+        one_hot = np.zeros(1000, dtype=np.float32)
+        one_hot[777] = 3.25
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertEqual(mg.minhash(one_hot), mg.minhash(sp.sparse.csr_matrix(one_hot)))
+
+    def test_minhash_many_strip_boundaries_match_minhash(self):
+        mg = WeightedMinHashGenerator(60, 37, seed=13)
+        rng = np.random.RandomState(19)
+        # Mix empty rows, short rows, and rows longer than a single internal strip.
+        X = np.zeros((10, 60), dtype=np.float32)
+        X[1] = rng.uniform(0.1, 10.0, size=60)
+        X[2] = 0.0
+        X[2, [3, 19]] = [1.5, 2.5]
+        X[4] = rng.uniform(0.1, 10.0, size=60)
+        X[5] = rng.uniform(0.1, 10.0, size=60)
+        X[7] = rng.uniform(0.1, 10.0, size=60)
+        X[9] = rng.uniform(0.1, 10.0, size=60)
+        expected = [mg.minhash(row) if row.any() else None for row in X]
+        csr = sp.sparse.csr_matrix(X)
+        # Force small _BATCH_VALUES so a single row straddles multiple internal strips.
+        for batch_values in (37 * 8, 37 * 17, 37 * 45):
+            with (
+                self.subTest(batch_values=batch_values),
+                patch("datasketch.weighted_minhash._BATCH_VALUES", batch_values),
+            ):
+                self.assertEqual(mg.minhash_many(csr), expected)
+                self.assertEqual(mg.minhash_many(X), expected)
+
     def test_type_hints_resolve_with_and_without_sparray(self):
         for fn, param in (
             (_narrows_to_float32, "values"),
