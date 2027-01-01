@@ -59,8 +59,9 @@ Further details can be found in the `LSHBloom paper <https://arxiv.org/abs/2411.
         print("Is Duplicate: ", is_duplicate)
 
 .. _bloom-error:
+
 Error Overhead
------------
+--------------
 
 Because LSHBloom uses Bloom filters to save space, it also introduces some additional 
 false positives. In particular, LSHBloom introduces a new parameter, *fp*, which is the
