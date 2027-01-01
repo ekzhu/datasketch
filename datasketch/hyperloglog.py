@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import struct
 import warnings
 from collections.abc import Iterable
-from itertools import chain
+from itertools import islice
 from numbers import Integral
 from typing import Callable, Optional
 
@@ -17,6 +18,12 @@ except ImportError:
     from hyperloglog_const import _bias, _raw_estimate, _thresholds
 
 from datasketch.hashfunc import sha1_hash32, sha1_hash64
+
+# Zero-copy views over the leading 4 or 8 bytes of each 20-byte SHA-1 digest.
+_SHA1_DT32 = np.dtype([("h", "<u4"), ("pad", "V16")])
+_SHA1_DT64 = np.dtype([("h", "<u8"), ("pad", "V12")])
+_TINY_BATCH_THRESHOLD = 64
+_SCATTER_AT_THRESHOLD = 256
 
 # Get the number of bits starting from the first non-zero bit to the right
 _bit_length = lambda bits: bits.bit_length()
@@ -154,6 +161,57 @@ class HyperLogLog:
         # Update the register
         self.reg[reg_index] = max(self.reg[reg_index], self._get_rank(bits))
 
+    def _hashes_to_uint(self, raw_hvs: list, width: int, u_type, max_val: int) -> np.ndarray:
+        arr = np.asarray(raw_hvs)
+        kind = arr.dtype.kind
+        if kind == "b":
+            return arr.astype(u_type)
+        if kind == "f" or arr.dtype == object:
+            # NumPy promotes mixed-magnitude Python ints (e.g. 0 and 2**63) to
+            # float64 and values >= 2**64 to object; convert integer sequences
+            # via explicit integer dtype while rejecting floats and non-integers.
+            for hv in raw_hvs:
+                if isinstance(hv, (int, np.integer)) and not isinstance(hv, bool):
+                    if hv < 0:
+                        raise ValueError(
+                            "hashfunc returned a negative value, expecting an unsigned %d-bit integer. "
+                            "Some hash functions are signed by default." % width
+                        )
+                    if hv >= max_val:
+                        raise ValueError(
+                            "Hash value overflow, maximum size is %d\
+                                bits"
+                            % self.max_rank
+                        )
+                else:
+                    _ = hv & 1
+            return np.array(raw_hvs, dtype=np.uint64)
+        if kind not in "iu":
+            # Let bitwise AND raise TypeError for strings and other unsupported types.
+            _ = arr & 1
+        if kind == "i":
+            if int(arr.min()) < 0:
+                raise ValueError(
+                    "hashfunc returned a negative value, expecting an unsigned %d-bit integer. "
+                    "Some hash functions are signed by default." % width
+                )
+            if width == 32:
+                if int(arr.max()) >= max_val:
+                    raise ValueError(
+                        "Hash value overflow, maximum size is %d\
+                            bits"
+                        % self.max_rank
+                    )
+                return arr.astype(np.uint32)
+            return arr.view(np.uint64)
+        if width == 32 and int(arr.max()) >= max_val:
+            raise ValueError(
+                "Hash value overflow, maximum size is %d\
+                    bits"
+                % self.max_rank
+            )
+        return arr if arr.dtype == u_type else arr.astype(u_type)
+
     def update_batch(self, b: Iterable) -> None:
         """Update the HyperLogLog with new data values.
         The values will be hashed using the hash function specified by
@@ -173,25 +231,78 @@ class HyperLogLog:
 
         """
         values = iter(b)
-        try:
-            first = next(values)
-        except StopIteration:
+        first_chunk = list(islice(values, _TINY_BATCH_THRESHOLD))
+        if not first_chunk:
             return
 
         hashfunc = self.hashfunc
-        mask = self.m - 1
         p = self.p
-        get_rank = self._get_rank
-        # Stage register updates in a fixed-size O(m) Python list so a
-        # mid-stream hash or rank-overflow error leaves self.reg unchanged.
-        reg = self.reg.tolist()
-        for value in chain((first,), values):
-            hv = hashfunc(value)
-            reg_index = hv & mask
-            rank = get_rank(hv >> p)
-            if rank > reg[reg_index]:
-                reg[reg_index] = rank
-        self.reg[:] = reg
+        mask_int = self.m - 1
+        max_rank = self.max_rank
+        width = self._hash_range_bit
+
+        if len(first_chunk) < _TINY_BATCH_THRESHOLD:
+            # Stage tiny batches in an O(m) Python list to avoid NumPy dispatch
+            # overhead while keeping self.reg unchanged on mid-stream errors.
+            reg = self.reg.tolist()
+            for value in first_chunk:
+                hv = hashfunc(value)
+                reg_index = hv & mask_int
+                rank = self._get_rank(hv >> p)
+                if rank > reg[reg_index]:
+                    reg[reg_index] = rank
+            self.reg[:] = reg
+            return
+
+        chunk_size = 8192 if self.m <= 16384 else 16384
+        staged = self.reg.copy()
+        u_type = np.uint32 if width == 32 else np.uint64
+        mask_u = u_type(mask_int)
+        shift_u = u_type(p)
+        direct_frexp = width == 32 or p >= 11
+        is_default_sha1 = (hashfunc is sha1_hash32 and width == 32) or (hashfunc is sha1_hash64 and width == 64)
+        sha1 = hashlib.sha1
+        sha1_dt = _SHA1_DT32 if width == 32 else _SHA1_DT64
+        max_val = 1 << width
+
+        batch = first_chunk
+        while batch:
+            if is_default_sha1:
+                raw = b"".join([sha1(value).digest() for value in batch])
+                hvs = np.frombuffer(raw, dtype=sha1_dt)["h"]
+            else:
+                hvs = self._hashes_to_uint([hashfunc(value) for value in batch], width, u_type, max_val)
+
+            reg_idx = hvs & mask_u
+            shifted = hvs >> shift_u
+            if direct_frexp:
+                # For width == 32 or (width == 64 and p >= 11), shifted < 2**53
+                # so frexp's exponent equals bit_length(shifted) exactly.
+                _, exp = np.frexp(shifted)
+            else:
+                hi = shifted >> np.uint64(32)
+                _, exp_hi = np.frexp(hi)
+                _, exp_lo = np.frexp(shifted & np.uint64(0xFFFFFFFF))
+                exp = np.where(hi, exp_hi + 32, exp_lo)
+            ranks = max_rank - exp + 1
+
+            n = len(hvs)
+            if n <= _SCATTER_AT_THRESHOLD:
+                np.maximum.at(staged, reg_idx, ranks)
+            else:
+                order = np.argsort(reg_idx, kind="quicksort")
+                s_idx = reg_idx[order]
+                s_rk = ranks[order]
+                diff = np.empty(n, dtype=bool)
+                diff[0] = True
+                diff[1:] = s_idx[1:] != s_idx[:-1]
+                starts = np.flatnonzero(diff)
+                u_starts = s_idx[starts]
+                staged[u_starts] = np.maximum(staged[u_starts], np.maximum.reduceat(s_rk, starts))
+
+            batch = list(islice(values, chunk_size))
+
+        self.reg[:] = staged
 
     def count(self) -> float:
         """Estimate the cardinality of the data values seen so far.
