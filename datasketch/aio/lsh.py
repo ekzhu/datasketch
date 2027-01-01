@@ -260,7 +260,13 @@ class AsyncMinHashLSH:
         await self._insert(key, minhash, check_duplication=check_duplication, buffer=False)
 
     def insertion_session(self, batch_size=10000):
-        """Create a asynchronous context manager for fast insertion in index.
+        """Create an asynchronous context manager for batch insertion.
+
+        Duplicate checks include keys submitted in this session. The session
+        keeps their serialized keys in memory until it flushes on close.
+        If all writes fail, the session releases that attempt's reservation.
+        Partial writes and cancellation can leave data in a backend. Check
+        the index before retrying after a storage error.
 
         :param int batch_size: the size of chunks to use in insert_session mode (default=10000).
 
@@ -326,7 +332,7 @@ class AsyncMinHashLSH:
         """
         return AsyncMinHashLSHDeleteSession(self, batch_size=batch_size)
 
-    async def _insert(self, key, minhash, check_duplication=True, buffer=False):
+    async def _insert(self, key, minhash, check_duplication=True, buffer=False, pending_keys=None):
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
         self._minhash_scheme = _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
@@ -342,6 +348,10 @@ class AsyncMinHashLSH:
         # storage primitive directly so we don't re-pickle through has_key().
         if check_duplication and await self.keys.has_key(key):
             raise ValueError("The given key already exists")
+        # Check before creating any write coroutines. Nothing yields between
+        # this check and the reservation below.
+        if pending_keys is not None and check_duplication and key in pending_keys:
+            raise ValueError("The given key already exists")
         Hs = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
 
         fs = chain(
@@ -349,8 +359,19 @@ class AsyncMinHashLSH:
             (hashtable.insert(H, key, buffer=buffer) for H, hashtable in zip(Hs, self.hashtables)),
         )
         if buffer:
-            # Cancelling a flush would drop buffered writes of other keys.
-            await asyncio.gather(*fs)
+            if pending_keys is not None:
+                # Unchecked inserts can overlap another attempt for the same key.
+                pending_keys[key] = pending_keys.get(key, 0) + 1
+            # Let every flush finish. A sibling may have accepted the key even
+            # when the first write failed, and can also be flushing other keys.
+            results = await asyncio.gather(*fs, return_exceptions=True)
+            if pending_keys is not None and all(isinstance(r, Exception) for r in results):
+                pending_keys[key] -= 1
+                if not pending_keys[key]:
+                    del pending_keys[key]
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
         else:
             await _gather_or_cancel(fs)
 
@@ -477,6 +498,7 @@ class AsyncMinHashLSHInsertionSession:
     def __init__(self, lsh: AsyncMinHashLSH, batch_size: int):
         self.lsh = lsh
         self.lsh.batch_size = batch_size
+        self._pending_keys = {}
 
     async def __aenter__(self):
         return self
@@ -487,10 +509,13 @@ class AsyncMinHashLSHInsertionSession:
     async def close(self):
         fs = chain((self.lsh.keys.empty_buffer(),), (hashtable.empty_buffer() for hashtable in self.lsh.hashtables))
         await asyncio.gather(*fs)
+        self._pending_keys.clear()
 
     async def insert(self, key, minhash, check_duplication=True):
         """See :class:`datasketch.MinHashLSH`."""
-        await self.lsh._insert(key, minhash, check_duplication=check_duplication, buffer=True)
+        await self.lsh._insert(
+            key, minhash, check_duplication=check_duplication, buffer=True, pending_keys=self._pending_keys
+        )
 
 
 class AsyncMinHashLSHDeleteSession:
