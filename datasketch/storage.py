@@ -381,6 +381,7 @@ if cassandra is not None:
         """Cassandra Client."""
 
         MIN_TOKEN = -(2**63)
+        MAX_TOKEN = 2**63 - 1
 
         PAGE_SIZE = 1024
 
@@ -589,8 +590,10 @@ if cassandra is not None:
                     success, rows = result
                     if success:
                         ret.append(rows)
+                    elif isinstance(rows, BaseException):
+                        raise rows
                     else:
-                        raise RuntimeError
+                        raise RuntimeError(rows)
             return ret
 
         def _execute(self, statements_and_parameters):
@@ -600,11 +603,16 @@ if cassandra is not None:
             """
             size = self.CONCURRENCY
             for sub_sequence in CassandraClient.split_sequence(statements_and_parameters, size):
-                c_concurrent.execute_concurrent(
+                results = c_concurrent.execute_concurrent(
                     self._session,
                     sub_sequence,
                     concurrency=size,
                 )
+                for success, result in results:
+                    if not success:
+                        if isinstance(result, BaseException):
+                            raise result
+                        raise RuntimeError(result)
 
         def _buffer(self, statements_and_parameters):
             """Buffer (and execute) statements and parameters NOT returning data.
@@ -617,6 +625,8 @@ if cassandra is not None:
 
         def empty_buffer(self):
             """Empty the buffer of statements and parameters."""
+            if not self._statements_and_parameters:
+                return
             # copy the underlying list in a python2/3 compatible way
             buffer = list(self._statements_and_parameters)
             # delete the actual elements in a python2/3 compatible way
@@ -702,6 +712,8 @@ if cassandra is not None:
                 for r in rows:
                     keys.add(r.key)
                     min_token = r.f_token + 1
+                if min_token > self.MAX_TOKEN:
+                    break
             return keys
 
         def add_to_select_buffer(self, keys):
