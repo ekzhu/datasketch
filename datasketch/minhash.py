@@ -364,7 +364,7 @@ class MinHash:
 
     def _init_hashvalues(self, num_perm: int) -> np.ndarray:
         if self.scheme == _SCHEME_LEGACY:
-            return np.ones(num_perm, dtype=np.uint64) * _max_hash
+            return np.full(num_perm, _max_hash, dtype=np.uint64)
         return np.full(num_perm, _SCHEME_MAX_HASHES[self.scheme], dtype=_SCHEME_DTYPES[self.scheme])
 
     def _init_permutations(self, num_perm: int) -> np.ndarray:
@@ -766,6 +766,35 @@ class MinHash:
             scheme=scheme,
         )
 
+    _BULK_TILE_BYTES = 512 * 1024
+
+    def _fast_clone_with(self, hashvalues: np.ndarray) -> MinHash:
+        clone = object.__new__(MinHash)
+        clone.scheme = self.scheme
+        clone.seed = self.seed
+        clone.num_perm = self.num_perm
+        clone.hashfunc = self.hashfunc
+        clone.hashvalues = hashvalues
+        clone.permutations = self.permutations
+        clone._gpu_mode = self._gpu_mode
+        clone._a_gpu = None
+        clone._b_gpu = None
+        return clone
+
+    @staticmethod
+    def _eval_permutations_into(
+        view: np.ndarray,
+        hv_chunk: np.ndarray,
+        a: np.ndarray,
+        offsets: np.ndarray,
+        is_legacy: bool,
+    ) -> None:
+        np.multiply(hv_chunk[:, None], a, out=view)
+        np.add(view, offsets, out=view)
+        if is_legacy:
+            np.remainder(view, _mersenne_prime, out=view)
+            np.bitwise_and(view, _max_hash, out=view)
+
     @classmethod
     def bulk(cls, b: Iterable, **minhash_kwargs) -> list[MinHash]:
         """Compute MinHashes in bulk. This method avoids unnecessary
@@ -791,7 +820,160 @@ class MinHash:
                 minhashes = MinHash.bulk(data, num_perm=64)
 
         """
-        return list(cls.generator(b, **minhash_kwargs))
+        m = cls(**minhash_kwargs)
+        if (
+            cls is not MinHash
+            or m._gpu_mode == "always"
+            or (m._gpu_mode == "detect" and _gpu_available())
+            or type(m.hashvalues) is not np.ndarray
+            or m.hashvalues.ndim != 1
+        ):
+            return list(cls.generator(b, **minhash_kwargs))
+
+        a, offsets = m.permutations
+        hv0 = m.hashvalues
+        hashfunc = m.hashfunc
+        scheme = m.scheme
+        num_perm = m.num_perm
+        dtype = _SCHEME_DTYPES[scheme]
+        is_legacy = scheme == _SCHEME_LEGACY
+        width = 0 if is_legacy else _SCHEME_WIDTHS[scheme]
+        is_default_init = bool(np.all(hv0 == _SCHEME_MAX_HASHES[scheme]))
+        max_tile_rows = max(1, min(16_384, cls._BULK_TILE_BYTES // max(1, hv0.nbytes)))
+        buf = np.empty((max_tile_rows, num_perm), dtype=dtype)
+
+        res: list[MinHash] = []
+        doc_hvs: list = []
+        doc_lens: list[int] = []
+        total = 0
+
+        def flush() -> None:
+            nonlocal total
+            if not doc_lens:
+                return
+            all_hv = m._hash_input_array(doc_hvs)
+            if not is_legacy:
+                all_hv = _fmix(all_hv, width)
+            pos = 0
+            n_docs = len(doc_lens)
+            d_idx = 0
+            while d_idx < n_docs:
+                first_len = doc_lens[d_idx]
+                if pos + first_len <= max_tile_rows:
+                    tile_start = pos
+                    tile_end = pos + first_len
+                    d_end = d_idx + 1
+                    while d_end < n_docs and (tile_end + doc_lens[d_end]) - tile_start <= max_tile_rows:
+                        tile_end += doc_lens[d_end]
+                        d_end += 1
+                    tile_rows = tile_end - tile_start
+                    view = buf[:tile_rows]
+                    cls._eval_permutations_into(view, all_hv[tile_start:tile_end], a, offsets, is_legacy)
+                    n_tile_docs = d_end - d_idx
+                    if is_default_init:
+                        same_len = True
+                        for k_i in range(d_idx + 1, d_end):
+                            if doc_lens[k_i] != first_len:
+                                same_len = False
+                                break
+                        if same_len:
+                            if first_len == 1:
+                                mins = view.copy()
+                            else:
+                                mins = view.reshape(n_tile_docs, first_len, num_perm).min(axis=1)
+                        else:
+                            starts = np.empty(n_tile_docs, dtype=np.intp)
+                            rel = 0
+                            for k_i in range(n_tile_docs):
+                                starts[k_i] = rel
+                                rel += doc_lens[d_idx + k_i]
+                            mins = np.minimum.reduceat(view, starts, axis=0)
+                        for k_i in range(n_tile_docs):
+                            res.append(m._fast_clone_with(mins[k_i]))
+                    else:
+                        rel = 0
+                        for k_i in range(d_idx, d_end):
+                            dl = doc_lens[k_i]
+                            c_hv = np.minimum(view[rel : rel + dl].min(axis=0), hv0)
+                            res.append(m._fast_clone_with(c_hv))
+                            rel += dl
+                    pos = tile_end
+                    d_idx = d_end
+                else:
+                    c_hv = hv0.copy()
+                    end_pos = pos + first_len
+                    s = pos
+                    while s < end_pos:
+                        e = min(end_pos, s + max_tile_rows)
+                        view = buf[: e - s]
+                        cls._eval_permutations_into(view, all_hv[s:e], a, offsets, is_legacy)
+                        np.minimum(c_hv, view.min(axis=0), out=c_hv)
+                        s = e
+                    res.append(m._fast_clone_with(c_hv))
+                    pos = end_pos
+                    d_idx += 1
+            doc_hvs.clear()
+            doc_lens.clear()
+            total = 0
+
+        for doc in b:
+            if isinstance(doc, (list, tuple)):
+                n_doc = len(doc)
+                if n_doc == 0:
+                    flush()
+                    res.append(m._fast_clone_with(hv0.copy()))
+                    continue
+                if n_doc < max_tile_rows:
+                    if total + n_doc > max_tile_rows and doc_lens:
+                        flush()
+                    doc_hvs.extend(hashfunc(w) for w in doc)
+                    doc_lens.append(n_doc)
+                    total += n_doc
+                    continue
+                pos_doc = 0
+                flush()
+                c_hv = hv0.copy()
+                while pos_doc < n_doc:
+                    end_doc = min(n_doc, pos_doc + max_tile_rows)
+                    hv = m._hash_input_array([hashfunc(w) for w in doc[pos_doc:end_doc]])
+                    if not is_legacy:
+                        hv = _fmix(hv, width)
+                    view = buf[: end_doc - pos_doc]
+                    cls._eval_permutations_into(view, hv, a, offsets, is_legacy)
+                    np.minimum(c_hv, view.min(axis=0), out=c_hv)
+                    pos_doc = end_doc
+                res.append(m._fast_clone_with(c_hv))
+                continue
+
+            doc_iter = iter(doc)
+            chunk = list(islice(doc_iter, max_tile_rows))
+            chunk_len = len(chunk)
+            if chunk_len == 0:
+                flush()
+                res.append(m._fast_clone_with(hv0.copy()))
+                continue
+            if chunk_len < max_tile_rows:
+                if total + chunk_len > max_tile_rows and doc_lens:
+                    flush()
+                doc_hvs.extend(hashfunc(w) for w in chunk)
+                doc_lens.append(chunk_len)
+                total += chunk_len
+            else:
+                flush()
+                c_hv = hv0.copy()
+                while chunk:
+                    hv = m._hash_input_array([hashfunc(w) for w in chunk])
+                    if not is_legacy:
+                        hv = _fmix(hv, width)
+                    view = buf[: len(chunk)]
+                    cls._eval_permutations_into(view, hv, a, offsets, is_legacy)
+                    np.minimum(c_hv, view.min(axis=0), out=c_hv)
+                    if len(chunk) < max_tile_rows:
+                        break
+                    chunk = list(islice(doc_iter, max_tile_rows))
+                res.append(m._fast_clone_with(c_hv))
+        flush()
+        return res
 
     @classmethod
     def generator(cls, b: Iterable, **minhash_kwargs) -> Generator[MinHash, None, None]:
@@ -821,10 +1003,82 @@ class MinHash:
 
         """
         m = cls(**minhash_kwargs)
-        for _b in b:
-            _m = m.copy()
-            _m.update_batch(_b)
-            yield _m
+        if (
+            cls is not MinHash
+            or m._gpu_mode == "always"
+            or (m._gpu_mode == "detect" and _gpu_available())
+            or type(m.hashvalues) is not np.ndarray
+            or m.hashvalues.ndim != 1
+        ):
+            for _b in b:
+                _m = m.copy()
+                _m.update_batch(_b)
+                yield _m
+            return
+
+        a, offsets = m.permutations
+        hv0 = m.hashvalues
+        hashfunc = m.hashfunc
+        scheme = m.scheme
+        num_perm = m.num_perm
+        dtype = _SCHEME_DTYPES[scheme]
+        is_legacy = scheme == _SCHEME_LEGACY
+        width = 0 if is_legacy else _SCHEME_WIDTHS[scheme]
+        max_tile_rows = max(1, min(16_384, cls._BULK_TILE_BYTES // max(1, hv0.nbytes)))
+        buf = np.empty((max_tile_rows, num_perm), dtype=dtype)
+
+        for doc in b:
+            if isinstance(doc, (list, tuple)):
+                n_doc = len(doc)
+                if n_doc == 0:
+                    yield m._fast_clone_with(hv0.copy())
+                    continue
+                if n_doc <= max_tile_rows:
+                    hv = m._hash_input_array([hashfunc(w) for w in doc])
+                    if not is_legacy:
+                        hv = _fmix(hv, width)
+                    view = buf[:n_doc]
+                    cls._eval_permutations_into(view, hv, a, offsets, is_legacy)
+                    yield m._fast_clone_with(np.minimum(view.min(axis=0), hv0))
+                    continue
+                c_hv = hv0.copy()
+                for s in range(0, n_doc, max_tile_rows):
+                    e = min(n_doc, s + max_tile_rows)
+                    hv = m._hash_input_array([hashfunc(w) for w in doc[s:e]])
+                    if not is_legacy:
+                        hv = _fmix(hv, width)
+                    view = buf[: e - s]
+                    cls._eval_permutations_into(view, hv, a, offsets, is_legacy)
+                    np.minimum(c_hv, view.min(axis=0), out=c_hv)
+                yield m._fast_clone_with(c_hv)
+                continue
+
+            doc_iter = iter(doc)
+            chunk = list(islice(doc_iter, max_tile_rows))
+            chunk_len = len(chunk)
+            if chunk_len == 0:
+                yield m._fast_clone_with(hv0.copy())
+                continue
+            hv = m._hash_input_array([hashfunc(w) for w in chunk])
+            if not is_legacy:
+                hv = _fmix(hv, width)
+            view = buf[:chunk_len]
+            cls._eval_permutations_into(view, hv, a, offsets, is_legacy)
+            c_hv = np.minimum(view.min(axis=0), hv0)
+            if chunk_len == max_tile_rows:
+                while True:
+                    chunk = list(islice(doc_iter, max_tile_rows))
+                    if not chunk:
+                        break
+                    hv = m._hash_input_array([hashfunc(w) for w in chunk])
+                    if not is_legacy:
+                        hv = _fmix(hv, width)
+                    view = buf[: len(chunk)]
+                    cls._eval_permutations_into(view, hv, a, offsets, is_legacy)
+                    np.minimum(c_hv, view.min(axis=0), out=c_hv)
+                    if len(chunk) < max_tile_rows:
+                        break
+            yield m._fast_clone_with(c_hv)
 
     # NOTE:
     # CuPy device arrays (`_a_gpu`, `_b_gpu`) are not reliably picklable across
