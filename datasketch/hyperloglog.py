@@ -151,8 +151,22 @@ class HyperLogLog:
         reg_index = hv & (self.m - 1)
         # Get the rest of the hash
         bits = hv >> self.p
-        # Update the register
-        self.reg[reg_index] = max(self.reg[reg_index], self._get_rank(bits))
+        # Update the register without redundant array writes on non-improving hashes.
+        if bits < 0:
+            raise ValueError(
+                "hashfunc returned a negative value, expecting an unsigned %d-bit integer. "
+                "Some hash functions are signed by default." % self._hash_range_bit
+            )
+        rank = self.max_rank - bits.bit_length() + 1
+        if rank <= 0:
+            raise ValueError(
+                "Hash value overflow, maximum size is %d\
+                    bits"
+                % self.max_rank
+            )
+        reg = self.reg
+        if rank > reg[reg_index]:
+            reg[reg_index] = rank
 
     def update_batch(self, b: Iterable) -> None:
         """Update the HyperLogLog with new data values.
@@ -193,6 +207,19 @@ class HyperLogLog:
                 reg[reg_index] = rank
         self.reg[:] = reg
 
+    @staticmethod
+    def _sum_inv_pow2(reg: np.ndarray) -> float:
+        """Compute sum(2.0 ** (-reg)) accurately using exponent shifts when safe."""
+        if reg.size == 0:
+            return 0.0
+        if reg.dtype == np.int8:
+            if int(reg.min()) >= 0:
+                return float(np.ldexp(1.0, -reg.astype(np.int32)).sum())
+        elif reg.dtype.kind in "iu" and int(reg.min()) >= 0 and int(reg.max()) <= 1022:
+            return float(np.ldexp(1.0, -reg.astype(np.int32)).sum())
+        # Cast before negation so unsigned imported registers do not wrap.
+        return float(np.sum(2.0 ** (-reg.astype(np.float64))))
+
     def count(self) -> float:
         """Estimate the cardinality of the data values seen so far.
 
@@ -200,8 +227,7 @@ class HyperLogLog:
             float: The estimated cardinality.
 
         """
-        # Cast before negation so unsigned imported registers do not wrap.
-        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg.astype(np.float64)))
+        e = self.alpha * float(self.m**2) / self._sum_inv_pow2(self.reg)
         # Small range correction
         small_range_threshold = (5.0 / 2.0) * self.m
         if abs(e - small_range_threshold) / small_range_threshold < 0.15:
@@ -240,7 +266,10 @@ class HyperLogLog:
             )
         if self._hash_range_bit != other._hash_range_bit:
             raise ValueError("Cannot merge HyperLogLog with different hash widths")
-        self.reg = np.maximum(self.reg, other.reg)
+        if self.reg.dtype == other.reg.dtype and self.reg.flags.writeable:
+            np.maximum(self.reg, other.reg, out=self.reg)
+        else:
+            self.reg = np.maximum(self.reg, other.reg)
 
     def digest(self) -> np.ndarray:
         """Returns:
@@ -264,7 +293,7 @@ class HyperLogLog:
         initialized.
 
         """
-        return not np.any(self.reg)
+        return not bool(self.reg.any())
 
     def clear(self) -> None:
         """Reset the current HyperLogLog to empty."""
@@ -334,58 +363,88 @@ class HyperLogLog:
             )
         if not all(h._hash_range_bit == cls._hash_range_bit for h in hyperloglogs):
             raise ValueError("Cannot union HyperLogLog sketches with different hash widths")
-        reg = np.maximum.reduce([h.reg for h in hyperloglogs])
+        # Reduce sketches in place instead of stacking all register arrays into
+        # an O(N * m) dense matrix.
+        reg = hyperloglogs[0].reg.copy()
+        if all(h.reg.dtype == reg.dtype for h in hyperloglogs[1:]):
+            for h in hyperloglogs[1:]:
+                np.maximum(reg, h.reg, out=reg)
+        else:
+            for h in hyperloglogs[1:]:
+                reg = np.maximum(reg, h.reg)
         return cls(reg=reg, hashfunc=hyperloglogs[0].hashfunc)
+
+    _BYTE_SIZE = struct.calcsize("B")
 
     def bytesize(self) -> int:
         """Get the size of the HyperLogLog in bytes."""
-        # Since p is no larger than 64, use 8 bits
-        p_size = struct.calcsize("B")
-        # Each register value is no larger than 64, use 8 bits
+        # Since p is no larger than 64, use 8 bits for p and 8 bits per register.
         # TODO: is there a way to use 5 bits instead of 8 bits
         # to store integer in Python?
-        reg_val_size = struct.calcsize("B")
-        return p_size + reg_val_size * self.m
+        return self._BYTE_SIZE * (1 + self.m)
 
     def serialize(self, buf):
-        if memoryview(buf).nbytes < self.bytesize():
+        m = self.m
+        view = memoryview(buf).cast("B")
+        if view.nbytes < self._BYTE_SIZE * (1 + m):
             raise ValueError(
                 "The buffer does not have enough space\
                     for holding this HyperLogLog."
             )
-        registers = self.reg.astype(np.uint8)
-        if np.any(registers > 127) or not np.array_equal(registers, self.reg):
-            raise ValueError("Register values must be in range [0, 127] for serialization")
-        # Copy the registers as one block. Format "B" would first turn each of
-        # them into a Python integer.
-        struct.pack_into("B%ds" % self.m, buf, 0, self.p, registers.tobytes())
+        reg = self.reg
+        if reg.dtype == np.int8 and reg.flags.c_contiguous:
+            if reg.size and int(reg.min()) < 0:
+                raise ValueError("Register values must be in range [0, 127] for serialization")
+            view[0] = self.p
+            view[1 : 1 + m] = reg.view(np.uint8).data
+        else:
+            registers = reg.astype(np.uint8)
+            if np.any(registers > 127) or not np.array_equal(registers, reg):
+                raise ValueError("Register values must be in range [0, 127] for serialization")
+            view[0] = self.p
+            view[1 : 1 + m] = np.ascontiguousarray(registers).data
 
-    @staticmethod
-    def _read_registers(buf, m: int) -> np.ndarray:
+    @classmethod
+    def _as_byte_view(cls, buf):
+        if isinstance(buf, memoryview) and buf.format == "B" and buf.ndim == 1 and buf.c_contiguous:
+            return buf
+        return memoryview(buf).cast("B")
+
+    @classmethod
+    def _read_registers(cls, buf, m: int) -> np.ndarray:
         """Read the m registers that follow the precision in a serialized sketch."""
-        fmt, offset = "%ds" % m, struct.calcsize("B")
-        try:
-            data = struct.unpack_from(fmt, buf, offset)[0]
-        except TypeError:
-            data = struct.unpack_from(fmt, memoryview(buf), offset)[0]
-        # Copy, because an array on top of a bytes object is read-only.
-        registers = np.frombuffer(data, dtype=np.int8).copy()
-        if np.any(registers < 0):
+        view = cls._as_byte_view(buf)
+        if view.nbytes < cls._BYTE_SIZE + m:
+            raise struct.error(f"unpack_from requires a buffer of at least {cls._BYTE_SIZE + m} bytes")
+        # Copy into a fresh writable array because bytes/memoryview sources may be read-only.
+        registers = np.empty(m, dtype=np.int8)
+        registers[:] = view[cls._BYTE_SIZE : cls._BYTE_SIZE + m]
+        if registers.size and int(registers.min()) < 0:
             raise ValueError("The buffer has register values out of range [0, 127]")
         return registers
 
     @classmethod
     def deserialize(cls, buf):
-        try:
-            p = struct.unpack_from("B", buf, 0)[0]
-        except TypeError:
-            p = struct.unpack_from("B", memoryview(buf), 0)[0]
+        view = cls._as_byte_view(buf)
+        if view.nbytes < cls._BYTE_SIZE:
+            raise struct.error("unpack_from requires a buffer of at least 1 bytes")
+        p = view[0]
+        if cls in (HyperLogLog, HyperLogLogPlusPlus):
+            h = cls.__new__(cls)
+            h.p = p
+            alpha = h._get_alpha(p)
+            h.m = 1 << p
+            h.reg = cls._read_registers(view, h.m)
+            h.hashfunc = h._default_hashfunc
+            h.alpha = alpha
+            h.max_rank = h._hash_range_bit - p
+            return h
         h = cls(p)
-        h.reg = cls._read_registers(buf, h.m)
+        h.reg = cls._read_registers(view, h.m)
         return h
 
     def __getstate__(self):
-        buf = bytearray(self.bytesize())
+        buf = bytearray(self._BYTE_SIZE * (1 + self.m))
         self.serialize(buf)
         # A sketch with the default hash function keeps the buffer-only
         # state, so earlier versions can still read it.
@@ -400,12 +459,19 @@ class HyperLogLog:
             buf, hashfunc = state
         else:
             buf, hashfunc = state, self._default_hashfunc
-        try:
-            p = struct.unpack_from("B", buf, 0)[0]
-        except TypeError:
-            p = struct.unpack_from("B", memoryview(buf), 0)[0]
-        self.__init__(p=p, hashfunc=hashfunc)
-        self.reg = self._read_registers(buf, self.m)
+        view = self._as_byte_view(buf)
+        if view.nbytes < self._BYTE_SIZE:
+            raise struct.error("unpack_from requires a buffer of at least 1 bytes")
+        p = view[0]
+        if not callable(hashfunc):
+            raise ValueError("The hashfunc must be a callable.")
+        self.p = p
+        alpha = self._get_alpha(p)
+        self.m = 1 << p
+        self.reg = self._read_registers(view, self.m)
+        self.hashfunc = hashfunc
+        self.alpha = alpha
+        self.max_rank = self._hash_range_bit - p
 
 
 class HyperLogLogPlusPlus(HyperLogLog):
@@ -451,7 +517,57 @@ class HyperLogLogPlusPlus(HyperLogLog):
     def _get_threshold(self, p):
         return _thresholds[p - 4]
 
+    _ORIG_BIAS = _bias
+    _ORIG_RAW_ESTIMATE = _raw_estimate
+    _SORTED_BIAS_TABLES: Optional[list[tuple[list[float], list[tuple[float, float, int]]]]] = None
+    _BISECT_LEFT: Optional[Callable] = None
+
+    @classmethod
+    def _ensure_bias_tables(cls) -> None:
+        global _BISECT_LEFT
+        if cls._SORTED_BIAS_TABLES is not None:
+            return
+        from bisect import bisect_left
+
+        tables = []
+        for est_arr, bias_arr in zip(cls._ORIG_RAW_ESTIMATE, cls._ORIG_BIAS):
+            order = np.argsort(est_arr, kind="mergesort")
+            vals = est_arr[order].tolist()
+            entries = [(float(est_arr[i]), float(bias_arr[i]), int(i)) for i in order]
+            tables.append((vals, entries))
+        cls._BISECT_LEFT = bisect_left
+        cls._SORTED_BIAS_TABLES = tables
+
     def _estimate_bias(self, e, p):
+        if _bias is self._ORIG_BIAS and _raw_estimate is self._ORIG_RAW_ESTIMATE and 4 <= p <= 18:
+            if self._SORTED_BIAS_TABLES is None:
+                self._ensure_bias_tables()
+            tables = self._SORTED_BIAS_TABLES
+            bisect_left = self._BISECT_LEFT
+            if tables is not None and bisect_left is not None:
+                vals, entries = tables[p - 4]
+                n = len(vals)
+                pos = bisect_left(vals, e)
+                left = pos - 1
+                right = pos
+                chosen = []
+                for _ in range(6):
+                    if left < 0:
+                        chosen.append(entries[right])
+                        right += 1
+                    elif right >= n:
+                        chosen.append(entries[left])
+                        left -= 1
+                    else:
+                        dl = e - vals[left]
+                        dr = vals[right] - e
+                        if dl < dr or (dl == dr and entries[left][2] < entries[right][2]):
+                            chosen.append(entries[left])
+                            left -= 1
+                        else:
+                            chosen.append(entries[right])
+                            right += 1
+                return sum(item[1] for item in chosen) / 6.0
         bias_vector = _bias[p - 4]
         estimate_vector = _raw_estimate[p - 4]
         nearest_neighbors = np.argsort((e - estimate_vector) ** 2)[:6]
@@ -465,8 +581,7 @@ class HyperLogLogPlusPlus(HyperLogLog):
             lc = self._linearcounting(num_zero)
             if lc <= self._get_threshold(self.p):
                 return lc
-        # Cast before negation so unsigned imported registers do not wrap.
-        e = self.alpha * float(self.m**2) / np.sum(2.0 ** (-self.reg.astype(np.float64)))
+        e = self.alpha * float(self.m**2) / self._sum_inv_pow2(self.reg)
         if e <= 5 * self.m:
             return e - self._estimate_bias(e, self.p)
         return e
