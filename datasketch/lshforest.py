@@ -1,7 +1,8 @@
-from bisect import bisect_left
+from bisect import bisect_left, insort
 from collections import defaultdict
 from collections.abc import Hashable
-from operator import index
+from heapq import nlargest
+from operator import index, itemgetter
 from typing import Optional
 
 import numpy as np
@@ -77,14 +78,38 @@ class MinHashLSHForest:
             self.__dict__.setdefault(field, {})[key] = hashvalues.dtype
         # Forests pickled by older versions do not have this attribute.
         self.__dict__.setdefault("_unindexed_keys", set()).add(key)
-        for H, hashtable in zip(self.keys[key], self.hashtables):
-            hashtable[H].append(key)
+        pending = self.__dict__.get("_pending_buckets")
+        if pending is None:
+            pending = [set() for _ in range(self.l)]
+            self.__dict__["_pending_buckets"] = pending
+        for i, (H, hashtable) in enumerate(zip(self.keys[key], self.hashtables)):
+            bucket = hashtable[H]
+            if not bucket:
+                pending[i].add(H)
+            bucket.append(key)
 
     def index(self) -> None:
         """Index all the keys added so far and make them searchable."""
+        pending = self.__dict__.get("_pending_buckets")
         for i, hashtable in enumerate(self.hashtables):
-            self.sorted_hashtables[i] = [H for H in hashtable]
-            self.sorted_hashtables[i].sort()
+            ht_sorted = self.sorted_hashtables[i]
+            if not ht_sorted:
+                self.sorted_hashtables[i] = sorted(hashtable)
+                if pending is not None:
+                    pending[i].clear()
+            elif pending is None:
+                self.sorted_hashtables[i] = sorted(hashtable)
+            else:
+                new_keys = pending[i]
+                if new_keys:
+                    n_new = len(new_keys)
+                    if n_new <= 32 and len(ht_sorted) >= 64:
+                        for H in sorted(new_keys):
+                            insort(ht_sorted, H)
+                    else:
+                        ht_sorted.extend(sorted(new_keys))
+                        ht_sorted.sort()
+                    new_keys.clear()
         self._unindexed_keys = set()
 
     def _query(self, hash_bands, prefix_size, scanned):
@@ -141,16 +166,88 @@ class MinHashLSHForest:
         _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         # A shorter prefix can reuse the bytes of the whole band instead of
         # byte-swapping and serializing a new NumPy slice at each search depth.
-        hash_bands = [self._H(minhash.hashvalues[start:end]) for start, end in self.hashranges]
+        hash_bands = self._band_hashes(minhash.hashvalues)
         bytes_per_row = len(hash_bands[0]) // self.k
-        results = set()
-        scanned = [(0, 0)] * self.l
+        mv_bands = [memoryview(band) for band in hash_bands]
+        results: set[Hashable] = set()
+        sorted_hts = self.sorted_hashtables
+        hashtables = self.hashtables
+        n_trees = self.l
+        lefts = [0] * n_trees
+        rights = [0] * n_trees
+        unindexed = getattr(self, "_unindexed_keys", ())
+        first = True
         r = self.k
         while r > 0:
-            for key in self._query(hash_bands, r * bytes_per_row, scanned):
-                results.add(key)
-                if len(results) >= k:
-                    return list(results)
+            prefix_size = r * bytes_per_row
+            for tree in range(n_trees):
+                ht = sorted_hts[tree]
+                n_ht = len(ht)
+                if not n_ht:
+                    continue
+                mv_p = mv_bands[tree][:prefix_size]
+                hashtable = hashtables[tree]
+                if first:
+                    pos = bisect_left(ht, hash_bands[tree][:prefix_size])
+                    lefts[tree] = pos
+                    while pos < n_ht and memoryview(ht[pos])[:prefix_size] == mv_p:
+                        bucket = hashtable[ht[pos]]
+                        if unindexed:
+                            for key in bucket:
+                                if key not in unindexed:
+                                    results.add(key)
+                                    if len(results) >= k:
+                                        return list(results)
+                        elif len(results) + len(bucket) < k:
+                            results.update(bucket)
+                        else:
+                            for key in bucket:
+                                results.add(key)
+                                if len(results) >= k:
+                                    return list(results)
+                        pos += 1
+                    rights[tree] = pos
+                else:
+                    old_left = lefts[tree]
+                    old_right = rights[tree]
+                    if old_left > 0 and memoryview(ht[old_left - 1])[:prefix_size] == mv_p:
+                        new_left = bisect_left(ht, hash_bands[tree][:prefix_size], 0, old_left)
+                        lefts[tree] = new_left
+                        for pos in range(new_left, old_left):
+                            bucket = hashtable[ht[pos]]
+                            if unindexed:
+                                for key in bucket:
+                                    if key not in unindexed:
+                                        results.add(key)
+                                        if len(results) >= k:
+                                            return list(results)
+                            elif len(results) + len(bucket) < k:
+                                results.update(bucket)
+                            else:
+                                for key in bucket:
+                                    results.add(key)
+                                    if len(results) >= k:
+                                        return list(results)
+                    if old_right < n_ht and memoryview(ht[old_right])[:prefix_size] == mv_p:
+                        pos = old_right
+                        while pos < n_ht and memoryview(ht[pos])[:prefix_size] == mv_p:
+                            bucket = hashtable[ht[pos]]
+                            if unindexed:
+                                for key in bucket:
+                                    if key not in unindexed:
+                                        results.add(key)
+                                        if len(results) >= k:
+                                            return list(results)
+                            elif len(results) + len(bucket) < k:
+                                results.update(bucket)
+                            else:
+                                for key in bucket:
+                                    results.add(key)
+                                    if len(results) >= k:
+                                        return list(results)
+                            pos += 1
+                        rights[tree] = pos
+            first = False
             r -= 1
         return list(results)
 
@@ -175,19 +272,25 @@ class MinHashLSHForest:
             raise ValueError("num_candidates must be at least k")
 
         candidates = self.query(minhash, num_candidates)
+        if not candidates:
+            return []
         rows = minhash.hashvalues[: self.k * self.l]
         # One sample of a weighted MinHash is a pair; compare the whole row.
         row_dtype = np.dtype("V%d" % (rows.nbytes // len(rows)))
         query_rows = np.frombuffer(self._H(rows), dtype=row_dtype)
+        n_rows = len(query_rows)
+        segment_width = self.k * row_dtype.itemsize
         scores = []
+        keys_map = self.keys
         for key in candidates:
-            segments = self.keys[key]
-            segment_width = self.k * row_dtype.itemsize
+            segments = keys_map[key]
             if any(len(segment) != segment_width for segment in segments):
                 raise ValueError("Query and indexed sketches must use the same hash row format")
             stored_rows = np.frombuffer(b"".join(segments), dtype=row_dtype)
-            scores.append((key, float(np.mean(stored_rows == query_rows))))
-        return sorted(scores, key=lambda item: item[1], reverse=True)[:k]
+            scores.append((key, float(np.count_nonzero(stored_rows == query_rows) / n_rows)))
+        if k * 4 < len(scores):
+            return nlargest(k, scores, key=itemgetter(1))
+        return sorted(scores, key=itemgetter(1), reverse=True)[:k]
 
     def get_minhash_hashvalues(self, key: Hashable) -> np.ndarray:
         """Return the hash values for a key in the LSHForest.
@@ -225,13 +328,8 @@ class MinHashLSHForest:
         if any(len(item) != segment_size for item in byteslist):
             raise ValueError("Stored hash segments have inconsistent sizes")
         dtype = dtypes[bytes_per_value]
-        values_per_segment = segment_size // np.dtype(dtype).itemsize
-        hashvalues = np.empty(len(byteslist) * values_per_segment, dtype=dtype)
-        for segment_index, item in enumerate(byteslist):
-            # unswap the bytes, as their representation is flipped during storage
-            hv_segment = np.frombuffer(item, dtype=dtype).byteswap()
-            curr_index = segment_index * values_per_segment
-            hashvalues[curr_index : curr_index + values_per_segment] = hv_segment
+        # unswap the bytes in one contiguous buffer, as their representation is flipped during storage
+        hashvalues = np.frombuffer(b"".join(byteslist), dtype=dtype).byteswap().copy()
         if pair_dtype is not None or bytes_per_value == 16:
             return hashvalues.reshape(-1, 2)
         return hashvalues
@@ -247,7 +345,18 @@ class MinHashLSHForest:
         return any(len(t) == 0 for t in self.sorted_hashtables)
 
     def _H(self, hs):
-        return bytes(hs.byteswap().data)
+        return hs.byteswap().tobytes()
+
+    def _band_hashes(self, hashvalues: np.ndarray) -> list[bytes]:
+        if type(hashvalues) is np.ndarray and getattr(self._H, "__func__", None) is MinHashLSHForest._H:
+            n_rows = self.k * self.l
+            sub = hashvalues[:n_rows]
+            if not sub.flags.c_contiguous:
+                sub = np.ascontiguousarray(sub)
+            raw = sub.byteswap().tobytes()
+            band_bytes = len(raw) // self.l
+            return [raw[off : off + band_bytes] for off in range(0, len(raw), band_bytes)]
+        return [self._H(hashvalues[start:end]) for start, end in self.hashranges]
 
     def __contains__(self, key: Hashable) -> bool:
         """Returns:
