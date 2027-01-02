@@ -134,29 +134,80 @@ class bBitMinHash:
         """
         slot_size, n, num_blocks, total = self._bytesize()
         buffer = bytearray(total)
-        blocks = np.zeros((num_blocks,), dtype=np.uint64)
-        for i in range(num_blocks):
-            # Obtain the current segment of n hashed values
-            start = i * n
-            hvs = self.hashvalues[start : start + n]
-            # Store the n b-bit hashed values in the current block
-            for j, hv in enumerate(hvs):
-                # We do this in BigInteger rather than np.uint64 because of inconsistencies
-                # in NumPy type coercion rules between NumPy 1.x and NumPy 2.x environments.
-                # In NumPy 2.x, implicit type conversion during bitwise operations is not
-                # performed which can cause integer overflows. This, in turn can corrupt
-                # hashvalues and cause pickled bBitMinHash objects to have the wrong representation.
-                # Doing this in BigInteger guarantees we do not experience overflow and still
-                # coerces to np.uint64 as expected.
-                blocks[i] = int(blocks[i]) | (int(hv) << (n - 1 - j) * slot_size)
-        fmt = self._params_fmt() + "%d%s" % (num_blocks, self._serial_fmt_block)
+        size = self.hashvalues.size
         if self.scheme == _SCHEME_LEGACY:
-            struct.pack_into(fmt, buffer, 0, self.seed, self.b, self.r, self.hashvalues.size, *blocks)
+            header_size = struct.calcsize(self._serial_fmt_params)
+            struct.pack_into(self._serial_fmt_params, buffer, 0, self.seed, self.b, self.r, size)
         else:
             # A negated size marks the post-2.0.0 format carrying a scheme code.
+            header_size = struct.calcsize(self._serial_fmt_params) + 1
             struct.pack_into(
-                fmt, buffer, 0, self.seed, self.b, self.r, -self.hashvalues.size, _SCHEME_CODES[self.scheme], *blocks
+                self._serial_fmt_params + "B",
+                buffer,
+                0,
+                self.seed,
+                self.b,
+                self.r,
+                -size,
+                _SCHEME_CODES[self.scheme],
             )
+        if num_blocks == 0:
+            return buffer
+        hv = self.hashvalues
+        rem = size % n
+        dst = memoryview(buffer)[header_size:]
+        if slot_size == 1:
+            if rem:
+                padded = np.zeros(num_blocks * 64, dtype=np.uint8)
+                padded[:size] = hv
+            else:
+                padded = hv.astype(np.uint8, copy=False)
+            packed = np.packbits(padded, bitorder="big")
+            dst[:] = packed.view(">u8").astype("<u8").view(np.uint8)
+        elif slot_size == 2:
+            if rem:
+                padded = np.zeros(num_blocks * 32, dtype=np.uint8)
+                padded[:size] = hv
+            else:
+                padded = hv.astype(np.uint8, copy=False)
+            pairs = padded.reshape(-1, 2)
+            quads_in = pairs[:, 0] << 2
+            quads_in |= pairs[:, 1]
+            quads = quads_in.reshape(-1, 2)
+            packed = quads[:, 0] << 4
+            packed |= quads[:, 1]
+            dst[:] = packed.view(">u8").astype("<u8").view(np.uint8)
+        elif slot_size == 4:
+            if rem:
+                padded = np.zeros(num_blocks * 16, dtype=np.uint8)
+                padded[:size] = hv
+            else:
+                padded = hv.astype(np.uint8, copy=False)
+            pairs = padded.reshape(-1, 2)
+            packed = pairs[:, 0] << 4
+            packed |= pairs[:, 1]
+            dst[:] = packed.view(">u8").astype("<u8").view(np.uint8)
+        elif slot_size == 8:
+            if rem:
+                padded = np.zeros(num_blocks * 8, dtype=np.uint8)
+                padded[:size] = hv
+                dst[:] = padded.view(">u8").astype("<u8").view(np.uint8)
+            else:
+                dst[:] = hv.astype(np.uint8, copy=False).view(">u8").astype("<u8").view(np.uint8)
+        elif slot_size == 16:
+            if rem:
+                padded = np.zeros(num_blocks * 4, dtype=">u2")
+                padded[:size] = hv
+                dst[:] = padded.view(">u8").astype("<u8").view(np.uint8)
+            else:
+                dst[:] = hv.astype(">u2", copy=False).view(">u8").astype("<u8").view(np.uint8)
+        else:
+            if rem:
+                padded = np.zeros(num_blocks * 2, dtype=">u4")
+                padded[:size] = hv
+                dst[:] = padded.view(">u8").astype("<u8").view(np.uint8)
+            else:
+                dst[:] = hv.astype(">u4", copy=False).view(">u8").astype("<u8").view(np.uint8)
         return buffer
 
     def __setstate__(self, buf):
@@ -179,20 +230,39 @@ class bBitMinHash:
                 raise ValueError("Unknown permutation scheme code: %d" % scheme_code)
             self.scheme = _SCHEME_CODES_INV[scheme_code]
             offset += 1
-        self.hashvalues = np.zeros((num_perm,), dtype=np.uint32)
-        # Reconstruct the hash values
-        slot_size, n, num_blocks, _total = self._bytesize()
-        fmt = "%d%s" % (num_blocks, self._serial_fmt_block)
-        try:
-            blocks = struct.unpack_from(fmt, buf, offset)
-        except TypeError:
-            blocks = struct.unpack_from(fmt, memoryview(buf), offset)
-        mask = (1 << slot_size) - 1
-        for i in range(num_blocks):
-            start = i * n
-            for j, _ in enumerate(self.hashvalues[start : start + n]):
-                hv = (blocks[i] >> (n - 1 - j) * slot_size) & mask
-                self.hashvalues[start + j] = np.uint32(hv)
+        slot_size = self._find_slot_size(self.b)
+        n = 64 // slot_size
+        num_blocks = (num_perm + n - 1) // n
+        if num_blocks == 0:
+            self.hashvalues = np.zeros((0,), dtype=np.uint32)
+            return
+        # Swap each 8-byte little-endian block into a native uint64 so byte 0
+        # holds the earliest hash values in the block across all slot widths.
+        blocks = np.frombuffer(buf, dtype=">u8", count=num_blocks, offset=offset).astype(np.uint64)
+        if slot_size == 1:
+            self.hashvalues = np.unpackbits(blocks.view(np.uint8), bitorder="big")[:num_perm].astype(np.uint32)
+        elif slot_size == 2:
+            raw = blocks.view(np.uint8)
+            pairs = np.empty((raw.size, 2), dtype=np.uint8)
+            pairs[:, 0] = raw >> 4
+            pairs[:, 1] = raw & 0x0F
+            flat_pairs = pairs.ravel()
+            out = np.empty((flat_pairs.size, 2), dtype=np.uint8)
+            out[:, 0] = flat_pairs >> 2
+            out[:, 1] = flat_pairs & 0x03
+            self.hashvalues = out.ravel()[:num_perm].astype(np.uint32)
+        elif slot_size == 4:
+            raw = blocks.view(np.uint8)
+            out = np.empty((raw.size, 2), dtype=np.uint8)
+            out[:, 0] = raw >> 4
+            out[:, 1] = raw & 0x0F
+            self.hashvalues = out.ravel()[:num_perm].astype(np.uint32)
+        elif slot_size == 8:
+            self.hashvalues = blocks.view(np.uint8)[:num_perm].astype(np.uint32)
+        elif slot_size == 16:
+            self.hashvalues = blocks.view(">u2")[:num_perm].astype(np.uint32)
+        else:
+            self.hashvalues = blocks.view(">u4")[:num_perm].astype(np.uint32)
 
     def _calc_a(self, r, b):
         """Compute the function A(r, b)."""
@@ -239,13 +309,12 @@ class bBitMinHash:
         raise ValueError("Incorrect value of b")
 
     def _bytesize(self):
-        block_size = struct.calcsize(self._serial_fmt_block)
         # Get the size of the slot for storing one b-bit hashed value
         slot_size = self._find_slot_size(self.b)
-        # Get the number of slots to be stored in each block
-        num_slots_per_block = int(block_size * 8 / slot_size)
+        # Get the number of slots to be stored in each 64-bit block
+        num_slots_per_block = 64 // slot_size
         # Get the number of blocks required
-        num_blocks = int(np.ceil(float(self.hashvalues.size) / num_slots_per_block))
+        num_blocks = (self.hashvalues.size + num_slots_per_block - 1) // num_slots_per_block
         # Get the total serialized size
         total = struct.calcsize(self._params_fmt() + "%d%s" % (num_blocks, self._serial_fmt_block))
         return slot_size, num_slots_per_block, num_blocks, total
