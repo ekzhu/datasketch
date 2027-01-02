@@ -403,7 +403,9 @@ if redis is not None and RedisStorage is not None:
             async with self._flush_lock:
                 if len(self.command_stack) >= self._buffer_size:
                     await self.execute()
-                await super(AsyncRedisBuffer, self).execute_command(*args, **kwargs)
+                res = super(AsyncRedisBuffer, self).execute_command(*args, **kwargs)
+                if res is not self and (asyncio.iscoroutine(res) or asyncio.isfuture(res)):
+                    await res
 
     class AsyncRedisStorage(RedisStorage):
         def __init__(self, config, name=None):
@@ -424,7 +426,16 @@ if redis is not None and RedisStorage is not None:
             self._initialized = True
 
         async def close(self):
-            await self._redis.aclose()
+            from inspect import isawaitable
+
+            buf_close = getattr(self._buffer, "aclose", None) or getattr(self._buffer, "reset", None)
+            try:
+                if callable(buf_close):
+                    res = buf_close()
+                    if isawaitable(res):
+                        await res
+            finally:
+                await self._redis.aclose()
 
         @property
         def batch_size(self):
@@ -471,16 +482,29 @@ if redis is not None and RedisStorage is not None:
             return await self._get_items(self._redis, self.redis_key(key))
 
         async def getmany(self, *keys):
+            if not keys:
+                return []
+            chunk_size = max(1, self.buffer_size)
             pipe = self._redis.pipeline()
-            for key in keys:
-                pipe.lrange(self.redis_key(key), 0, -1)
-            return await pipe.execute()
+            queue = pipe.lrange
+            if len(keys) <= chunk_size:
+                for key in keys:
+                    queue(self.redis_key(key), 0, -1)
+                return await pipe.execute()
+            results = []
+            for start in range(0, len(keys), chunk_size):
+                for key in keys[start : start + chunk_size]:
+                    queue(self.redis_key(key), 0, -1)
+                results.extend(await pipe.execute())
+            return results
 
         @staticmethod
         async def _get_items(r, k):
             return await r.lrange(k, 0, -1)
 
         async def remove(self, *keys, **kwargs):
+            if not keys:
+                return
             buffer = kwargs.pop("buffer", False)
             if buffer:
                 await self._remove(self._buffer, *keys)
@@ -488,8 +512,20 @@ if redis is not None and RedisStorage is not None:
                 await self._remove(self._redis, *keys)
 
         async def _remove(self, r, *keys):
-            await r.hdel(self._name, *keys)
-            await r.delete(*[self.redis_key(key) for key in keys])
+            if not keys:
+                return
+            chunk_size = max(1, self.buffer_size)
+            pipe = self._redis.pipeline() if r is self._redis else None
+            for start in range(0, len(keys), chunk_size):
+                chunk = keys[start : start + chunk_size]
+                redis_keys = [self.redis_key(key) for key in chunk]
+                if pipe is not None:
+                    pipe.hdel(self._name, *chunk)
+                    pipe.delete(*redis_keys)
+                    await pipe.execute()
+                else:
+                    await r.hdel(self._name, *chunk)
+                    await r.delete(*redis_keys)
 
         async def remove_val(self, key, val, **kwargs):
             buffer = kwargs.pop("buffer", False)
@@ -497,8 +533,11 @@ if redis is not None and RedisStorage is not None:
             if buffer:
                 await self._buffer.eval(self._REMOVE_LIST_VALUE, 2, redis_key, self._name, val, key)
             else:
-                await self._redis.lrem(redis_key, 1, val)
-                if not await self._redis.exists(redis_key):  # type: ignore
+                pipe = self._redis.pipeline()
+                pipe.lrem(redis_key, 1, val)
+                pipe.exists(redis_key)
+                _, exists = await pipe.execute()
+                if not exists:  # type: ignore
                     await self._redis.hdel(self._name, key)  # type: ignore
 
         async def insert(self, key, *vals, **kwargs):
@@ -513,20 +552,39 @@ if redis is not None and RedisStorage is not None:
                 await self._insert(self._redis, key, *vals)
 
         async def _insert(self, r, key, *values):
+            if not values:
+                return
             redis_key = self.redis_key(key)
-            await r.hset(self._name, key, redis_key)
-            await r.rpush(redis_key, *values)
+            chunk_size = max(1, self.buffer_size)
+            if r is self._redis:
+                first = values[:chunk_size]
+                pipe = self._redis.pipeline()
+                pipe.hset(self._name, key, redis_key)
+                pipe.rpush(redis_key, *first)
+                await pipe.execute()
+                for start in range(chunk_size, len(values), chunk_size):
+                    await self._redis.rpush(redis_key, *values[start : start + chunk_size])
+            else:
+                await r.hset(self._name, key, redis_key)
+                for start in range(0, len(values), chunk_size):
+                    await r.rpush(redis_key, *values[start : start + chunk_size])
 
         async def size(self):
             return await self._redis.hlen(self._name)  # type: ignore
 
         async def itemcounts(self):
-            pipe = self._redis.pipeline()
-            pipe.multi()
             ks = await self.keys()
-            for k in ks:
-                await self._get_len(pipe, self.redis_key(k))
-            return dict(zip(ks, await pipe.execute()))
+            if not ks:
+                return {}
+            counts = {}
+            chunk_size = max(1, self.buffer_size)
+            pipe = self._redis.pipeline()
+            for start in range(0, len(ks), chunk_size):
+                pipe.multi()
+                for k in ks[start : start + chunk_size]:
+                    await self._get_len(pipe, self.redis_key(k))
+                counts.update(zip(ks[start : start + chunk_size], await pipe.execute()))
+            return counts
 
         @staticmethod
         async def _get_len(r, k):
@@ -551,10 +609,21 @@ if redis is not None and RedisStorage is not None:
             return await r.smembers(k)
 
         async def getmany(self, *keys):
+            if not keys:
+                return []
+            chunk_size = max(1, self.buffer_size)
             pipe = self._redis.pipeline()
-            for key in keys:
-                pipe.smembers(self.redis_key(key))
-            return await pipe.execute()
+            queue = pipe.smembers
+            if len(keys) <= chunk_size:
+                for key in keys:
+                    queue(self.redis_key(key))
+                return await pipe.execute()
+            results = []
+            for start in range(0, len(keys), chunk_size):
+                for key in keys[start : start + chunk_size]:
+                    queue(self.redis_key(key))
+                results.extend(await pipe.execute())
+            return results
 
         async def remove_val(self, key, val, **kwargs):
             buffer = kwargs.pop("buffer", False)
@@ -562,14 +631,30 @@ if redis is not None and RedisStorage is not None:
             if buffer:
                 await self._buffer.eval(self._REMOVE_SET_VALUE, 2, redis_key, self._name, val, key)
             else:
-                await self._redis.srem(redis_key, val)
-                if not await self._redis.exists(redis_key):  # type: ignore
+                pipe = self._redis.pipeline()
+                pipe.srem(redis_key, val)
+                pipe.exists(redis_key)
+                _, exists = await pipe.execute()
+                if not exists:  # type: ignore
                     await self._redis.hdel(self._name, key)  # type: ignore
 
         async def _insert(self, r, key, *values):
+            if not values:
+                return
             redis_key = self.redis_key(key)
-            await r.hset(self._name, key, redis_key)
-            await r.sadd(redis_key, *values)
+            chunk_size = max(1, self.buffer_size)
+            if r is self._redis:
+                first = values[:chunk_size]
+                pipe = self._redis.pipeline()
+                pipe.hset(self._name, key, redis_key)
+                pipe.sadd(redis_key, *first)
+                await pipe.execute()
+                for start in range(chunk_size, len(values), chunk_size):
+                    await self._redis.sadd(redis_key, *values[start : start + chunk_size])
+            else:
+                await r.hset(self._name, key, redis_key)
+                for start in range(0, len(values), chunk_size):
+                    await r.sadd(redis_key, *values[start : start + chunk_size])
 
         @staticmethod
         async def _get_len(r, k):
