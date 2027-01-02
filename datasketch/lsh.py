@@ -9,6 +9,7 @@ from contextlib import ExitStack
 from numbers import Integral
 from typing import Callable, List, Optional, Union
 
+import numpy as np
 from scipy.integrate import quad as integrate
 
 from datasketch.minhash import _SCHEME_LEGACY, MinHash, _check_scheme_consistency
@@ -18,6 +19,7 @@ from datasketch.storage import (
     _KEYS_NAME_SUFFIX,
     _RANDOM_NAME_LENGTH,
     DictListStorage,
+    DictSetStorage,
     OrderedStorage,
     UnorderedStorage,
     _random_name,
@@ -552,11 +554,19 @@ class MinHashLSH:
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
         _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
-        candidates = set()
-        for (start, end), hashtable in zip(self.hashranges, self.hashtables):
-            H = self._H(minhash.hashvalues[start:end])
-            for key in hashtable.get(H):
-                candidates.add(key)
+        candidates: set[Hashable] | None = None
+        for H, hashtable in zip(self._band_hashes(minhash), self.hashtables):
+            if type(hashtable) is DictSetStorage or type(hashtable) is DictListStorage:
+                bucket = hashtable._dict.get(H)
+            else:
+                bucket = hashtable.get(H)
+            if bucket:
+                if candidates is None:
+                    candidates = set(bucket)
+                else:
+                    candidates.update(bucket)
+        if not candidates:
+            return []
         if self.prepickle:
             return [loads_key(key) for key in candidates]
         return list(candidates)
@@ -579,8 +589,7 @@ class MinHashLSH:
         if len(minhash) != self.h:
             raise ValueError("Expecting minhash with length %d, got %d" % (self.h, len(minhash)))
         _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
-        for (start, end), hashtable in zip(self.hashranges, self.hashtables):
-            H = self._H(minhash.hashvalues[start:end])
+        for H, hashtable in zip(self._band_hashes(minhash), self.hashtables):
             hashtable.add_to_select_buffer([H])
 
     def collect_query_buffer(self) -> list[Hashable]:
@@ -598,17 +607,50 @@ class MinHashLSH:
         if not any(collected_result_lists):
             return []
 
-        # Each buffered query contributes one result list per hashtable. We first
-        # union candidates across bands for each query, then intersect across the
-        # buffered queries to match repeated calls to `query()`.
-        per_query_result_sets = [
-            set().union(*query_result_lists)
-            for query_result_lists in zip(*collected_result_lists)
-        ]
-        if not per_query_result_sets:
+        num_queries = min(len(band_results) for band_results in collected_result_lists)
+        if num_queries == 0:
             return []
 
-        candidates = set.intersection(*per_query_result_sets)
+        # Each buffered query matches the union of its bands; across multiple
+        # buffered queries we return the intersection. Seed each query's union
+        # from its largest band and short-circuit as soon as the running
+        # intersection becomes empty or a query has no band hits.
+        candidates: set[Hashable] | None = None
+        for q_idx in range(num_queries):
+            max_band = None
+            max_len = 0
+            total_len = 0
+            for band_results in collected_result_lists:
+                band_res = band_results[q_idx]
+                n = len(band_res)
+                if n:
+                    total_len += n
+                    if n > max_len:
+                        max_len = n
+                        max_band = band_res
+            if max_band is None:
+                return []
+            if candidates is not None and len(candidates) * len(collected_result_lists) < total_len:
+                survivors = set()
+                for key in candidates:
+                    for band_results in collected_result_lists:
+                        if key in band_results[q_idx]:
+                            survivors.add(key)
+                            break
+                candidates = survivors
+            else:
+                query_candidates = set(max_band)
+                for band_results in collected_result_lists:
+                    band_res = band_results[q_idx]
+                    if band_res is not max_band and band_res:
+                        query_candidates.update(band_res)
+                if candidates is None:
+                    candidates = query_candidates
+                else:
+                    candidates.intersection_update(query_candidates)
+            if not candidates:
+                return []
+
         if self.prepickle:
             return [loads_key(key) for key in candidates]
         return list(candidates)
@@ -681,12 +723,32 @@ class MinHashLSH:
         return any(t.size() == 0 for t in self.hashtables)
 
     def _byteswap(self, hs):
-        return bytes(hs.byteswap().data)
+        return hs.byteswap().tobytes()
 
     def _hashed_byteswap(self, hs):
         if self.hashfunc is None:
             raise RuntimeError("Hash function not configured.")
-        return self.hashfunc(bytes(hs.byteswap().data))
+        return self.hashfunc(hs.byteswap().tobytes())
+
+    def _band_hashes(self, minhash: Union[MinHash, WeightedMinHash], b: Optional[int] = None) -> list[bytes]:
+        hv = minhash.hashvalues
+        if (
+            type(hv) is np.ndarray
+            and getattr(self._H, "__func__", None) is MinHashLSH._byteswap
+            and getattr(self._H, "__self__", None) is self
+        ):
+            n_bands = self.b if b is None else b
+            n_rows = n_bands * self.r
+            sub = hv[:n_rows]
+            if not sub.flags.c_contiguous:
+                sub = np.ascontiguousarray(sub)
+            raw = sub.byteswap().tobytes()
+            if n_rows == 0:
+                return [b""] * n_bands
+            band_bytes = self.r * (sub.nbytes // n_rows)
+            return [raw[off : off + band_bytes] for off in range(0, n_bands * band_bytes, band_bytes)]
+        ranges = self.hashranges if b is None else self.hashranges[:b]
+        return [self._H(hv[start:end]) for start, end in ranges]
 
     def _query_b(self, minhash, b):
         if len(minhash) != self.h:
@@ -694,12 +756,21 @@ class MinHashLSH:
         _check_scheme_consistency(getattr(self, "_minhash_scheme", None), minhash)
         if b > len(self.hashtables):
             raise ValueError("b must be less or equal to the number of hash tables")
-        candidates = set()
-        for (start, end), hashtable in zip(self.hashranges[:b], self.hashtables[:b]):
-            H = self._H(minhash.hashvalues[start:end])
-            if H in hashtable:
-                for key in hashtable[H]:
-                    candidates.add(key)
+        candidates: set[Hashable] | None = None
+        for H, hashtable in zip(self._band_hashes(minhash, b), self.hashtables[:b]):
+            if type(hashtable) is DictSetStorage or type(hashtable) is DictListStorage:
+                bucket = hashtable._dict.get(H)
+            elif H in hashtable:
+                bucket = hashtable[H]
+            else:
+                bucket = None
+            if bucket:
+                if candidates is None:
+                    candidates = set(bucket)
+                else:
+                    candidates.update(bucket)
+        if not candidates:
+            return set()
         if self.prepickle:
             return {loads_key(key) for key in candidates}
         return candidates
@@ -732,12 +803,23 @@ class MinHashLSH:
 
         """
         key_set = [dumps_key(key) for key in set(keys)] if self.prepickle else list(set(keys))
-        hashtables = [unordered_storage({"type": "dict"}) for _ in range(self.b)]
+        b = self.b
+        counts: list[dict[Hashable, int]] = [{} for _ in range(b)]
         Hss = self.keys.getmany(*key_set)
-        for key, Hs in zip(key_set, Hss):
-            for H, hashtable in zip(Hs, itertools.cycle(hashtables)):
-                hashtable.insert(H, key)
-        return [hashtable.itemcounts() for hashtable in hashtables]
+        for Hs in Hss:
+            if len(Hs) == b:
+                for band, H in zip(counts, Hs):
+                    band[H] = band.get(H, 0) + 1
+            elif Hs:
+                seen: set[tuple[int, Hashable]] = set()
+                for i, H in enumerate(Hs):
+                    band_idx = i % b
+                    pair = (band_idx, H)
+                    if pair not in seen:
+                        seen.add(pair)
+                        band = counts[band_idx]
+                        band[H] = band.get(H, 0) + 1
+        return counts
 
 
 class MinHashLSHInsertionSession:
