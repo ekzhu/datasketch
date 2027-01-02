@@ -507,15 +507,17 @@ class HNSW(MutableMapping):
             new_point (np.ndarray): The new point to add to the index.
             ef (Optional[int]): The number of neighbors to consider during insertion.
                 If None, use the construction ef.
-            level (Optional[int]): The level at which to insert the new point.
-                If None, the level will be chosen automatically. It cannot be
-                negative.
+            level (Optional[int]): The non-negative integer level at which to
+                insert the new point. If None, the level is chosen automatically.
 
         """
         if key is None:
             raise ValueError("The key cannot be None.")
-        if level is not None and level < 0:
-            raise ValueError("The level cannot be negative.")
+        if level is not None:
+            if isinstance(level, bool) or not isinstance(level, Integral) or level < 0:
+                raise ValueError("The level must be a non-negative integer.")
+            # Avoid overflow in level + 1 for narrow NumPy integers.
+            level = int(level)
         if ef is None:
             ef = self._ef_construction
         if key in self._nodes:

@@ -334,6 +334,27 @@ def test_insert_rejects_negative_level(reversed_edges):
     assert {key for key, _ in index.query(np.zeros(2), k=3)} == {"a", "b", "c"}
 
 
+@pytest.mark.parametrize("level", [1.5, True, False])
+def test_invalid_level_leaves_first_insert_retryable(level):
+    index = HNSW(l2_distance, seed=1)
+    point = np.zeros(2)
+    with pytest.raises(ValueError, match="level"):
+        index.insert("a", point, level=level)
+    assert "a" not in index
+
+    index.insert("a", point, level=0)
+    assert index.query(point, k=1) == [("a", 0.0)]
+
+
+def test_insert_with_narrow_numpy_level():
+    index = HNSW(l2_distance, seed=1)
+    point = np.zeros(2)
+    # Adding one to the maximum int8 level must not wrap around.
+    with np.errstate(over="raise"):
+        index.insert("a", point, level=np.int8(127))
+    assert index.query(point, k=1) == [("a", 0.0)]
+
+
 @pytest.mark.parametrize("m", [1, 0, -1, -16, False, True, 1.5, float("nan"), float("inf")])
 def test_init_rejects_invalid_m(m):
     with warnings.catch_warnings(record=True) as caught:
