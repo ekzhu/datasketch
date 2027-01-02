@@ -29,11 +29,12 @@ hashvalue_byte_size = len(bytes(np.int64(42).data))
 
 # http://en.wikipedia.org/wiki/Mersenne_prime
 _mersenne_prime = np.uint64((1 << 61) - 1)
+_mersenne_shift = np.uint64(61)
 _max_hash = np.uint64((1 << 32) - 1)
 _hash_range = 1 << 32
 
-# Target size of one CPU permutation matrix, excluding NumPy temporaries.
-_CPU_BLOCK_BYTES = 4 * 1024 * 1024
+# Target size of one CPU permutation tile, sized to stay resident in L2 cache.
+_CPU_BLOCK_BYTES = 512 * 1024
 # The same for a GPU, where larger blocks save transfers.
 _GPU_BLOCK_BYTES = 256 * 1024 * 1024
 
@@ -478,15 +479,32 @@ class MinHash:
 
         """
         hv = self.hashfunc(b)
-        a, b = self.permutations
-        if self.scheme == _SCHEME_LEGACY:
-            phv = np.bitwise_and((a * hv + b) % _mersenne_prime, _max_hash)
+        scheme = self.scheme
+        if scheme == _SCHEME_LEGACY:
+            a, offsets = self.permutations
+            phv = a * hv
+            phv += offsets
+            phv %= _mersenne_prime
+            phv &= _max_hash
         else:
-            # A 1-element array rather than a scalar: numpy warns on scalar
-            # overflow, while array arithmetic wraps silently as intended.
-            hv = _fmix(self._hash_input_array([hv]), _SCHEME_WIDTHS[self.scheme])
-            phv = a * hv + b
-        self.hashvalues = np.minimum(phv, self.hashvalues)
+            if scheme == _SCHEME_AFFINE32:
+                if type(hv) is int and 0 <= hv <= 0xFFFFFFFF:
+                    hv = ((hv ^ (hv >> 16)) * 0x85EBCA6B) & 0xFFFFFFFF
+                    hv = ((hv ^ (hv >> 13)) * 0xC2B2AE35) & 0xFFFFFFFF
+                    hv_scalar = np.uint32((hv ^ (hv >> 16)) & 0xFFFFFFFF)
+                else:
+                    hv_scalar = _fmix(self._hash_input_array([hv]), 32)[0]
+            else:
+                if type(hv) is int and 0 <= hv <= 0xFFFFFFFFFFFFFFFF:
+                    hv = ((hv ^ (hv >> 33)) * 0xFF51AFD7ED558CCD) & 0xFFFFFFFFFFFFFFFF
+                    hv = ((hv ^ (hv >> 33)) * 0xC4CEB9FE1A85EC53) & 0xFFFFFFFFFFFFFFFF
+                    hv_scalar = np.uint64((hv ^ (hv >> 33)) & 0xFFFFFFFFFFFFFFFF)
+                else:
+                    hv_scalar = _fmix(self._hash_input_array([hv]), 64)[0]
+            a, offsets = self.permutations
+            phv = a * hv_scalar
+            phv += offsets
+        np.minimum(self.hashvalues, phv, out=self.hashvalues)
 
     def update_batch(self, b: Iterable) -> None:
         """Update this MinHash with new values.
@@ -560,24 +578,79 @@ class MinHash:
                 self.hashvalues = cp.asnumpy(minima_gpu).astype(_SCHEME_DTYPES[self.scheme], copy=False)
             return
 
-        # Bound both the permutation matrix and the list of Python hashes for narrow sketches.
+        # Bound both the permutation tile and the chunk size for L2 cache residency.
         block_size = max(1, min(65_536, _CPU_BLOCK_BYTES // self.hashvalues.nbytes))
         values = iter(b)
         a, offsets = self.permutations
-        minima = self.hashvalues
-        while hv_list := [self.hashfunc(value) for value in islice(values, block_size)]:
-            if self.scheme == _SCHEME_LEGACY:
-                hv = np.array(hv_list, dtype=np.uint64, ndmin=2).T
-                phv = (hv * a + offsets) % _mersenne_prime
-                phv = np.bitwise_and(phv, _max_hash)
-            else:
-                hv = self._hash_input_array(hv_list).reshape(-1, 1)
-                hv = _fmix(hv, _SCHEME_WIDTHS[self.scheme])
-                phv = hv * a + offsets
-            # Keep the sketch unchanged if a later block fails.
-            minima = np.minimum(minima, phv.min(axis=0))
-            del phv
-        self.hashvalues = minima
+        scheme = self.scheme
+        minima = None
+        if scheme == _SCHEME_LEGACY:
+            buf = None
+            s_buf = None
+            row_min = None
+            hash_iter = map(self.hashfunc, values)
+            while True:
+                hv = np.fromiter(islice(hash_iter, block_size), dtype=np.uint64)
+                n = hv.size
+                if n == 0:
+                    break
+                if minima is None:
+                    minima = self.hashvalues.copy()
+                    row_min = np.empty(minima.shape, dtype=np.uint64)
+                if buf is None or buf.shape[0] < n:
+                    cap = min(block_size, n)
+                    buf = np.empty((cap, minima.size), dtype=np.uint64)
+                    s_buf = np.empty((cap, minima.size), dtype=np.uint64)
+                bview = buf[:n]
+                sview = s_buf[:n]
+                np.multiply(hv[:, None], a, out=bview)
+                bview += offsets
+                # Exact modulo 2**61 - 1 without scalar 64-bit hardware division:
+                # for any x in [0, 2**64 - 1], lo = x & (2**61 - 1) and hi = x >> 61 <= 7,
+                # so s = lo + hi <= (2**61 - 1) + 7 < 2 * (2**61 - 1) and
+                # min(s, s - (2**61 - 1)) == x % (2**61 - 1).
+                np.bitwise_and(bview, _mersenne_prime, out=sview)
+                bview >>= _mersenne_shift
+                sview += bview
+                np.subtract(sview, _mersenne_prime, out=bview)
+                np.minimum(sview, bview, out=sview)
+                sview &= _max_hash
+                # Keep the sketch unchanged if a later block fails.
+                sview.min(axis=0, out=row_min)
+                np.minimum(minima, row_min, out=minima)
+        else:
+            is_affine32 = scheme == _SCHEME_AFFINE32
+            buf = None
+            row_min = None
+            hashfunc = self.hashfunc
+            while hv_list := [hashfunc(value) for value in islice(values, block_size)]:
+                hv = self._hash_input_array(hv_list)
+                n = hv.size
+                if minima is None:
+                    minima = self.hashvalues.copy()
+                    row_min = np.empty(minima.shape, dtype=hv.dtype)
+                if buf is None or buf.shape[0] < n:
+                    buf = np.empty((min(block_size, n), minima.size), dtype=hv.dtype)
+                if is_affine32:
+                    hv ^= hv >> np.uint32(16)
+                    hv *= np.uint32(0x85EBCA6B)
+                    hv ^= hv >> np.uint32(13)
+                    hv *= np.uint32(0xC2B2AE35)
+                    hv ^= hv >> np.uint32(16)
+                else:
+                    hv ^= hv >> np.uint64(33)
+                    hv *= np.uint64(0xFF51AFD7ED558CCD)
+                    hv ^= hv >> np.uint64(33)
+                    hv *= np.uint64(0xC4CEB9FE1A85EC53)
+                    hv ^= hv >> np.uint64(33)
+                bview = buf[:n]
+                np.multiply(hv[:, None], a, out=bview)
+                bview += offsets
+                # Keep the sketch unchanged if a later block fails.
+                bview.min(axis=0, out=row_min)
+                np.minimum(minima, row_min, out=minima)
+        if minima is not None:
+            self.hashvalues = minima
 
     def jaccard(self, other: MinHash) -> float:
         """Estimate the `Jaccard similarity`_ (resemblance) between the sets
